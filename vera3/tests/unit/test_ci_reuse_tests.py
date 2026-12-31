@@ -435,7 +435,7 @@ def test_browser_base_covers_coalesced_merges_and_rejects_partial_proof(repo):
 def test_background_dispatch_reuses_only_same_full_run(change, test_passed, dispatch):
     workflow = yaml.safe_load(
         (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
-    step = next(step for step in workflow["jobs"]["full-tests"]["steps"] if step.get("id") == "full")
+    step = next(step for step in workflow["jobs"]["deploy"]["steps"] if step.get("id") == "full")
     row = {"id": 123, "head_sha": SHA, "head_branch": "master", "display_title": "Full tests of master",
            "status": "completed", "conclusion": "success"}
     env = {**os.environ, "GITHUB_REPOSITORY": REPO, "TEST_HEAD": SHA, "TEST_PASSED": test_passed,
@@ -465,11 +465,11 @@ def test_deploy_needs_the_proof_or_every_green_test():
     jobs = workflow["jobs"]
     assert jobs["test-shard"]["if"] == "needs.docs.outputs.full == 'true'"
     assert "needs.test-shard.result == 'success'" in jobs["test"]["if"]
-    background = jobs["full-tests"]
+    background = next(step for step in jobs["deploy"]["steps"] if step.get("id") == "full")
     assert background["continue-on-error"] is True  # a failed start is not a failed deploy
     assert "github.event_name == 'push' && needs.docs.outputs.tested == 'true'" in background["if"]
-    assert "needs.deploy.outputs.code == '0'" in background["if"]
-    start = background["steps"][0]["run"]
+    assert "steps.restricted.outputs.code == '0'" in background["if"]
+    start = background["run"]
     assert "commits/master" in start and 'receipt_sha="$head"' in start
     assert "inputs.receipt_sha == github.sha" in jobs["docs"]["if"]
     # Пустая строка вместо true/false бракует весь файл, а снятый на ходу полный прогон не дошёл бы до конца никогда.
@@ -477,9 +477,9 @@ def test_deploy_needs_the_proof_or_every_green_test():
     assert "inputs.receipt_sha != github.sha" in workflow["concurrency"]["group"]
     for job, places in (("test-shard", 3), ("console-e2e", 4)):
         assert f"inputs.background && {places} ||" in jobs[job]["strategy"]["max-parallel"]
-    assert background["permissions"] == {"actions": "write", "contents": "read"} and "background=true" in start
-    assert jobs["deploy"]["permissions"] == {"packages": "read"}  # this token is sent to the server
+    assert jobs["deploy"]["permissions"] == {"actions": "write", "contents": "read"} and "background=true" in start
     assert "inputs.background != true" in jobs["deploy"]["if"]
+    assert "full-after-merge" not in jobs  # a separate job waited for a runner and held the deploy queue
     condition = jobs["deploy"]["if"]
     for needed in ("needs.docs.result == 'success'",
                    "needs.docs.outputs.tested == 'true'", "github.event_name == 'workflow_dispatch'",

@@ -24,16 +24,16 @@ def _untouched(stack: Stack) -> None:
     assert stack.ref("deployed") == stack.first
 
 
-def test_migrations_run_after_the_pull_and_before_new_containers(stack):
+def test_migrations_run_after_build_and_before_new_containers(stack):
     second = stack.commit("v2", {"003_b": "SELECT 3;", "002_a": "SELECT 2;"})
     done = stack.deploy(second)
     assert done.returncode == 0, done.stdout + done.stderr
     assert stack.get("ledger") == ["001_base", "002_a", "003_b"]
     calls = stack.get("calls")
-    pull = next(i for i, call in enumerate(calls) if call.startswith("pull "))
+    build = next(i for i, call in enumerate(calls) if call.startswith("compose build"))
     applied = next(i for i, call in enumerate(calls) if "INSERT INTO schema_migrations" in call)
     up = next(i for i, call in enumerate(calls) if call.startswith("compose up"))
-    assert pull < applied < up
+    assert build < applied < up
     assert stack.get("sql")[0].startswith("containers: img-v1 sql: SET lock_timeout = '5s'")
     assert (stack.running(), stack.tree()) == ({"img-v2"}, "v2")
     assert (stack.ref("deployed"), stack.ref("previous")) == (second, stack.first)
@@ -61,12 +61,10 @@ def test_unreadable_ledger_stops_before_the_swap(stack):
     _untouched(stack)
 
 
-@pytest.mark.parametrize("step", ["login", "pull"])
-def test_failed_download_stops_before_the_swap(stack, step):
-    stack.set(f"fail_{step}", "")
-    done = stack.deploy(stack.commit("v2", {"002_a": "SELECT 2;"}), token="job-token\n")
-    assert done.returncode == 24
-    assert "образы не скачались" in done.stdout
+def test_failed_build_stops_before_the_swap(stack):
+    stack.set("fail_build", "")
+    done = stack.deploy(stack.commit("v2", {"002_a": "SELECT 2;"}))
+    assert done.returncode == 22
     assert stack.get("ledger") == ["001_base"]
     _untouched(stack)
 
@@ -112,28 +110,13 @@ def test_hang_up_signal_is_ignored(stack):
     assert stack.running() == {"img-v2"}
 
 
-def test_release_pulls_ready_images_and_leaves_no_registry_access(stack):
-    second = stack.commit("v2")
-    done = stack.deploy(second, token="job-token\n")
-    assert done.returncode == 0, done.stdout + done.stderr
-    calls = stack.get("calls")
-    # Обе службы стенда на одном образе: он скачан один раз, чужой postgres не тронут.
-    assert [c for c in calls if c.startswith("pull ")] == [f"pull --quiet ghcr.io/zapleoceo/muai:gateway-{second}"]
-    assert not [c for c in calls if "build" in c.split()[:2]]
-    assert stack.get("token") == ["job-token"]
-    [config] = stack.get("docker_config")
-    assert subprocess.run(["bash", "-c", f"test -e '{config}'"]).returncode != 0
-    assert "job-token" not in done.stdout + done.stderr + "".join(calls)
-    assert not list((stack.state / "pulled").iterdir())
-
-
 def test_low_disk_stops_before_the_build(stack):
     stack.set("free", str(3 * 1024**3))
     done = stack.deploy(stack.commit("v2", {"002_a": "SELECT 2;"}))
     assert done.returncode == 24, done.stdout + done.stderr
     assert "свободно 3 ГБ, для сборки нужно 9" in done.stdout
     assert "image prune -f" in stack.get("calls")
-    assert not [call for call in stack.get("calls") if call.startswith("pull ")]
+    assert not [call for call in stack.get("calls") if call.startswith("compose build")]
     _untouched(stack)
 
 

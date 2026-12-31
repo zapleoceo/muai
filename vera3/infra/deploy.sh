@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Деплой Vera 3: снимок образов → место на диске → rsync → скачивание образов → МИГРАЦИИ → up → ПРОВЕРКА. Живёт в репозитории, потому что
+# Деплой Vera 3: снимок образов → место на диске → rsync → build → МИГРАЦИИ → up → ПРОВЕРКА. Живёт в репозитории, потому что
 # это код, а не настройка сервера: его надо ревьюить и уметь исправить пушем.
 #
 # На сервере `/usr/local/bin/vera3-deploy` — тонкая обёртка, прибитая к ключу
@@ -7,7 +7,7 @@
 # свежего чекаута. Обёртка меняется раз в год, логика — этим репозиторием.
 #
 # Режимы:
-#   deploy.sh                 полный деплой, токен реестра образов первой строкой stdin
+#   deploy.sh                 полный деплой
 #   deploy.sh --verify-only   только проверка, ничего не трогает
 #
 # ## Что проверяется и почему именно это
@@ -21,7 +21,7 @@
 #
 # Поэтому после `up -d` проверяется каждый сервис:
 #   1. контейнеры есть и в состоянии running (реплики — все);
-#   2. образ контейнера СОВПАДАЕТ с текущим id своего тега. Если скачан
+#   2. образ контейнера СОВПАДАЕТ с текущим id своего тега. Если сборка сделала
 #      новый образ, а контейнер остался на старом, тег уже указывает на новый —
 #      сравнение это и ловит;
 #   3. если у сервиса объявлен healthcheck — он не unhealthy;
@@ -31,12 +31,11 @@
 #
 # ## Что происходит при сбое
 #
-# До подмены контейнеров (скачивание образов, миграции) старая версия продолжает работать, а дерево и
+# До подмены контейнеров (сборка, миграции) старая версия продолжает работать, а дерево и
 # теги образов возвращаются к ней. После подмены на прошлые образы возвращается весь стек.
 # Миграции назад не катятся. Коды: 12 — не принято, работает прошлая версия (или снимка не
 # было, см. текст); 21 — возврат не удался, нужен человек; 22 — остановлено до подмены;
-# 24 — тоже до подмены, но правка ни при чём: мало места, не скопировались файлы,
-# не скачались образы, не снята копия базы;
+# 24 — тоже до подмены, но правка ни при чём: мало места, не скопировались файлы, не снята копия базы;
 # 23 — работа прервана: вышел общий срок (deploy_detached.sh) или её убили.
 set -euo pipefail
 
@@ -59,8 +58,6 @@ source "$INFRA_DIR/deploy_rolling.sh"
 
 CHECKOUT_DIR="${CHECKOUT_DIR:-/var/www/muai-checkout}"
 TARGET_DIR="${TARGET_DIR:-/var/www/vera3}"
-IMAGE="${IMAGE:-ghcr.io/zapleoceo/muai}"
-REGISTRY_TOKEN=""
 VERIFY_ONLY=0
 [ "${1:-}" = "--verify-only" ] && VERIFY_ONLY=1
 
@@ -81,7 +78,7 @@ sync_tree() {
 }
 
 
-image_plan() {
+build_plan() {
     if [ -z "${VERA3_BUILD_BASE:-}" ]; then
         printf '%s\n' '*'
         return
@@ -94,40 +91,25 @@ image_plan() {
 
 
 # Функции ниже зовутся из условий, где set -e не действует: сбой возвращаем явно.
-# Образы собрал CI (ci_publish_images.py). Метка latest переезжает, только когда скачаны все.
-pull_images() {
-    local plan="$1" head pairs service image
-    [ -n "$plan" ] || return 0
+build_images() {
+    local plan="$1" enabled service
+    local -a images=()
     cd "$TARGET_DIR/infra" || return $?
-    echo "--- скачивание образов ---"
-    head=$(git -C "$CHECKOUT_DIR" rev-parse HEAD) || return $?
-    pairs=$(docker compose config --format json | python3 "$SCRIPTS_DIR/ci_release_images.py" "$plan") || return $?
-    [ -n "$pairs" ] || return 0
-    download_images "$head" "$(cut -d' ' -f2 <<< "$pairs" | sort -u)" || return $?
-    while read -r service image; do
-        docker tag "$IMAGE:$image-$head" "vera3-$service:latest" </dev/null || return $?
-    done <<< "$pairs"
-    while read -r image; do
-        docker rmi "$IMAGE:$image-$head" >/dev/null </dev/null || true
-    done < <(cut -d' ' -f2 <<< "$pairs" | sort -u)
-}
-
-
-# Токен задания живёт до его конца, вход в реестр лежит в своей папке и убирается вместе с ней.
-download_images() (
-    DOCKER_CONFIG=$(mktemp -d) || exit $?
-    export DOCKER_CONFIG
-    trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
-    if [ -n "$REGISTRY_TOKEN" ]; then
-        docker login "${IMAGE%%/*}" --username github --password-stdin <<< "$REGISTRY_TOKEN" >/dev/null 2>&1 || {
-            echo "ПЛОХО: вход в реестр образов не прошёл"
-            exit 1
-        }
+    echo "--- compose build ---"
+    if [[ "$plan" == '*' ]]; then
+        COMPOSE_BAKE=false docker compose build --quiet || return $?
+    elif [[ -n "$plan" ]]; then
+        enabled=$(docker compose config --services) || return $?
+        while IFS= read -r service; do
+            if grep -Fxq -- "$service" <<< "$enabled"; then
+                images+=("$service")
+            fi
+        done <<< "$plan"
+        if (("${#images[@]}")); then
+            COMPOSE_BAKE=false docker compose build --quiet "${images[@]}" || return $?
+        fi
     fi
-    while read -r image; do
-        docker pull --quiet "$IMAGE:$image-$1" </dev/null || exit $?
-    done <<< "$2"
-)
+}
 
 
 apply_migrations() {
@@ -167,8 +149,8 @@ stop_before_swap() {
 deploy_release() {
     local plan healthy rc
     healthy=$(healthy_release)
-    if ! plan=$(image_plan); then
-        echo "Не удалось определить список образов. Скачиваем все."
+    if ! plan=$(build_plan); then
+        echo "Не удалось определить список образов. Собираем всё."
         plan='*'
     fi
     snapshot_release "$healthy"
@@ -176,7 +158,7 @@ deploy_release() {
     echo "--- rsync vera3 → $TARGET_DIR ---"
     git -C "$CHECKOUT_DIR" log --oneline -1
     sync_tree "$CHECKOUT_DIR/vera3" || stop_before_swap "дерево не скопировалось" "$healthy" 24
-    pull_images "$plan" || stop_before_swap "образы не скачались" "$healthy" 24
+    build_images "$plan" || stop_before_swap "образы не собрались" "$healthy"
     apply_migrations || {
         rc=$?
         [ "$rc" -ne 4 ] || stop_before_swap "база не готова к миграциям" "$healthy" 24
@@ -223,7 +205,6 @@ main() {
         echo "все сервисы живы и на свежих образах"
         return 0
     fi
-    read -r -t 10 REGISTRY_TOKEN || true   # до отрыва: у оторванной работы stdin пуст
     run_detached deploy deploy_and_clean
 }
 

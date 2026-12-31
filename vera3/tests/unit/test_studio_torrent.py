@@ -9,8 +9,12 @@ from dashboard.console.studio_team import torrent, torrent_batch
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("task", "query"), [
-    ("Нужен Ubuntu 24.04.5 Server amd64", "Нужен Ubuntu 24.04.5 Server amd64"),
+    ("Нужен Ubuntu 24.04.5 Server amd64", "Ubuntu 24.04.5 Server amd64"),
     ("WinRAR RU", "WinRAR RU"),
+    ("Найди WinRAR RU до 10 МБ", "WinRAR RU"),
+    ("Debian netinst до 800 МБ", "Debian netinst"),
+    ("Найди LibreOffice Windows x64", "LibreOffice Windows x64"),
+    ("Нужен 7-Zip Windows x64", "7-Zip Windows x64"),
     ("Русские сказки", "Русские сказки"),
 ])
 async def test_profile_queries_only_torrent(monkeypatch, task, query):

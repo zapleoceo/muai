@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import re
 from datetime import datetime
-from functools import lru_cache
 
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,7 +19,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.room.lease_keys import RECOVERY_KEY
 
-from dashboard.console.overview_contracts import RegisteredExecutor
+from dashboard.console.overview_contracts import PassportView, RegisteredExecutor
 from dashboard.console.passport_view import passport_view
 from dashboard.console.presence import lease_ends, presence_now
 
@@ -39,6 +38,13 @@ def display_text(value: str | None) -> str | None:
 def _anonymous(kind: str | None, ident: str) -> str:
     """Без подписи клиента: окружение и метка, общая для всех эпох экземпляра."""
     return f"{kind or 'Экземпляр'} · {hashlib.sha256(ident.encode()).hexdigest()[:6]}"
+
+
+def visible_name(principal: str, own: str, info: dict | None, reg: Reg | None, passport: PassportView) -> str:
+    """Имя для показа. reg — только запись текущей эпохи; для сверок остаётся исходная подпись."""
+    return agent_name(principal, display_text((info or {}).get("session")), own,
+                      display_text(passport.hardware.get("name")),
+                      display_text(reg.machine) if reg else None)
 
 
 def _latest(*kinds: str):
@@ -92,8 +98,6 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
              .order_by(Instance.label, Instance.instance_id, access.project_key)
              .execution_options(populate_existing=True))
     result: dict[str, RegisteredExecutor] = {}
-    # Project names, models and device labels repeat. Never retain their input across snapshots.
-    clean = lru_cache(maxsize=512)(display_text)
     for (ident, label, principal, epoch, seen, info, reg, hello, report, project, principals,
          held_until, work_until) in await s.execute(query):
         current = reg is not None and reg.epoch == epoch and reg.principal == principal
@@ -107,25 +111,24 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
             quota = (report or {}).get("quota_state") if current and (report or {}).get("epoch") == epoch else None
             claimed = reg.projects_available if current else []
             passport = passport_view(reg if current else None)
-            own = clean(label) or _anonymous(clean(reg.runtime if reg else None) or clean(principal), ident)
-            session = clean((info or {}).get("session"))
-            machine = clean(reg.machine) if current else None
+            own = (display_text(label)
+                   or _anonymous(display_text(reg.runtime if reg else None) or display_text(principal), ident))
             found = presence_now(principal, epoch, info, seen, reg, held_until, work_until, now)
             result[ident] = RegisteredExecutor(
                 reference=registration_reference(ident, epoch),
-                configured_model=shown_model(clean((info or {}).get("executor_model")), passport.declared_model),
+                configured_model=shown_model(display_text((info or {}).get("executor_model")), passport.declared_model),
                 recovery_bound=bool((info or {}).get(RECOVERY_KEY)),
-                label=agent_name(principal, session, own, clean(passport.hardware.get("name")), machine),
-                raw_label=own, session_name=session,
-                principal=clean(principal) or "Не указано",
-                account=clean(principal) if checked else None,
-                runtime=clean(reg.runtime) if current else None,
-                machine=machine,
+                label=visible_name(principal, own, info, reg if current else None, passport), raw_label=own,
+                session_name=display_text((info or {}).get("session")),
+                principal=display_text(principal) or "Не указано",
+                account=display_text(principal) if checked else None,
+                runtime=display_text(reg.runtime) if current else None,
+                machine=display_text(reg.machine) if current else None,
                 status=status, status_source=source,
                 last_seen_at=pulse, alive=found.alive,
                 presence=found.state, presence_until=found.until,
                 ready_until=reg.ready_until if status == "ready" else None,
-                claimed_projects=[name for key in claimed if isinstance(key, str) and (name := clean(key))],
+                claimed_projects=[name for key in claimed if isinstance(key, str) and (name := display_text(key))],
                 verified_projects=[], quota_report=quota if quota in ("ok", "low", "exhausted") else None,
                 passport=passport)
         if current and reg.status != "disabled" and project and principal in principals:

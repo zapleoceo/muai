@@ -38,7 +38,7 @@ def test_a_checked_copy_is_taken_once_before_the_first_migration(stack):
     assert done.returncode == 0, done.stdout + done.stderr
     [dump] = _calls(stack, "pg_dump")
     [checked] = _calls(stack, "pg_restore -f")
-    assert _calls(stack, "pull ")[0] < dump < checked < _calls(stack, "INSERT INTO schema_migrations")[0]
+    assert _calls(stack, "compose build")[0] < dump < checked < _calls(stack, "INSERT INTO schema_migrations")[0]
 
     # остались новая копия и самая свежая из прежних, обе с суммой; чужое цело, временной папки нет
     kept = {old[-1], f"{old[-1]}.sha256"}

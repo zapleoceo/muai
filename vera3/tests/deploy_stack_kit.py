@@ -14,7 +14,7 @@ from pathlib import Path
 
 VERA3 = Path(__file__).resolve().parents[1]
 SCRIPTS = ("infra/deploy.sh", "infra/deploy_verify.sh", "infra/deploy_cleanup.sh", "infra/deploy_rollback.sh",
-           "infra/deploy_rolling.sh", "scripts/ci_deploy_services.py", "scripts/ci_release_images.py",
+           "infra/deploy_rolling.sh", "scripts/ci_deploy_services.py",
            "infra/prune/retention.sh",
            "infra/deploy_detached.sh", "infra/deploy_lock.sh", "scripts/private_log.sh", "scripts/migration_scan.py",
            "scripts/migration_lib.sh", "scripts/apply_migration.sh", "scripts/apply_pending_migrations.sh",
@@ -28,19 +28,18 @@ echo "$*" >> "$S/calls"
 image_id() { cat "$S/tags/${1/:/@}" 2>/dev/null || cat "$S/tags/$1@latest" 2>/dev/null; }
 fail() { [ -f "$S/fail_$1" ]; }
 case "$*" in
-  "compose config --format json") echo '{"name":"vera3","services":{"gateway":{"build":{"dockerfile":"services/gateway/Dockerfile"}},"worker":{"build":{"dockerfile":"services/gateway/Dockerfile"}},"postgres":{"image":"pgvector/pgvector:pg16"}}}' ;;
+  "compose config --format json") echo '{"name":"vera3","services":{"gateway":{},"worker":{}}}' ;;
   "compose config --hash "*) printf 'gateway cfg\nworker cfg\n' ;;
   "compose ps --all --quiet "*) echo "${@: -1}" ;;
   "inspect gateway"|"inspect worker")
     s="$2"
     printf '{"Id":"%s","Name":"%s","Image":"%s","Config":{"Labels":{"com.docker.compose.config-hash":"cfg"}},"State":{"Status":"running","StartedAt":"2026-12-29T00:00:00Z"}}' "$s" "$s" "$(cat "$S/containers/$s")" | sed 's/^/[/;s/$/]/' ;;
   "compose config --services") printf 'gateway\nworker\n' ;;
-  "login "*) cat > "$S/token"; echo "$DOCKER_CONFIG" > "$S/docker_config"; [ -d "$DOCKER_CONFIG" ] && ! fail login ;;
-  "pull "*)
-    fail pull && exit 1
+  "compose build"*)
+    fail build && exit 1
     if fail hang; then echo $$ > "$S/hung"; while :; do sleep 0.2; done; fi
     fail big_build && echo 3221225472 > "$S/free"
-    ref="${@: -1}"; mkdir -p "$S/pulled"; cat "$S/next" > "$S/pulled/${ref##*:}" ;;
+    for s in gateway worker; do cat "$S/next" > "$S/tags/vera3-$s@latest"; done ;;
   "compose up"*)
     fail hang_up && kill -HUP $PPID
     if fail slow; then touch "$S/swapping"; while [ ! -f "$S/client_gone" ]; do sleep 0.1; done; fi
@@ -68,10 +67,8 @@ case "$*" in
   "inspect -f {{.Image}} "*) cat "$S/containers/$4" ;;
   "inspect "*) ;;
   "image inspect "*) image_id "${@: -1}" ;;
-  "tag ghcr.io/"*) cat "$S/pulled/${2##*:}" > "$S/tags/${3/:/@}" ;;
   "tag "*) id=$(image_id "$2") || id=$2; echo "$id" > "$S/tags/${3/:/@}" ;;
   "images "*) fail images && exit 1; ls "$S/tags" | grep '@rollback-' | tr '@' ':'; : ;;
-  "rmi ghcr.io/"*) unlink "$S/pulled/${2##*:}" ;;
   "rmi "*) fail rmi && exit 1; unlink "$S/tags/${2/:/@}" ;;
   "exec vera3-gateway "*) ! grep -qxF "$(cat "$S/containers/gateway")" "$S/broken" ;;
   *to_regclass*) fail db && exit 2; echo t ;;
@@ -152,9 +149,9 @@ class Stack:
                "PYTHON": Path(sys.executable).as_posix(), "DEPLOY_LOG_DIR": (self.state / "logs").as_posix(),
                "PRE_MIGRATION_DIR": (self.state / "copies").as_posix(), **extra}
 
-    def _bash(self, script: str, *args: str, token: str = "", **extra: str) -> subprocess.CompletedProcess[str]:
+    def _bash(self, script: str, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["bash", "-c", script, "bash", *args], cwd=self.checkout, env=self._env(**extra),
-                              capture_output=True, text=True, encoding="utf-8", timeout=120, input=token)
+                              capture_output=True, text=True, encoding="utf-8", timeout=120)
 
     def deploy(self, sha: str, **extra: str) -> subprocess.CompletedProcess[str]:
         entrypoint = (VERA3 / "infra" / "deploy_entrypoint.sh").as_posix()

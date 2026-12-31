@@ -19,10 +19,17 @@ SIZE = re.compile(r"(\d+(?:[.,]\d+)?)\s*([kmgtкмгт](?:i|и)?[bб]|bytes?|б�
 MAX_SIZE = re.compile(r"(?:до|не более|не больше|at most|up to|<=|≤)\s*" + SIZE.pattern, re.I)
 
 
+def _search_terms(task: str) -> str:
+    terms = MAX_SIZE.sub("", task)
+    terms = re.sub(r"^В Download Station:\s*", "", terms)
+    terms = re.sub(r"^(?:найди|нужен|нужна|нужно|find|search for)\s+", "", terms, flags=re.I)
+    return " ".join(terms.split())
+
+
 def query_for(task: str) -> str:
     if redact_view(task) != task:
         raise HTTPException(422, "Оставьте в запросе только общедоступные условия поиска")
-    query = " ".join(task.split())
+    query = _search_terms(task)
     if not 2 <= len(query) <= 200 or not query.isprintable() or not any(c.isalnum() for c in query):
         raise HTTPException(422, "Укажите от 2 до 200 печатных знаков условий поиска")
     return query
@@ -88,9 +95,7 @@ def byte_count(match: re.Match) -> Decimal:
 def matches(task: str, row: dict) -> bool:
     if not isinstance(row.get("name"), str):
         return False
-    terms = MAX_SIZE.sub("", task)
-    terms = re.sub(r"^В Download Station:\s*", "", terms)
-    terms = re.sub(r"^(?:найди|нужен|нужна|нужно|find|search for)\s+", "", terms, flags=re.I)
+    terms = _search_terms(task)
     name = row["name"].casefold()
     for term in re.findall(r"[^\W_]+(?:[.+-][^\W_]+)*", terms.casefold()):
         if not re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w|\.\d)", name):

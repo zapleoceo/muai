@@ -15,9 +15,8 @@ about 35 minutes for the server part and over an hour with Chromium.
 
 Push to `master` → `.github/workflows/deploy.yml` ("Deploy vera3 to Hetzner")
 runs the release pipeline. The static gates of the `docs` job precede the backend
-and Chromium tests. Pull requests check affected Docker images. The `images`
-job builds the production images and publishes them to ghcr.io; the VPS only
-downloads them and verifies the running stack. Markdown-only
+and Chromium tests. Pull requests check affected Docker images. The VPS
+builds the production images and verifies the running stack. Markdown-only
 edits under `vera3/docs/` skip this workflow on pushes and pull requests.
 
 1. **`docs` job** — any file changed under `vera3/services/` or
@@ -131,10 +130,12 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    change selects that service and its known dependants. Unknown inputs and an
    unavailable comparison base check all known images. Docs, tests, and CI or
    deploy scripts skip image builds.
-   On `master` the **`images` job** publishes the release images next to `docs`, see
-   [Образы выпуска](#образы-выпуска). The release still verifies every running service.
+   Production uses the same planner with the last healthy Git commit and
+   builds the affected Compose services once on the VPS. Finance uses the
+   Dashboard Dockerfile and builds when that image changes and its profile
+   is active. The release still verifies every running service.
 5. **`deploy` job** — only for a push (or manual run) on `master`;
-   `needs: [docs, images, test-shard, test, console-e2e]`. The tests may be
+   `needs: [docs, test-shard, test, console-e2e]`. The tests may be
    skipped only when `ci_reuse_tests.py` found a green check of the merged pull request, see
    [Release batch](#release-batch). SSH to the server
    with a restricted key wired in `/root/.ssh/authorized_keys` to
@@ -173,7 +174,7 @@ after the merge is what catches it. A green
 quick check on the head is what `ci_reuse_tests.py` asks for before it deploys a merge. Marking a pull
 request ready or naming its branch `release/*` no longer starts the full suite.
 
-After a confirmed deployment, the `full-tests` job (it never fails the deploy) starts `deploy.yml` with `background=true` and `affected_browser_only=true`. It runs all
+After a confirmed deployment, the last step of the `deploy` job (it never fails the deploy) starts `deploy.yml` with `background=true` and `affected_browser_only=true`. It runs all
 server groups on `master` and includes Chromium when the selected revision affects the interface.
 It compares against the last verified full Chromium ancestor, covering all merges since that run.
 If there is no usable evidence, it runs Chromium.
@@ -185,7 +186,7 @@ that result. A pending, cancelled or failed run does not suppress the checks.
 `sqlite_db` creates the tables once per process and hands every test a copy of that file:
 creating them for each test took most of the time of the database tests. A red one reaches the owner through `notify`.
 Affected images are built on every non-static PR, including source and smoke.py changes.
-The release builds them again in the `images` job, and the deploy returns the previous ones if it fails.
+The deploy builds them again and returns the previous ones if deployment fails.
 Migrations are never rolled back.
 
 ### Changes without tests
@@ -283,7 +284,7 @@ A batch is still possible when several changes must ship together:
    read them before the merge, and once more on the batch itself, because a review can say BLOCK
    without any status check.
 2. The batch passes the quick check once; the full suite runs on `master` after the merge.
-3. The deploy applies the new migrations itself, after the download of the images and before the new containers
+3. The deploy applies the new migrations itself, after the build and before the new containers
    start ([rules](#миграции-учёт-и-дрейф)). The old code keeps running on the new schema for a
    while, and stays on it after a rollback, so a migration that breaks the running code does not
    go into a batch.
@@ -380,8 +381,8 @@ The wrapper does:
 1. Снимок: образы работающих контейнеров получают тег `rollback-<коммит>`.
    Затем проверку места: меньше 9 ГБ (`MIN_FREE_GB`) — сначала уборка, не помогла — остановка.
 2. `rsync vera3/ → /var/www/vera3/` preserving `.env`, sessions, pycache.
-3. Скачивание [образов](#образы-выпуска) затронутых сервисов. Если база не подтверждена,
-   скачиваются образы всех включённых сервисов. На сервере ничего не собирается.
+3. Сборку образов затронутых сервисов. Если база не подтверждена, Compose собирает все
+   включённые сервисы.
 4. **Миграции**: `scripts/apply_pending_migrations.sh` снимает и проверяет
    [копию базы](#копия-перед-миграциями), затем накатывает всё, чего нет в учёте. Нечего катить — нет и копии.
 5. Сравнение образов и настроек включённых служб с контейнерами, затем замену только
@@ -393,7 +394,7 @@ The wrapper does:
 
 Сбой на шагах 2–4 останавливает выкладку до подмены контейнеров: код **22**, старая версия
 работает, дерево и теги образов возвращены к ней. Если правка тут ни при чём (мало места, не
-скопировались файлы, не скачались образы, не читается учёт миграций или не снята копия базы), код **24**: устраните
+скопировались файлы, не читается учёт миграций или не снята копия базы), код **24**: устраните
 причину и повторите упавшее задание, отменять правку не нужно. Сбой на шагах 5–6 возвращает весь стек на
 прошлые образы: код **12**. Код **21** — вернуть не удалось, нужен человек. Код **23** — работу
 прервали посередине: проверьте стек (`--verify-only`), вернуть прошлую версию — `rollback_release.sh`.
@@ -415,37 +416,17 @@ The wrapper does:
 
 Только проверка, без деплоя: `bash /var/www/vera3/infra/deploy.sh --verify-only`.
 
-### Образы выпуска
-
-Job `images` (`scripts/ci_publish_images.py`) кладёт в `ghcr.io/zapleoceo/muai` полный набор образов каждого
-выпуска с тегами `<служба>-<SHA>`. Собираются только службы, изменённые после ближайшего опубликованного
-предка. Остальные получают новый тег на тот же образ, поэтому их контейнеры не перезапускаются. Кэш слоёв лежит в
-самих образах (`type=inline`). Повтор задания для того же SHA ничего не собирает.
-Сбой сборки или публикации не пускает `deploy`, на проде остаётся прежняя версия.
-
-Сервер скачивает образы по SHA выпуска, даёт им прежние локальные имена `vera3-<служба>:latest` и дальше работает как
-раньше: `--no-build`, снимок для отката, проверка. `finance` и `pult-worker` берут образ `dashboard`. Сторонние образы
-(`pgvector/pgvector:pg16`, `docker:cli`) этот шаг не трогает. Не скачался хоть один образ: код **24**, метки не тронуты.
-
-Постоянного доступа к реестру на сервере нет. `deploy` передаёт свой `GITHUB_TOKEN` первой строкой stdin того же
-SSH-соединения. У этого токена одно право, `packages: read`; полный прогон поэтому запускает соседнее задание `full-tests`. `deploy.sh` входит с ним в реестр через временный `DOCKER_CONFIG`, который удаляет сразу после
-скачивания. Токен перестаёт действовать с концом задания. При ручном запуске `deploy.sh` без токена закрытые образы не
-скачаются; повторяйте упавшее задание в Actions, прошлую версию возвращает `rollback_release.sh`, оба без сборки.
-
-Вернуть сборку на сервере можно отменой слияния, которое ввело этот порядок (`git revert -m 1 <SHA слияния>` через
-PR): прежний `deploy.sh` придёт с этой же выкладкой и реестр ему не нужен.
-
 ### Выкладка только изменённых служб
 
-Список образов берётся из того же `scripts/ci_docker_services.py`, что и `image-plan`:
+Список сборки берётся из того же `scripts/ci_docker_services.py`, что и `image-plan`:
 на сервере сравниваются последняя подтверждённая версия и версия выпуска.
 PR собирает затронутые образы независимо от имени ветки; сервер использует
 тот же выбор в формате `compose`. Dashboard затрагивает также dispatcher,
 pult-worker и включённый профиль finance. Изменение shared затрагивает Python-образы;
-при неизвестных входах скачиваются все образы.
+при неизвестных входах сборка остаётся полной.
 
-После скачивания `scripts/ci_deploy_services.py` сравнивает ID образа, Compose config-hash,
-число реплик и состояние контейнеров. Поэтому даже полный набор образов не означает полный
+После сборки `scripts/ci_deploy_services.py` сравнивает ID образа, Compose config-hash,
+число реплик и состояние контейнеров. Поэтому даже полная сборка не означает полный
 перезапуск: одинаковые образы и настройки сохраняют работающие контейнеры. Изменённые
 настройки окружения учитываются через хеш Compose; неактивные профили не запускаются.
 Общей метки версии выпуска в окружении Compose нет, локальные теги образов отдельны
@@ -478,8 +459,8 @@ pult-worker и включённый профиль finance. Изменение s
 1. каждый сервис из `docker compose config --services` имеет контейнер
    (сервис без контейнера вовсе `ps -a` не показывает — ловится отдельно);
 2. все контейнеры, включая реплики, в состоянии `running`;
-3. образ контейнера совпадает с текущим id своей ссылки — то есть новый образ не
-   остался «в столе», пока контейнер доживает на старом слое;
+3. образ контейнера совпадает с текущим id своей ссылки — то есть сборка не
+   осталась «в столе», пока контейнер доживает на старом слое;
 4. объявленный healthcheck не в состоянии `unhealthy`;
 5. шлюз отвечает на `/healthz` (как и раньше);
 6. в базе накатаны все миграции этого коммита.
@@ -1310,7 +1291,7 @@ Server `.env` at `/var/www/vera3/infra/.env` (mode 600):
 миграции. Дата отсрочки и порядок отката описаны в
 [порядке удаления удержания после восстановления](agent-room.md#удаление-удержания-после-восстановления-миграция-162).
 
-Миграции накатывает **выкладка**: после скачивания образов и до подмены контейнеров
+Миграции накатывает **выкладка**: после сборки образов и до подмены контейнеров
 `scripts/apply_pending_migrations.sh` берёт все файлы, которых нет в `schema_migrations`
 (таблица — миграция 021), и катит их по порядку имён через `scripts/apply_migration.sh`. Тот
 отказывается применять дважды и сам пишет строку в учёт. Руками он работает по-прежнему.
@@ -1345,7 +1326,7 @@ DDL встала бы в очередь вся работа с таблицей.
 
 #### Копия перед миграциями
 
-`scripts/pre_migration_backup.sh` зовётся после скачивания образов, до первой миграции. Кладёт в
+`scripts/pre_migration_backup.sh` зовётся после сборки образов, до первой миграции. Кладёт в
 `/var/backups/vera-adhoc` (папка 700, файлы 600) `vera-pre-migration-<UTC>-<pid>.dump` и `.sha256`.
 Копия принята, если `pg_dump` не упал, файл не пуст, `pg_restore -l` видит таблицу учёта, `pg_restore`
 прочитал файл до конца (обрыв посередине оглавление не показывает) и сумма сошлась. Иначе код 24:
@@ -2486,8 +2467,9 @@ $RUN --rollback /reports/reingest-jira-backup-<ts>.jsonl
 При ошибке удаления работающего контейнера выкладка останавливает и принудительно
 удаляет контейнер затронутой службы, ждёт три секунды и повторяет её запуск один раз.
 Другие ошибки и неудачный повтор остаются основанием для штатного отката.
-Серверная приёмка требует пробной выкладки dashboard одновременно с
-ручным `docker restart vera3-pult-worker`.
+Сборка отключает Bake для совместимости с сервером без buildx; обычный кэш Docker
+сохраняется. Серверная приёмка требует пробной выкладки dashboard одновременно с
+ручным `docker restart vera3-pult-worker` и замеров времени сборки до и после.
 
 
 ## Проверка медленных запросов PostgreSQL
