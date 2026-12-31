@@ -228,6 +228,7 @@ Console получает доступных адресатов и версию �
 | `room_task_update` | Статус in_progress/blocked, заметка, продление, `next_action`, `priority` (0..3, 0 срочнее, по умолчанию 2), `refs` — только с текущим `fencing_token` |
 | `room_task_progress` | Содержательный прогресс (`result`, необязательный `next_checkpoint_seconds` 60..86400) — единственный путь к `last_progress_at` |
 | `room_task_state` | `paused`/`review`/`resumed`/`blocked`/`unblocked` с `reason` |
+| Ответ на запись | `room_task_update`, `progress`, `state`, `wait`, `release`, `cancel` и `room_post` возвращают статус, аренду, номера, сроки и шаги. Тексты карточки (название, поручение, заметка, ход, ссылки) и текст сообщения автору не повторяются, их отдают `task_get` и `room_message_get`. |
 | `room_task_history` | Журнал событий задачи по возрастанию id (`since_id`, `limit` ≤ 200), только чтение |
 | `room_task_changes` | [Изменения карточек комнаты](room-task-changes.md) после `after_id`. Возвращает только идентификаторы, ревизии и виды событий. |
 | `room_task_release` | done / blocked / open (вернуть в пул) — тоже с `fencing_token` |

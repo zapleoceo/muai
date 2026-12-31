@@ -45,7 +45,7 @@ from vera_mcp.room_common import (
     check_session,
 )
 from vera_mcp.room_enrollment import rules_reminder
-from vera_mcp.room_redact import events_view, task_view, tasks_view
+from vera_mcp.room_redact import events_view, task_receipt, task_view, tasks_view
 
 
 async def room_task_open(
@@ -117,7 +117,7 @@ async def room_task_update(
                               priority=priority, refs=refs, project=project,
                               depends_on=depends_on, auto_pickup=auto_pickup,
                               responsible=responsible, steps=steps, step_done=step_done)
-    return {"ok": True, "task": task_view(task)}
+    return {"ok": True, "task": task_receipt(task)}
 
 
 async def room_task_metadata_correct(
@@ -151,7 +151,7 @@ async def room_task_progress(
         result=result, next_checkpoint_seconds=next_checkpoint_seconds,
         remaining_hours=remaining_hours, estimate_reason=estimate_reason)
     hint = estimate.hint_field(task.pop("estimate_hint", None))
-    return {"ok": True, "task": task_view(task), **hint, **await after_write(client_of(ctx), instance)}
+    return {"ok": True, "task": task_receipt(task), **hint, **await after_write(client_of(ctx), instance)}
 
 
 async def room_task_state(
@@ -164,7 +164,7 @@ async def room_task_state(
     task = await task_progress.set_state(
         room=_room(room), task_id=task_id, agent=client_of(ctx), fencing_token=fencing_token, instance=instance,
         state=state, reason=reason)
-    return {"ok": True, "task": task_view(task)}
+    return {"ok": True, "task": task_receipt(task)}
 
 
 async def room_task_wait(
@@ -182,7 +182,7 @@ async def room_task_wait(
         room=_room(room), task_id=task_id, agent=client_of(ctx), fencing_token=fencing_token, instance=instance,
         until_seconds=until_seconds, reason=reason, decision_owner=decision_owner,
         ci=ci.model_dump() if ci else None)
-    return {"ok": True, "task": task_view(task)}
+    return {"ok": True, "task": task_receipt(task)}
 
 
 async def room_task_next(
@@ -250,7 +250,7 @@ async def room_task_release(
                                fencing_token=fencing_token, instance=instance, status=status, note=note,
                                owner_result=owner_result)
     hint = await return_hint(room, task_id, client_of(ctx), status)
-    return {"ok": True, "task": task_view(task), **({"hint": hint} if hint else {})}
+    return {"ok": True, "task": task_receipt(task), **({"hint": hint} if hint else {})}
 
 
 async def room_task_cancel(
@@ -260,7 +260,7 @@ async def room_task_cancel(
     """Отменить задачу без захвата: статус cancelled, причина в note и журнале, аренда снимается, остальные поля сохраняются. Может держатель живой аренды или создатель задачи без живой аренды; fencing_token — текущий сохранённый (у ни разу не захваченной 0), устаревший отвергается. done/cancelled отменить нельзя. Cancel a task without claiming it."""
     task = await task_cancel.cancel(room=_room(room), task_id=task_id, agent=client_of(ctx),
                                     fencing_token=fencing_token, reason=reason)
-    return {"ok": True, "task": task_view(task)}
+    return {"ok": True, "task": task_receipt(task)}
 
 
 async def room_tasks(

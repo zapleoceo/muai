@@ -344,7 +344,7 @@ async def test_update_and_release_with_current_token(sqlite_db):
     await r.room_task_claim("T1", CLAUDE)
     upd = (await r.room_task_update("T1", 1, CLAUDE, status="blocked", note="waiting",
                                     extend_seconds=600))["task"]
-    assert (upd["status"], upd["note"]) == ("blocked", "waiting")
+    assert upd["status"] == "blocked" and "note" not in upd
     done = (await r.room_task_release("T1", 1, CLAUDE, note="merged"))["task"]
     assert (done["status"], done["lease_holder"]) == ("done", None)
     with pytest.raises(TaskBusy, match="is done"):

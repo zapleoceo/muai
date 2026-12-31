@@ -39,7 +39,7 @@ async def test_progress_sets_fields_and_heartbeat_does_not(sqlite_db):
     assert beat["last_progress_at"] is None
     done = (await r.room_task_progress("T1", 1, CLAUDE, "migrated 3 tables",
                                        next_checkpoint_seconds=300))["task"]
-    assert done["last_progress_text"] == "migrated 3 tables"
+    assert (await r.room_tasks())["tasks"][0]["last_progress_text"] == "migrated 3 tables"
     assert done["last_progress_at"] and done["next_checkpoint_at"]
     assert (done["holder_session"], done["holder_account"]) == ("laptop", "a1")
     again = (await r.room_task_update("T1", 1, CLAUDE, extend_seconds=600))["task"]
@@ -94,10 +94,9 @@ async def test_update_metadata_and_list_fields(sqlite_db):
     refs = [{"kind": "jira", "ref": "SIN-1", "excerpt": "e"}]
     task = (await r.room_task_update("T1", 1, CLAUDE, next_action="run tests", priority=0,
                                      refs=refs))["task"]
-    assert (task["next_action"], task["priority"]) == ("run tests", 0)
-    assert task["refs"] == refs
-    assert task["last_progress_at"] is None
+    assert task["priority"] == 0 and task["last_progress_at"] is None
     listed = (await r.room_tasks())["tasks"][0]
+    assert (listed["next_action"], listed["refs"]) == ("run tests", refs)
     for key in ("priority", "owner", "next_action", "holder_session", "holder_account",
                 "last_progress_at", "last_progress_text", "next_checkpoint_at"):
         assert key in listed
