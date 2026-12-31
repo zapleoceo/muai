@@ -185,7 +185,7 @@ async def test_the_settings_form_does_not_touch_rights(sqlite_db):
         assert (row.enabled, row.note, row.allow) == (False, "new", ["*", "sniffer/owner"])
 
 
-@pytest.mark.parametrize("allow", [["*"], ["aib"], ["*", "aib/broker:write"], ["aib", "aib/broker:write", "sniffer"],
+@pytest.mark.parametrize("allow", [["*"], ["aib"], ["@developer"], ["*", "aib/broker:write"], ["aib", "aib/broker:write", "sniffer"],
                                    ["aib/broker", "sniffer/owner", "old-entry"], []])
 @pytest.mark.parametrize("target", KEYS)
 async def test_every_revoke_changes_exactly_one_connector(allow, target):

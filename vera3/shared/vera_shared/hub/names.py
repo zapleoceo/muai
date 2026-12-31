@@ -90,16 +90,28 @@ WRITE_GRANT_UPSTREAMS: dict[str, frozenset[str]] = {
 }
 
 
+#: Общие роли: запись `@роль` в правах агента равна её списку, и правка списка меняет доступ сразу всем.
+#: Роль не содержит памяти с письмами, Instagram, Threads, личного Telegram и записи в Брокере.
+ROLES: dict[str, tuple[str, ...]] = {
+    "@developer": ("vera/server", "vera/github", "vera/wiki", "vera/room", "aib/broker", "sniffer/catalog"),
+}
+
+
+def expand(allow: Iterable[str]) -> set[str]:
+    """Права с раскрытыми ролями."""
+    return {grant for entry in allow for grant in ROLES.get(entry, (entry,))}
+
+
 def normalize_allow(entries: Iterable[str]) -> list[str]:
-    """Права агента: `*` (все коннекторы, и будущие тоже), `проект`, `проект/апстрим` или
-    `проект/апстрим:write` для коннекторов из `WRITE_GRANT_UPSTREAMS`."""
+    """Права агента: `*` (все коннекторы, и будущие тоже), `@роль` из `ROLES`, `проект`, `проект/апстрим`
+    или `проект/апстрим:write` для коннекторов из `WRITE_GRANT_UPSTREAMS`."""
     out: set[str] = set()
     for raw in entries:
         entry = (raw or "").strip().lower()
         if not entry:
             continue
-        if entry == ALL:
-            out.add(ALL)
+        if entry == ALL or entry in ROLES:
+            out.add(entry)
             continue
         if entry.endswith(WRITE) and entry.removesuffix(WRITE) in WRITE_GRANT_UPSTREAMS:
             out.add(entry)
@@ -114,7 +126,7 @@ def normalize_allow(entries: Iterable[str]) -> list[str]:
 
 
 def allowed(allow: Iterable[str], project: str, upstream: str) -> bool:
-    grants = set(allow)
+    grants = expand(allow)
     scope = f"{project}/{upstream}"
     if scope in EXACT_GRANT_UPSTREAMS:
         return scope in grants or (scope in WRITE_GRANT_UPSTREAMS and scope + WRITE in grants)
@@ -136,7 +148,7 @@ def _write_allowed(grants: set[str], connector: str, actor: str | None) -> bool:
 
 def access_level(allow: Iterable[str], connector: str, *, actor: str | None = None) -> Level:
     """«write» бывает только там, где запись выдаётся отдельно от чтения."""
-    grants = set(allow)
+    grants = expand(allow)
     if connector in WRITE_GRANT_UPSTREAMS and _write_allowed(grants, connector, actor):
         return "write"
     return "read" if allowed(grants, *split_connector(connector)) else "none"
@@ -150,7 +162,7 @@ def needs_write(project: str, upstream: str, tool: str) -> bool:
 
 def tool_allowed(allow: Iterable[str], project: str, upstream: str, tool: str, *, actor: str | None = None) -> bool:
     """Право на инструмент. `*`, `проект` и `проект/апстрим` не дают записи там, где она отдельная."""
-    grants = set(allow)
+    grants = expand(allow)
     if needs_write(project, upstream, tool):
         return _write_allowed(grants, f"{project}/{upstream}", actor)
     return allowed(grants, project, upstream)

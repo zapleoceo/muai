@@ -1,4 +1,4 @@
-"""Pin every PR job to a freshly fetched master/head merge before running gates."""
+"""Pin every job of a PR run to one master/head merge: the master its first job saw, even if master moved since."""
 
 from __future__ import annotations
 
@@ -28,14 +28,12 @@ def checkout(number: str, topic: str, expected_base: str, git: Git) -> tuple[str
         "+refs/heads/master:refs/ci/master",
         f"+refs/pull/{number}/head:refs/ci/pr-head",
     )
-    base = git("rev-parse", "refs/ci/master")
+    base = expected_base or git("rev-parse", "refs/ci/master")
     fetched = git("rev-parse", "refs/ci/pr-head")
     if not _SHA.fullmatch(base) or not _SHA.fullmatch(fetched):
         raise ValueError("Invalid fetched PR or master SHA")
     if fetched != topic:
         raise ValueError(f"PR head moved from {topic} to {fetched}; start a fresh run")
-    if expected_base and base != expected_base:
-        raise ValueError(f"master moved from {expected_base} to {base}; start a fresh run")
     tree = git("merge-tree", "--write-tree", base, topic)
     if not _SHA.fullmatch(tree):
         raise ValueError("Merge did not produce one exact tree")
