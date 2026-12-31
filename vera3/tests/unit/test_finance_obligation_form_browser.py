@@ -120,6 +120,9 @@ async def test_confirmed_subscription_uses_selected_account_and_estimated_amount
 
     await journal("synthetic-opening", kind="opening", title="Остаток", amount="100", account="Тестовый счёт",
                   currency="USD", day="2026-01-01")
+    # Overview account options derive from posted movements; an opening balance alone is not an operation.
+    await journal("synthetic-payment", kind="expense", title="Пробная операция", amount="1",
+                  account="Тестовый счёт", currency="USD", day="2026-01-02")
     key = legacy_id("self", "USD", "Тестовый счёт")
     async with _form(served, chromium, 1280) as (_, form, posted):
         await form.get_by_label("Вид", exact=True).select_option("subscription")
