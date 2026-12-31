@@ -40,6 +40,10 @@ def payment(title, **kw):
             "unconfirmed": False, "estimate": False, "direction": "out", **kw}
 
 
+def shown(items):
+    return [(i["kind"], i["title"], i["estimate"]) for i in items]
+
+
 def chart(data, entries=(), **kwargs):
     return balance_forecast.build(data, list(entries), TODAY, 2, rate_details=kwargs.pop("rate_details", RATES),
                                   currency=kwargs.pop("currency", "ALL"), **kwargs)
@@ -59,7 +63,8 @@ def test_centered_day_uses_confirmed_balance_then_a_range_and_no_unplaced_or_flo
     assert result["dates"] == ["2026-12-29", "2026-12-30", "2026-12-31", "2027-01-01", "2027-01-02"]
     assert result["actual"] == ["10", "12", "20"]
     assert [(p["low"], p["center"], p["high"]) for p in result["forecast"]] == [("12", "20", "20"), ("6", "10", "12")]
-    assert result["forecast"][0]["items"] == [{"title": "Историческая серия", "kind": "План"}]
+    assert shown(result["forecast"][0]["items"]) == [("План", "Историческая серия", True)]
+    assert [p["plan"] for p in result["forecast"]] == ["20", "14"]
     assert result["coverage"] == {"selected": 1, "anchored": 1, "planned": 1, "estimated": 1,
                                   "unmodelled": 3, "unassigned": 1, "ambiguous": 0, "missing_rates": [],
                                   "approximate_rates": [], "stale_rates": []}
@@ -71,7 +76,7 @@ def test_source_and_account_intersection_reaggregates_without_using_another_acco
                    sources=frozenset({"Журнал"}), account_ids=frozenset({"a", "b"}))
     assert result["actual"][-1] == "20"
     assert result["forecast"][-1]["center"] == "17"
-    assert result["forecast"][-1]["items"] == [{"kind": "План", "title": "Только B"}]
+    assert shown(result["forecast"][-1]["items"]) == [("План", "Только B", False)]
 
 
 def test_partial_balance_uses_a_fixed_group_without_counting_unanchored_plans():
@@ -87,7 +92,7 @@ def test_partial_balance_uses_a_fixed_group_without_counting_unanchored_plans():
     assert part["count"] == 1
     assert part["actual"] == [None, "12", "20"]
     assert [point["center"] for point in part["forecast"]] == ["20", "14"]
-    assert part["forecast"][-1]["items"] == [{"kind": "План", "title": "План A"}]
+    assert shown(part["forecast"][-1]["items"]) == [("План", "План A", False)]
 
     selected = chart(data, entries, account_ids=frozenset({"a"}))
     assert selected["actual"] == part["actual"]
@@ -129,12 +134,14 @@ def test_unconfirmed_peg_is_a_gap_and_a_stale_real_quote_is_named():
     assert chart(data, currency="USDT", rate_details=rates)["actual"][-1] == "20"
 
 
-def test_zero_with_actual_movement_is_visible_without_a_fabricated_forecast():
+def test_known_balance_without_plans_continues_flat_and_names_no_plan():
     row = {"movement_day": "2026-12-30", "account_id": "a", "origin": "ledger", "kind": "expense",
            "amount": "4", "currency": "USD"}
     result = chart(overview(account("a", "Счёт", values=("0", "0", "0")), items=[row]))
     assert [a["id"] for a in result["accounts"]] == ["a"]
-    assert result["actual"][-1] == "0" and result["forecast"][-1]["center"] is None
+    assert result["actual"][-1] == "0" and result["forecast"][-1]["center"] == "0"
+    assert result["forecast"][-1]["plan"] is None and result["forecast"][-1]["items"] == []
+    assert result["coverage"]["planned"] == result["coverage"]["estimated"] == 0
 
 
 @pytest.mark.parametrize("amount,expected", [("7", ["18.25", "16.50"]), ("8.01", ["17.99", "15.99"])])
@@ -180,7 +187,8 @@ async def test_read_route_composes_synthetic_calendar_and_ledger_without_writing
     assert result["dates"] == ["2026-12-30", "2026-12-31", "2027-01-01"]
     assert result["actual"] == [None, "100"]
     assert result["forecast"][0]["center"] == "80"
-    assert result["forecast"][0]["items"] == [{"kind": "Платёж по плану", "title": "Аренда"}]
+    assert shown(result["forecast"][0]["items"]) == [("Платёж по плану", "Аренда", False)]
+    assert result["estimates_saved_on"] is None
     assert await dump() == before
 
 
@@ -297,7 +305,7 @@ def test_explicitly_unresolved_plan_does_not_fall_back_to_a_single_plotted_accou
     data = overview(account("a", "Счёт A"))
     item = payment("План", account_id=None, record={"account": "Счёт A"})
     unresolved = chart(data, [item])
-    assert unresolved["coverage"]["unassigned"] == 1 and unresolved["forecast"][-1]["center"] is None
+    assert unresolved["coverage"]["unassigned"] == 1 and unresolved["forecast"][-1]["center"] == "20"
     del item["account_id"]
     legacy = chart(data, [item])
     assert legacy["coverage"]["planned"] == 1 and legacy["forecast"][-1]["center"] == "14"
@@ -326,7 +334,7 @@ let usePartial=false;
 const read=async url=>{
   calls.push(url);
   const payload={today:'2026-12-31',radius:1,dates:['2026-12-30','2026-12-31','2027-01-01'],
-    actual:['90','100'],actual_coverage:[1,1],forecast:[{low:'92',center:'94',high:'97',items:[{kind:'План',title:'Тест'}],item_count:1}],
+    actual:['90','100'],actual_coverage:[1,1],forecast:[{low:'92',center:'94',high:'97',plan:'95',items:[{kind:'План',title:'Тест'},{kind:'Нерегулярные расходы',title:'Еда',estimate:true,direction:'out',currency:'USD',amount:'3',min:'2',max:'5',confidence:'medium'}],item_count:2}],
     accounts:[{id:'a',name:'Счёт A',source:'Журнал',currency:'USD'}],
     coverage:{selected:1,anchored:1,planned:1,estimated:0,unmodelled:0,unassigned:0,missing_rates:[]}};
   if (usePartial) {
@@ -345,6 +353,7 @@ const by=predicate=>nodes(root).find(predicate);
 assert.deepEqual(calls,['/balance/centered?days=14&currency=ALL']);
 assert.equal(by(n=>n.attrs.class==='fin-centered-today').attrs.x1,'500');
 assert.ok(by(n=>n.attrs.class==='fin-centered-actual') && by(n=>n.attrs.class==='fin-centered-band'));
+assert.ok(by(n=>n.attrs.class==='fin-centered-plan'));
 const detail=by(n=>n.id==='fin-centered-detail');
 const plot=by(n=>n.className==='fin-lines-plot');
 const slider=by(n=>n.type==='range');
@@ -357,6 +366,8 @@ slider.value=2;
 slider.oninput();
 assert.match(slider.attrs['aria-valuetext'],/Прогноз.*94/);
 assert.equal(by(n=>n.attrs['aria-label']==='Позиции прогноза на день').children[0].children[0],'План · Тест');
+assert.equal(by(n=>n.attrs['aria-label']==='Позиции прогноза на день').children[1].children[0],
+  'Оценка · Нерегулярные расходы · Еда · −3 USD · диапазон 2 — 5 USD · уверенность средняя');
 usePartial=true;
 await root.reload();
 assert.ok(by(n=>n.attrs.class==='fin-centered-actual fin-centered-partial'));
