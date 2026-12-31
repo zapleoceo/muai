@@ -30,8 +30,8 @@ async def test_any_material_is_found_in_every_source() -> None:
     assert reply["results"][0] == {
         "name": "Big Buck Bunny 1080p", "source": "one", "category": "Video", "size": "691 MB", "seeders": 12,
         "leechers": 1, "date": "2026-12-01", "license": "unknown",
-        "magnet_uri": None, "torrent_url": None,
-        "download_reference_status": "unavailable", "provenance": "unverified_index"}
+        "magnet_uri": "magnet:?xt=urn:btih:" + "a" * 40, "torrent_url": None,
+        "download_reference_status": "available", "provenance": "unverified_index"}
     assert [row["source"] for row in reply["results"]] == ["one", "two"]
     assert "page_url" not in str(reply) and "https://index.example" not in str(reply)
 
@@ -91,3 +91,22 @@ async def test_overall_timeout_has_explicit_reason(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(torrent_policy, "TIMEOUT_S", 0.001)
     with pytest.raises(RuntimeError, match="timed out"):
         await search(find, "debian", 5)
+
+
+async def test_source_links_are_not_inferred_and_unsafe_links_are_hidden() -> None:
+    row = _row("WinRAR RU", "index")
+    row.torrent_url = "https://index.example/actual.torrent"
+    result = (await search(_find([row], index="ok"), "WinRAR RU", 5))["results"][0]
+    assert result["torrent_url"] == row.torrent_url
+    assert result["magnet_uri"] == row.magnet_link
+    row.torrent_url = "https://127.1/a.torrent"
+    row.magnet_link = "magnet:?xt=urn:btih:" + "a" * 40 + "&xs=http://localhost/private"
+    result = (await search(_find([row], index="ok"), "WinRAR RU", 5))["results"][0]
+    assert result["torrent_url"] is None and result["magnet_uri"] is None
+
+
+async def test_public_udp_tracker_is_preserved() -> None:
+    row = _row("WinRAR RU", "index")
+    row.magnet_link += "&tr=udp%3A%2F%2Ftracker.example%3A6969%2Fannounce"
+    result = (await search(_find([row], index="ok"), "WinRAR RU", 5))["results"][0]
+    assert result["magnet_uri"] == row.magnet_link

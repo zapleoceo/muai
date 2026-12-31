@@ -310,7 +310,7 @@ async def test_torrent_studio_run_pins_subscription(sqlite_db, monkeypatch):
         result = await c.post(path + "/run", json={**RUN, "prompt": "Ubuntu 24.04.5 server amd64"})
         assert result.json() == {"job_id": 37}
     read.assert_awaited_once_with("persona:" + torrent.PROFILE, torrent.TOOL,
-                                  {"query": "ubuntu 24.04 server amd64"})
+                                  {"query": "Ubuntu 24.04.5 server amd64"})
     payload = request.await_args.kwargs["post"]
     assert payload["subscription_models"] == [model["id"]]
     assert payload["key_tier"] == "subscription" and payload["no_shell"]
