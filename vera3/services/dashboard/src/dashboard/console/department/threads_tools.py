@@ -62,8 +62,9 @@ async def run(operation: str, request_id: str = "", **arguments: Any) -> dict[st
         raise HTTPException(409, "Включите коннектор Threads в Хабе")
     try:
         async with httpx.AsyncClient(trust_env=False) as http:
+            # Department actions already contain the exact text recorded in the journal.
             return await service.call(operation, {k: v for k, v in arguments.items() if v is not None},
-                                      ThreadsAPI(http))
+                                      ThreadsAPI(http), locked=True)
     except ThreadsError as exc:
         raise HTTPException(502, str(exc)) from None
 

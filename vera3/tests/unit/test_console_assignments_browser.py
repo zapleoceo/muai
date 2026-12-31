@@ -38,9 +38,31 @@ class Server:
 
 
 async def _open(page):
-    await expect(page.locator(".am-node[data-role]")).to_have_count(9)
+    await expect(page.locator(".am-node[data-role]")).to_have_count(10)
     await page.get_by_role("button", name="Поручить задачу", exact=True).click()
     return page.locator(".inspector[open]")
+
+
+async def test_named_links_are_nodes_and_the_rest_is_text(served, chromium):
+    page, errors = await browser.open_console(chromium, served, 375)
+    server = Server()
+    target = "https://example.org/reports?q=1&lang=ru"
+    server.rows["draft"] = {
+        "id": "draft", "at": "2026-12-25T10:00:00.000+00:00", "state": "done",
+        "task": "Подготовь ответ", "role": "secretary", "tool": "draft",
+        "result": f"См. [отчёт]({target})", "result_parts": [
+            ["См. ", None], ["отчёт", target], [" <img src=x>", None], ["неактивно", "javascript:void(0)"]]}
+    try:
+        await page.route(re.compile(r"/agents/assignments"), server.get)
+        await page.evaluate("location.hash='agents-live'")
+        card = (await _open(page)).locator("[data-assignment]")
+        await expect(card.get_by_role("link", name="отчёт")).to_have_attribute("href", target)
+        await expect(card.locator("a")).to_have_count(1)
+        await expect(card.locator("img")).to_have_count(0)
+        await expect(card).not_to_contain_text("example.org")
+        assert not errors
+    finally:
+        await page.context.close()
 
 
 @pytest.mark.parametrize("width", [375, 1280])

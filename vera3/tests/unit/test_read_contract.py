@@ -28,7 +28,7 @@ room_history room_task_open room_task_claim room_task_update room_task_progress 
 room_task_history room_task_wait room_task_release room_task_cancel room_task_image room_task_qa_submit
 room_task_ask room_task_answer_ack
 room_task_questions room_task_handoff room_task_handoff_accept room_task_handoff_decline room_task_attest
-room_task_attested_complete room_task_personal room_task_outgoing room_closure_notice
+room_task_attested_complete room_task_personal room_task_outgoing room_task_prepare_message room_closure_notice
 room_task_metadata_correct""".split()
 # Tools that list without being told what: the argument sets, and an ordinary card the answer must hold,
 # so that an empty answer cannot pass for a clean one.

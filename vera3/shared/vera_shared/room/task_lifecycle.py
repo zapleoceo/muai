@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vera_shared import outgoing_editor
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.batch_claims import keep_waiting, not_its_turn
@@ -74,7 +75,10 @@ async def release_held(s: AsyncSession, row: RoomTaskRow, *, status: str, note: 
     if owner_result is not None:
         if status != "done":
             raise ValueError("owner_result requires done")
-        delivery["owner_result"] = owner_result_text(owner_result)
+        # Reject unsafe links before formatting. Delivery later compares against this exact event.
+        prepared = outgoing_editor.prepare(owner_result_text(owner_result), channel="telegram_bot",
+                                           audience="owner", purpose="report", markup="markdown")
+        delivery["owner_result"] = owner_result_text(prepared)
     if status not in RELEASE_STATUSES:
         raise ValueError(f"release status must be one of {', '.join(RELEASE_STATUSES)}")
     if await attestation_for(s, room, task_id) and (status != "open" or executor_quota_seconds is not None):

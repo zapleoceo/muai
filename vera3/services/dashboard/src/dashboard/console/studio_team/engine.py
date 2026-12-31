@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import HTTPException
+from vera_shared import outgoing_editor
 from vera_shared.hub.connector_reads import read_context
 from vera_shared.inbox.policy import load_policy
 from vera_shared.office import architecture_report as report
@@ -115,6 +116,13 @@ async def send(agent: st.Row, prompt: str, priority: str, ticket: str, *, run: s
         if context:
             prompt += "\n\nДанные для анализа (JSON)\n" + json.dumps(context, ensure_ascii=False, default=str)
         instruction = seed.team_instruction(agent, policy) + "\n" + scope.prompt
+        if editor:
+            instruction += "\n" + outgoing_editor.instruction(channel="telegram_bot", audience="public", purpose="post")
+            instruction += (
+                "\nПри подготовке выпуска BEER AI составь подробное задание на обложку по главной мысли "
+                "готового текста. В подписи Telegram привяжи ссылки к названиям источников или событий. "
+                "Если поручен пост или ответ в Threads, пиши без адресов и разметки."
+            )
         if key == torrent.PROFILE:
             from dashboard.console.studio_team.torrent_batch import INSTRUCTION
 

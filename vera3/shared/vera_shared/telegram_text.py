@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 
 MAX_UNITS = 4096
-_LINK = re.compile(r"\[([^\[\]\n]+)\]\((https://[^\s()]+)\)")
+# Same single level of balanced parentheses as outgoing_format. Never broaden the scheme.
+_LINK = re.compile(r"\[([^\[\]\n]+)\]\((https://(?:[^\s()]|\([^()\s]*\))+)\)")
 
 
 def utf16_len(text: str) -> int:
@@ -21,11 +23,23 @@ def clip(text: str, units: int) -> str:
     return head.decode("utf-16-le", "ignore").rstrip() + "…"
 
 
+def text_runs(text: str) -> Iterator[tuple[str, str | None]]:
+    """One parser for the HTML bot and the user client's Telegram entities."""
+    at = 0
+    for found in _LINK.finditer(text):
+        yield text[at:found.start()], None
+        yield found[1], found[2]
+        at = found.end()
+    yield text[at:], None
+
+
 def hidden_links(text: str) -> tuple[str, list[tuple[int, int, str]]]:
     """`[words](https://address)` as the visible text and its links (offset, length, address) in UTF-16 units."""
-    plain, links, at = "", [], 0
-    for found in _LINK.finditer(text):
-        plain += text[at:found.start()]
-        links.append((utf16_len(plain), utf16_len(found[1]), found[2]))
-        plain, at = plain + found[1], found.end()
-    return plain + text[at:], links
+    parts, links, at = [], [], 0
+    for words, target in text_runs(text):
+        length = utf16_len(words)
+        if target:
+            links.append((at, length, target))
+        parts.append(words)
+        at += length
+    return "".join(parts), links

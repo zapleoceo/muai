@@ -19,6 +19,7 @@ from vera_hub.github_args import (
     repo_url,
     text_arg,
 )
+from vera_hub.message_hints import GITHUB_BODY, GITHUB_REPLY
 
 MAX_BODY_TEXT = 60_000
 
@@ -78,16 +79,16 @@ TOOLS = (
     Tool("issue_comments", "Comments of an issue.", obj_schema({**_ONE, **PAGE}, _KEY), _READ,
          build=lambda a: Request("GET", f"{_url(a)}/comments", page_args(a)), view="comments"),
     Tool("issue_create", "Open an issue.",
-         obj_schema({"repo": REPO, "title": STR, "body": STR, "labels": _LABELS},
+         obj_schema({"repo": REPO, "title": STR, "body": GITHUB_BODY, "labels": _LABELS},
                     ("repo", "title")), _WRITE, build=_create, view="issue", write=True),
     Tool("issue_edit", "Change title, body or labels (the new list replaces the old one); state "
          "closes or reopens the issue.",
-         obj_schema({**_ONE, "title": STR, "body": STR, "labels": _LABELS,
+         obj_schema({**_ONE, "title": STR, "body": GITHUB_BODY, "labels": _LABELS,
                      "state": {"enum": ["open", "closed"]},
                      "state_reason": {"enum": ["completed", "not_planned"]}}, _KEY), _WRITE,
          build=_edit, view="issue", write=True),
     Tool("issue_comment", "Add a comment to an issue.",
-         obj_schema({**_ONE, "body": STR}, (*_KEY, "body")), _WRITE,
+         obj_schema({**_ONE, "body": GITHUB_REPLY}, (*_KEY, "body")), _WRITE,
          build=lambda a: Request("POST", f"{_url(a)}/comments",
                                  body={"body": text_arg(a, "body", MAX_BODY_TEXT)}),
          view="comment", write=True),

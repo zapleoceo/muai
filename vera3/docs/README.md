@@ -75,6 +75,7 @@
 | [telegram-duet.md](./telegram-duet.md) | Telegram в Claude Duet |
 | [telegram-duet-modules.md](./telegram-duet-modules.md) | Модули входа агентов в Telegram-диалоги в ингесторе |
 | [bot-message-style.md](./bot-message-style.md) | Вид сообщений бота Веры |
+| [Редактор исходящих сообщений](./outgoing-editor.md) | Аудитория, канал, оформление и согласование |
 | [zalo-personal.md](./zalo-personal.md) | Личный Zalo: вход по QR, риск, отправка, отключение |
 | [event-money.md](./event-money.md) | Денежные факты событий и текст вложений |
 

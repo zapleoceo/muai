@@ -6,6 +6,7 @@ import { developmentGroups, limits, missingLine } from "./agent-accounts.js";
 import { presenceWord } from "./agent-presence.js";
 
 const responsibilities = {
+  editor:"Проверяет тексты Веры перед отправкой",
   secretary:"Разбирает входящие и готовит ответы",
   translator:"Переводит тексты",
   transcriber:"Распознаёт речь, изображения и записи сессий",

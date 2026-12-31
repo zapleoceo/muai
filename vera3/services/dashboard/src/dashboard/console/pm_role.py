@@ -9,6 +9,7 @@ import json
 import re
 from typing import Any, NamedTuple
 
+from vera_shared import outgoing_editor
 from vera_shared.llm.prompt_json import unfenced
 from vera_shared.llm.redact_boundary import masked_json
 from vera_shared.office.block_rules import Rule
@@ -154,7 +155,9 @@ def block_request(card: dict, reason: str, prompt: str, rules: dict[str, Rule], 
     if improvements is not None:
         data["improvements"] = [{"id": key, "title": title} for key, title in improvements.items()]
     note = f"\nПрошлый ответ не принят: {correction}." if correction else ""
-    return Request([{"role": "system", "content": "\n".join(filter(None, (_BLOCK + note, prompt)))},
+    style = outgoing_editor.instruction(channel="telegram_bot", audience="owner", purpose="report")
+    owner = f"Только для поля text при kind=finished, после выбора решения. {style}"
+    return Request([{"role": "system", "content": "\n".join(filter(None, (_BLOCK + note, prompt, owner)))},
                     {"role": "user", "content": masked_json(data)}], {"temperature": TEMPERATURE})
 
 
