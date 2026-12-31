@@ -39,9 +39,10 @@ async def test_unified_finance_history_keeps_filters(served, chromium, monkeypat
         await history.get_by_text("Списано тогда", exact=True).wait_for()
         await history.get_by_text("Уточнить:", exact=False).wait_for()
         navigation = view.get_by_role("navigation", name="Разделы финансов")
+        # С пятым разделом меню на телефоне намеренно стоит в два ряда (finance.css).
         assert await navigation.evaluate(
-            "n => new Set(Array.from(n.children, c => Math.round(c.getBoundingClientRect().top))).size === 1"
-        )
+            "n => new Set(Array.from(n.children, c => Math.round(c.getBoundingClientRect().top))).size"
+        ) == (1 if width > 375 else 2)
         assert await navigation.evaluate("n => n.scrollWidth <= n.clientWidth + 1")
         assert await view.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
         await browser.shot(page, f"finance-start-{width}")

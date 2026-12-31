@@ -3,11 +3,11 @@ import { byStatus } from "../connector-states.js";
 import { button, h, hide, input, modal, sub } from "../kit.js";
 import { patchChildren } from "../patch.js";
 import { instagramAccount } from "./connectorInstagram.js";
-import { connectorRow, statusMark } from "./connectorRow.js";
+import { connectorRow, more, statusMark } from "./connectorRow.js";
 import { connectorSources } from "./connectors.js";
 import { dotSubscription, duetWake } from "./duetWake.js";
 import { hubLog } from "./hub-log.js";
-import { hubServers } from "./hub-servers.js";
+import { hubServers, SERVER_OF } from "./hub-servers.js";
 import { sites } from "./sites.js";
 import { threadsAccount } from "./threads.js";
 import { addCategory, addConnector } from "./vera-hub-edit.js";
@@ -30,38 +30,44 @@ export function connectionsView(host, ctx) {
   };
   const hub = hubServers(ctx, page), log = hubLog();
   const sources = connectorSources(page, accounts);
-  const own = [threadsAccount, instagramAccount].map(create => create(() => paint(hub)));
-  const extra = [sites, duetWake, dotSubscription, changed => duetWake(changed, true)].map(create => create(() => paint()));
+  const own = [threadsAccount, instagramAccount, sites].map(create => create(() => paint(hub)));
+  const extra = [duetWake, dotSubscription, changed => duetWake(changed, true)].map(create => create(() => paint()));
 
   function mount(body, node, ...rest) {
     if (node.parentNode !== body) body.replaceChildren(node, ...rest);
   }
-  /** Сервер аккаунта стоит внутри его карточки, поэтому сбой сервера виден на строке аккаунта. */
-  function account(item) {
-    const server = hub.server("vera/" + item.key);
-    const fault = ["login", "down"].includes(server?.status);
+  /** Сервер сервиса стоит внутри карточки аккаунта, поэтому сбой сервера виден на строке аккаунта. */
+  function joined(item) {
+    const server = hub.server(SERVER_OF[item.key]);
+    if (!server) return item;
+    const fault = ["login", "down"].includes(server.status);
     const broken = fault && item.status === "ok";
+    const status = broken ? server.status : item.status;
+    const nodes = {status, fault:fault && h("p", {class:"error"}, "Сервер для агентов: " + server.reason),
+      details:[h("h3", {}, "Сервер для агентов"), ...server.details()]};
+    return {...item, status, server:server.key,
+      ...(broken ? {sub:"Сервер для агентов: " + server.reason, action:server.action || item.action} : {}),
+      draw:body => item.draw(body, nodes)};
+  }
+  /** Threads, Instagram и Cloudflare держат свою форму сами: вокруг неё те же состояние и «Подробнее». */
+  function account(item) {
     const enter = item.status === "login" && button("Войти", () => open(item.key), "plain");
     if (enter) enter.setAttribute("aria-label", "Войти: " + item.title);
-    return {...item, owner:hub, action:enter, ...(broken ? {status:server.status, sub:"Сервер для агентов: " + server.sub} : {}),
-      draw(body) {
-        const [top, more] = [h("div", {class:"stack"}), h("details", {}, h("summary", {}, "Подробнее"), h("div", {class:"stack"}))];
-        if (item.node().parentNode !== body) body.replaceChildren(top, item.node(), more);
-        patchChildren(body.firstChild, [statusMark(broken ? server.status : item.status),
-          fault && h("p", {class:"error"}, "Сервер для агентов: " + server.reason)].filter(Boolean), true);
-        body.lastChild.hidden = !server;
-        patchChildren(body.lastChild.lastChild, server ? [h("h3", {}, "Сервер для агентов"), ...server.details()] : [], true);
-      }};
+    return {...item, owner:hub, action:enter, draw(body, server) {
+      if (item.node().parentNode !== body) body.replaceChildren(h("div", {class:"stack"}), item.node(), h("div", {}));
+      patchChildren(body.firstChild, [statusMark(server?.status ?? item.status), server?.fault].filter(Boolean), true);
+      patchChildren(body.lastChild, [more(server?.details ?? [], Boolean(server?.fault))].filter(Boolean), true);
+    }};
   }
   const mounted = item => ({...item, draw:body => mount(body, item.node())});
   const groups = () => ({
-    accounts:[...own.map(item => account(item.row())), ...sources.items()].sort(byStatus),
+    accounts:[...own.map(item => account(item.row())), ...sources.items()].map(joined).sort(byStatus),
     service:[...extra.map(item => mounted(item.row())).sort(byStatus), hub.clients(), mounted(log.row())],
   });
   function find(key) {
     const {accounts:mine, service:rest} = groups();
-    const all = [...mine, ...hub.groups().flatMap(group => group.items), ...rest];
-    return all.find(item => item.key === key) || all.find(item => item.key.startsWith(key + "-"));
+    const all = [...mine, ...hub.items(), ...rest];
+    return all.find(item => item.key === key || item.server === key) || all.find(item => item.key.startsWith(key + "-"));
   }
 
   function mark() {
@@ -78,15 +84,14 @@ export function connectionsView(host, ctx) {
     const worst = now.service[0];
     alarm.replaceChildren(...(["login", "down"].includes(worst.status) ? [statusMark(worst.status)] : []));
     const text = search.value.trim().toLowerCase();
-    const found = hub.groups().map(group => ({...group, items:group.items.filter(item =>
-      (item.title + " " + item.key).toLowerCase().includes(text))})).filter(group => group.items.length);
-    patchChildren(tools, found.length ? found.map(({title, items}) => h("section", {"data-key":title}, h("h3", {}, title),
-      h("ul", {class:"cn-list", "aria-label":title}, ...items.map(item => connectorRow(item, open)))))
+    const found = hub.items().filter(item => (item.title + " " + item.key + " " + item.sub + " " + (item.group || "")).toLowerCase().includes(text));
+    patchChildren(tools, found.length
+      ? [h("ul", {class:"cn-list", "aria-label":"Инструменты агентов"}, ...found.map(item => connectorRow(item, open)))]
       : [sub(text ? "Совпадений нет." : hub.message())], true);
     failure.replaceChildren(...sources.failure());
     if (wanted && find(wanted)) return open(wanted);
     const item = owner && shown && find(shown.key);
-    if (item?.owner === owner && item) {
+    if (item && (item.owner === owner || (owner === hub && item.server))) {
       shown.title.textContent = item.title;
       item.draw(shown.body);
     }
@@ -129,9 +134,8 @@ export function connectionsView(host, ctx) {
   const first = ctx.params?.key;
   aim(first);
   // Аккаунты и серверы приходят позже и сдвигают экран: переход к серверам повторяем на готовом.
-  for (const ready of [sources.refresh(), hub.refresh({live:true})]) {
-    ready.then(() => { if (first === "hub" && !shown?.body.isConnected) aim(first); });
-  }
+  const settle = (key, ready) => ready.then(() => { if (key === "hub" && !shown?.body.isConnected) aim(key); });
+  for (const ready of [sources.refresh(), hub.refresh({live:true})]) void settle(first, ready);
   return {
     refresh(options) {
       void hub.refresh({live:Boolean(options?.keepInput)});
@@ -141,7 +145,7 @@ export function connectionsView(host, ctx) {
     },
     aim(params) {
       aim(params.key);
-      return sources.refresh();
+      return settle(params.key, sources.refresh());
     },
   };
 }

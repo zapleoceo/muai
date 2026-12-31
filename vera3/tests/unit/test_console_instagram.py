@@ -11,6 +11,7 @@ from vera_shared.hub.repo_upstreams import list_upstreams
 from vera_shared.instagram import repo
 
 PATH = "/console/api/connectors/instagram"
+SESSION = "42%3Aprivate-session-value%3A7"
 pytestmark = pytest.mark.asyncio
 
 
@@ -23,7 +24,7 @@ def app(monkeypatch):
 async def test_login_is_owner_only_and_requires_same_origin(app, monkeypatch, sqlite_db):
     call = AsyncMock(return_value={"state": "connected", "linked": True})
     monkeypatch.setattr(instagram.service, "run", call)
-    body = {"username": "owner", "password": "private-password", "code": "123456"}
+    body = {"cookies": f"csrftoken=x; sessionid={SESSION}; rur=1"}
     async with client(app, signed_in=False) as http:
         assert (await http.post(PATH + "/login", json=body)).status_code == 401
     async with client(app) as http:
@@ -36,19 +37,19 @@ async def test_login_is_owner_only_and_requires_same_origin(app, monkeypatch, sq
         response = await http.post(PATH + "/login", json=body)
         assert response.status_code == 200
         assert "no-store" in response.headers["cache-control"]
-        assert "private-password" not in response.text
-    call.assert_awaited_once_with("login", body)
+        assert "private" not in response.text
+    call.assert_awaited_once_with("login", {"sessionid": SESSION})
     assert [(row.project, row.slug) for row in await list_upstreams()] == [("vera", "instagram")]
 
 
-@pytest.mark.parametrize("state", ["challenge", "two_factor", "expired", "error", "new"])
+@pytest.mark.parametrize("state", ["challenge", "refused", "error", "new"])
 async def test_unfinished_login_never_registers_connector(app, monkeypatch, state):
     call = AsyncMock(return_value={"state": state, "linked": False})
     ensure = AsyncMock()
     monkeypatch.setattr(instagram.service, "run", call)
     monkeypatch.setattr(repo, "ensure_connector", ensure)
     async with client(app) as http:
-        response = await http.post(PATH + "/login", json={"username": "owner", "password": "x"})
+        response = await http.post(PATH + "/login", json={"cookies": SESSION})
         assert response.json()["state"] == state
     ensure.assert_not_awaited()
 
@@ -58,7 +59,7 @@ async def test_registration_failure_keeps_successful_login_and_hides_details(app
     monkeypatch.setattr(instagram.service, "run", call)
     monkeypatch.setattr(repo, "ensure_connector", AsyncMock(side_effect=RuntimeError("private-db")))
     async with client(app) as http:
-        response = await http.post(PATH + "/login", json={"username": "owner", "password": "x"})
+        response = await http.post(PATH + "/login", json={"cookies": SESSION})
         assert response.status_code == 200 and response.json()["linked"] is True
         assert "Хабе" in response.json()["hint"] and "private-" not in response.text
     call.assert_awaited_once()
@@ -97,14 +98,10 @@ async def test_missing_worker_only_degrades_status(app, monkeypatch):
 @pytest.mark.parametrize(
     "body",
     [
-        {"password": "private-password"},
-        {
-            "username": "owner",
-            "password": "private-password",
-            "unexpected": "private-session",
-        },
-        {"username": "owner", "password": {"secret": "private-password"}},
-        {"username": "", "password": "private-password"},
+        {},
+        {"cookies": SESSION, "unexpected": "private-session"},
+        {"cookies": {"sessionid": "private-session"}},
+        {"cookies": "csrftoken=private-token; ds_user_id=42"},
     ],
 )
 async def test_validation_never_echoes_credentials(app, monkeypatch, body):
@@ -124,7 +121,7 @@ async def test_provider_failure_is_sanitized_and_disconnect_is_guarded(
     monkeypatch.setattr(instagram.service, "run", call)
     async with client(app) as http:
         response = await http.post(
-            PATH + "/login", json={"username": "owner", "password": "private-password"}
+            PATH + "/login", json={"cookies": SESSION}
         )
         assert response.status_code == 503
         assert "private-" not in response.text

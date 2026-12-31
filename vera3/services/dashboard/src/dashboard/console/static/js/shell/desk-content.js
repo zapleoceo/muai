@@ -13,6 +13,8 @@ export function deskContent(desk) {
   function showMounted(w, view, quiet, params, force) {
     w.rendered.hidden = true;
     for (const [key, slot] of w.mounted) slot.node.hidden = key !== w.section;
+    // Сначала наверх: экран может сразу прокрутить себя к месту из адреса.
+    if (!quiet) w.body.scrollTop = 0;
     const slot = w.mounted.get(w.section);
     if (slot) {
       if ((params?.group || params?.area || params?.search !== undefined || params?.key || params?.routeKey || params?.name) && slot.view.aim) slot.view.aim(params);
@@ -22,7 +24,6 @@ export function deskContent(desk) {
       w.body.append(node);
       w.mounted.set(w.section, { node, view: mount(w.section, view, node, params) });
     }
-    if (!quiet) w.body.scrollTop = 0;
     w.updated = Date.now();
   }
 
