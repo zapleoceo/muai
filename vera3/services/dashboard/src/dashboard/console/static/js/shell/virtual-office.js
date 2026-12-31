@@ -142,5 +142,7 @@ export function virtualOffice(ctx,visible) {
     }else if(shown())refresh();
     else settle();
   },INTERVAL);
-  return {root,refresh,presenceChanged,arrivals,first:s.first};
+  /** Пришли имена: подписи меняются сразу, без чтения и без паузы между обновлениями. */
+  const renamed=()=>{if(shown())draw();};
+  return {root,refresh,presenceChanged,arrivals,first:s.first,renamed};
 }

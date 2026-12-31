@@ -109,7 +109,13 @@ export function widgets(ctx) {
   let home;
   // При открытии плитки, график и нагрузка ниже сцены: читаются, когда она получила свои данные.
   let below = false;
-  officeMap.first.then(() => { below = true; if (visible()) showBelow(); });
+  officeMap.first.then(() => {
+    below = true;
+    if (!visible()) return;
+    load.refresh();
+    services();
+    updateStats(lastStats = Date.now(), false);
+  });
   function visible() { return !document.hidden && !root.hidden && !root.hasAttribute("data-covered"); }
   let serviceVersion = 0;
   let connectorGroups = [];
@@ -208,9 +214,10 @@ export function widgets(ctx) {
     return overviewData().then(data => { if (rosterVersion === current) roster(data); },
       error => { if (rosterVersion === current) throw error; });
   }
-  function updateStats(id) {
+  /** При открытии исполнителей уже прочитала сцена: `people` отключает второе чтение той же сводки. */
+  function updateStats(id, people = true) {
     schedule.refresh();
-    refreshRoster().catch(() => roster(null));
+    if (people) refreshRoster().catch(() => roster(null));
     daySla().then(day => {
       if (lastStats !== id) return;
       for (const [tile, stage, label, goal] of [
@@ -226,11 +233,11 @@ export function widgets(ctx) {
       }
     }).catch(() => { if (lastStats === id) { inboxSla.fail(); devSla.fail(); } });
   }
-  function showBelow() { load.refresh(); services(); statsSoon(); }
   function show() {
     if (!visible()) return;
     changed();
-    if (below) showBelow();
+    if (below) { load.refresh(); services(); }
+    else refreshRoster().catch(() => roster(null)); // общий запрос со сценой
   }
   document.addEventListener("visibilitychange", show);
   setInterval(show, 60000);
@@ -242,6 +249,7 @@ export function widgets(ctx) {
   /** Пришли недостающие имена: график берёт прежние данные из кэша. */
   function renamed() {
     if (!visible()) return;
+    officeMap.renamed();
     if (below) schedule.refresh();
     return changed({reloadFeed: false});
   }
