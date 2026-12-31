@@ -23,6 +23,7 @@ from dashboard.console.financier import (
     deps_ledger,
     event_review,
     flag,
+    pair_agent,
     review,
     review_assess,
     review_memory,
@@ -51,6 +52,7 @@ async def intake() -> None:
         return
     _next_pass = time.monotonic() + service.DAILY_EVERY_S
     await service.cycle(datetime.now(UTC))
+    await pair_agent.schedule()
 
 
 async def _operation(ctx: tools.Ctx, tx_id: int) -> Row | None:
@@ -173,11 +175,15 @@ async def _apply_event(row: Row, text: str) -> roles.Done | roles.Again:
 
 
 async def prepare(row: Row) -> Any:
+    if row["kind"] == pair_agent.KIND:
+        return await pair_agent.prepare(row)
     ctx = await service.context(datetime.now(UTC))
     return await (_prepare_event if row["kind"] == EVENT else _prepare_operation)(row, ctx)
 
 
 async def apply(row: Row, answer: roles.Answer) -> Any:
+    if row["kind"] == pair_agent.KIND:
+        return await pair_agent.apply(row, answer)
     ctx = await service.context(datetime.now(UTC))
     if row["kind"] == EVENT:
         return await _apply_event(row, answer.text)

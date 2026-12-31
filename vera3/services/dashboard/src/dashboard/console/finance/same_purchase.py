@@ -10,6 +10,7 @@ from hashlib import sha256
 from typing import Any
 
 from dashboard.console.finance import (
+    agent_pair_evidence,
     fx_days,
     ledger,
     merchant_evidence,
@@ -38,8 +39,12 @@ class Known:
 
 
 async def known(book: list[Row] | None = None) -> Known:
-    return Known(await st.rows(STORE), await fx_days.load(), await ledger.active_day(),
-                 await merchant_evidence.fields(book) if book else {})
+    docs = await st.rows(STORE)
+    evidence = await merchant_evidence.fields(book) if book else {}
+    if book:
+        enriched = [{**r, **evidence.get(r["id"], {})} for r in book]
+        evidence |= await agent_pair_evidence.fields(docs, enriched, [])
+    return Known(docs, await fx_days.load(), await ledger.active_day(), evidence)
 
 
 def key(one: str, two: str) -> str:
@@ -144,7 +149,7 @@ class Groups:
         self.links: list[Row] = []
         self.exact: set[str] = set()
         self.refused = {doc["id"] for doc in given.docs if doc["same"] is False}
-        docs = sorted((doc for doc in given.docs if doc["same"]), key=lambda doc: (doc["at"], doc["id"]))
+        docs = sorted((doc for doc in given.docs if doc["same"] and not doc.get("agent_evidence")), key=lambda doc: (doc["at"], doc["id"]))
         for side, seen in (item for doc in docs for item in doc["seen"].items()):
             if side.startswith("statement:") and side not in self.rows:  # журнал читают и без выписок, а связь через них есть
                 self.rows[side] = {"id": side, "origin": "statement", "kind": "income" if seen[0] == "in" else "expense",
@@ -250,10 +255,16 @@ def attached_evidence(book: list[Row], candidates: list[Row], given: Known) -> d
 
 
 async def for_evidence(book: list[Row], candidates: list[Row]) -> dict[str, str]:
-    if not any(item.get("merchant_ref") for item in candidates):
+    if not candidates:
         return {}
-    return attached_evidence(book, candidates, Known(await st.rows(STORE),
-                             evidence=await merchant_evidence.fields(book)))
+    docs = await st.rows(STORE)
+    if not any(d.get("agent_evidence") and d.get("same") for d in docs) and not any(item.get("merchant_ref") for item in candidates):
+        return {}
+    evidence = await merchant_evidence.fields(book)
+    enriched = [{**r, **evidence.get(r["id"], {})} for r in book]
+    extra = await agent_pair_evidence.fields(docs, enriched, candidates)
+    incoming = [{**r, **extra.get(r["id"], {})} for r in candidates]
+    return attached_evidence(book, incoming, Known(docs, evidence={**evidence, **extra}))
 
 
 def brief(row: Row) -> Row:
