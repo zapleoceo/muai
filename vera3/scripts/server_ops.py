@@ -249,7 +249,7 @@ def main() -> None:
     path = STATE / "ops.sock"
     path.unlink(missing_ok=True)
     with socketserver.ThreadingUnixStreamServer(str(path), Handler) as server:
-        os.chown(path, 0, HUB_UID)
+        os.chown(path, HUB_UID, 0)  # the group of the container user is another number
         path.chmod(0o660)
         server.daemon_threads = True
         server.ops = Ops()
