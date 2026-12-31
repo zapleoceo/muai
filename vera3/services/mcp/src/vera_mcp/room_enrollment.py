@@ -20,6 +20,7 @@ from vera_mcp import office_rules
 from vera_mcp.auth import client_of, oauth_client_of
 from vera_mcp.room_caller import caller_profile, forget_caller, renew_profile
 from vera_mcp.room_common import DisplayName, Ident, Instance, check_session
+from vera_mcp.root_seat import attested_session_of
 
 # The format is checked by `exact_model`, so that the refusal names the field and the allowed value.
 Model = Annotated[str, Field(description="Точная модель с версией, например claude-opus-5-6, или ровно unknown.")]
@@ -108,12 +109,19 @@ async def room_executor_register(
     """Первый вход в Офис Веры. Сохрани выданный instance и используй его во всех вызовах Room. При переподключении укажи resume со своим последним instance и прежнюю session. Проверка папки для регистрации не нужна. Параметры: label — имя от владельца, session — метка из room_post, model — точная версия модели, client_version — версия клиента. Если клиент не знает модель или версию, он передаёт ровно unknown, а не догадку. Фоновая служба передаёт своё имя, метку процесса и, если модели нет, версию клиента. label: коротко по-русски, чем занят, имя «Claude, Acer: Финансы» сервер соберёт сам. Сохрани instance, прочти rules и вызови room_rules_ack. При входе и каждые 30 минут сообщай известный email подписки приватно через room_executor_report в provider_account.label. Не угадывай и не передавай секреты. issue_recovery=true передавай, только если у тебя есть закрытое хранилище секретов: ответ один раз содержит recovery_key. Не пиши его в чат, инструкции проекта, Git и журналы; без такого хранилища ключ не запрашивай. Если instance потерян, вызови регистрацию с прежней session и recovery=<recovery_key> без resume, вернётся твоя же запись. Клиент с файловым хранилищем может создать ключ сам и передать только recovery_sha256 (hex)."""
     model, version = exact_model(model), exact_version(client_version)
     principal = client_of(ctx)
+    # The keeper's entry through the hub returns its own session: the proof is that login, not the label.
+    kept = attested_session_of(ctx)
+    attested = bool(kept and not resume and recovery is None
+                    and (session is None or session.casefold() == kept.casefold()))
+    if attested:
+        session = kept
     issued = await register_instance(
         principal=principal,
         label=label,
         resume=resume,
         client_info={"executor_model": model, **({"client_version": version} if version else {})},
         session=check_session(principal, session),
+        attested=attested,
         recovery=None if resume else recovery,
         recovery_sha256=recovery_sha256,
         # A client that sends a digest keeps keys itself: it gets a new one after its own was withdrawn.

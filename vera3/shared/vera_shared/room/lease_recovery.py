@@ -75,23 +75,33 @@ async def _foreign_leases(s: AsyncSession, principal: str, own: str, session: st
             and (task.holder_session or "").casefold() == key]
 
 
-async def _recover(s: AsyncSession, *, principal: str, session: str | None, recovery: str,
+async def _key_fits(s: AsyncSession, stored: Any, recovery: str) -> bool:
+    return (isinstance(stored, dict) and isinstance(stored.get("sha256"), str)
+            and hmac.compare_digest(stored["sha256"], _digest(recovery))
+            and await _not_revoked(s, stored["sha256"]) is not None)
+
+
+async def _recover(s: AsyncSession, *, principal: str, session: str | None, recovery: str | None,
                    label: str | None, client_info: dict[str, Any] | None, rotate: str | None,
-                   secret: str, now: Any) -> RoomLeaseInstanceRow | None:
+                   secret: str, now: Any, attested: bool = False) -> RoomLeaseInstanceRow | None:
     """The registered client proves its own session with its recovery key, not with principal or label.
 
     One transaction: the session lock, the only instance bound to the session, the key, the absence of
     a foreign live lease and of an owner's ban, then an epoch step guarded by the old epoch. The old handle
     dies; leases of this instance stay and pass to the new epoch only by a claim (rebind, fencing +1).
-    None: nobody holds the session, its registration was removed. The key opens nothing then."""
+    None: nobody holds the session, its registration was removed. The key opens nothing then.
+
+    attested: the server itself has proved the caller as the keeper of this session (the dedicated login
+    of the hub the owner approved), so no key is asked. Every other check stays."""
     from sqlalchemy import update
 
     from vera_shared.db.models_console import ConsoleStudioItemRow as Item
     from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 
+    recovery = recovery or ""
     if not session:
         raise RegistrationConflict("recovery needs the session label it was bound to")
-    if not 32 <= len(recovery) <= 200:
+    if not attested and not 32 <= len(recovery) <= 200:
         raise RegistrationConflict("recovery key does not match this session")
     key = session.casefold()
     i = RoomLeaseInstanceRow
@@ -100,6 +110,8 @@ async def _recover(s: AsyncSession, *, principal: str, session: str | None, reco
     owners = [ident for ident, info in await s.execute(q)
               if (bound := _stored_session(info)) is not None and bound.casefold() == key]
     if not owners:
+        if attested:  # The name is free: the keeper binds it by an ordinary registration.
+            return None
         # A name with rights is never removed, so a key for a free one is wrong.
         if key in rights_names() or await _not_revoked(s, _digest(recovery)) is None:
             raise RegistrationConflict("recovery key does not match this session")
@@ -115,10 +127,8 @@ async def _recover(s: AsyncSession, *, principal: str, session: str | None, reco
     await s.refresh(row)  # The name may have been freed while we waited for the lock.
     bound = _stored_session(row.client_info)
     stored = (row.client_info or {}).get(RECOVERY_KEY)
-    if (bound is None or bound.casefold() != key or not isinstance(stored, dict)
-            or not isinstance(stored.get("sha256"), str)
-            or not hmac.compare_digest(stored["sha256"], _digest(recovery))
-            or await _not_revoked(s, stored["sha256"]) is None):
+    if (bound is None or bound.casefold() != key
+            or not (attested or await _key_fits(s, stored, recovery))):
         raise RegistrationConflict("recovery key does not match this session")
     reg = await s.get(Reg, row.instance_id, with_for_update=True)
     if reg is not None and reg.status == "disabled":
@@ -130,7 +140,9 @@ async def _recover(s: AsyncSession, *, principal: str, session: str | None, reco
     info = _clean_info(client_info) if client_info is not None else {
         k: v for k, v in (row.client_info or {}).items() if k not in _SERVER_KEYS}
     binding = _recovery_binding(rotate, epoch + 1, now) if rotate else stored
-    info = {**info, SESSION_KEY: bound, RECOVERY_KEY: binding}
+    info = {**info, SESSION_KEY: bound}
+    if isinstance(binding, dict) and binding.get("sha256"):  # An attested return may have no key at all.
+        info[RECOVERY_KEY] = binding
     changed = await s.execute(update(i).where(i.instance_id == row.instance_id, i.epoch == epoch).values(
         epoch=epoch + 1, secret_sha256=_digest(secret), last_seen_at=now, client_info=info,
         label=label if label is not None else row.label).execution_options(synchronize_session=False))
@@ -139,8 +151,8 @@ async def _recover(s: AsyncSession, *, principal: str, session: str | None, reco
     if reg is not None:
         reg.ready_until = None  # The readiness of the old epoch does not carry over.
     s.add(Item(kind=RECOVERY_AUDIT, id=f"{row.instance_id}:{epoch}", body={
-        "at": now.isoformat(), "by": "self", "principal": principal, "instance_id": row.instance_id,
-        "epoch": epoch, "new_epoch": epoch + 1, "session": bound, "rotated": bool(rotate)}))
+        "at": now.isoformat(), "by": "hub" if attested else "self", "principal": principal,
+        "instance_id": row.instance_id, "epoch": epoch, "new_epoch": epoch + 1, "session": bound, "rotated": bool(rotate)}))
     await s.flush()
     return await s.scalar(select(i).where(i.instance_id == row.instance_id)
                           .execution_options(populate_existing=True))

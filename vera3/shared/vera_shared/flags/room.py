@@ -16,6 +16,8 @@ FLAGS = (
     Flag("MEMORY_OAUTH_ACTORS", "text", "", "Кому владелец может выдать личную память; пусто — никому", _MCP),
     Flag("OAUTH_PUBLIC_CLIENT_HOSTS", "text", "claude.ai,chatgpt.com", "Хосты клиентов без секрета", _MCP),
     Flag("ROOM_RULES_REQUIRED_ACTORS", "text", "", "Кто обязан подтвердить памятку; `*` — все", _MCP),
+    Flag("ROOM_ROOT_SEAT", "text", "",
+         "Вход хаба, возвращающий сессию с правами без handle: `агент:учётка:сессия`; пусто — выключено", _MCP),
     Flag("ROOM_ATTEST_ENABLED", "toggle", "off", "Подтверждение ответа владельца по голосовой просьбе", _MCP),
     Flag("ROOM_ATTEST_ACTORS", "text", "dot", "Кто может подтверждать ответ владельца", _MCP),
     Flag("ROOM_METADATA_ENABLED", "toggle", "off", "Правка ответственного и следующего шага без аренды", _MCP),

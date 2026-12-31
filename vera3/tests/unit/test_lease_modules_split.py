@@ -42,7 +42,8 @@ SIGNATURES = {
     "recovery_digest": (False, ("value",)),
     "revoke_key": (True, ("s", "info")),
     "register_instance": (True, ("*", "principal", "label", "client_info", "resume", "check_display_name",
-                                 "session", "recovery", "recovery_sha256", "issue_recovery", "oauth_client")),
+                                 "session", "recovery", "recovery_sha256", "issue_recovery", "oauth_client",
+                                 "attested")),
     "name_instance": (True, ("s", "principal", "handle", "name", "session")),
 }
 
