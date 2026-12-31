@@ -28,6 +28,15 @@ def _token(text: str, token: str) -> bool:
     return bool(re.search(r"(?<![\w-])" + re.escape(token) + r"(?![\w-])", text, re.IGNORECASE))
 
 
+def _shared_references(descriptor: str, receipt: str) -> set[str]:
+    return {
+        match[0].casefold()
+        for match in re.finditer(r"(?<![\w-])[A-Za-z0-9][A-Za-z0-9_-]{5,63}(?![\w-])", descriptor)
+        if any(c.isalpha() for c in match[0]) and any(c.isdigit() for c in match[0])
+        and _token(receipt, match[0])
+    }
+
+
 def _eligible_saved(row: Row) -> bool:
     return (same_purchase.live(row) and row["kind"] == "expense" and row.get("payer") == row.get("account_owner") == "self"
             and row.get("repeat") != "monthly" and not row.get("conflict") and src.event_id(row["id"]) is not None)
@@ -69,12 +78,19 @@ def validate(saved: Row, documents: dict[int, Row], answer: Row, book: list[Row]
             or not re.search(_MASKED + re.escape(bank["card"]) + r"(?!\d)", card_quote)):
         return None
     # More than one shared reference-shaped token does not establish which is the payment number.
-    shared = {m[0].casefold() for m in re.finditer(r"(?<![\w-])[A-Za-z0-9][A-Za-z0-9_-]{5,63}(?![\w-])", descriptor)
-              if any(c.isalpha() for c in m[0]) and any(c.isdigit() for c in m[0]) and _token(text, m[0])}
-    # The same token must not occur in another candidate or be merely the bank's own code.
-    if shared != {token.casefold()} or token.casefold() == (bank.get("bank_code") or "").casefold() or any(
-            _token(src.receipt_view(row), token) for n, row in documents.items() if n not in (a, b)):
+    if (_shared_references(descriptor, text) != {token.casefold()}
+            or token.casefold() == (bank.get("bank_code") or "").casefold()):
         return None
+    for ident, row in documents.items():
+        if ident in (a, b):
+            continue
+        if _token(src.receipt_view(row), token):
+            return None
+        # A receipt can contain two different payment numbers, each matching a bank notice.
+        other = src.bank(row, own)
+        if other and src.same_money(saved, other[0]) and other[0]["card"] == bank["card"]:
+            if _shared_references(other[1], text) - {(other[0].get("bank_code") or "").casefold()}:
+                return None
     peer = bank["id"]
     key = same_purchase.key(saved["id"], peer)
     existing = {r["id"]: r for r in book}
