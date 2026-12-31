@@ -79,7 +79,7 @@ def test_source_and_account_intersection_reaggregates_without_using_another_acco
     assert shown(result["forecast"][-1]["items"]) == [("План", "Только B", False)]
 
 
-def test_partial_balance_uses_a_fixed_group_without_counting_unanchored_plans():
+def test_partial_balance_keeps_a_fixed_group_and_subtracts_every_known_movement():
     known = account("a", "Счёт A", values=(None, "12", "20"))
     unknown = account("b", "Счёт B", values=("50", None, None))
     data = overview(known, unknown)
@@ -91,12 +91,25 @@ def test_partial_balance_uses_a_fixed_group_without_counting_unanchored_plans():
     part = result["partial"]
     assert part["count"] == 1
     assert part["actual"] == [None, "12", "20"]
-    assert [point["center"] for point in part["forecast"]] == ["20", "14"]
-    assert shown(part["forecast"][-1]["items"]) == [("План", "План A", False)]
+    assert [point["center"] for point in part["forecast"]] == ["20", "-86"]
+    assert shown(part["forecast"][-1]["items"]) == [("План", "План A", False), ("План", "План B", False)]
+    assert part["without_balance"] == 1
 
     selected = chart(data, entries, account_ids=frozenset({"a"}))
     assert selected["actual"] == part["actual"]
-    assert selected["forecast"] == part["forecast"] and selected["partial"] is None
+    assert [point["center"] for point in selected["forecast"]] == ["20", "14"] and selected["partial"] is None
+
+
+def test_partial_forecast_counts_unidentified_accounts_only_without_filters_and_skips_missing_rates():
+    data = overview(account("a", "Счёт A"), account("b", "Счёт B", values=(None, None, None)),
+                    account("e", "Евро", currency="EUR", values=(None, None, None)))
+    entries = [payment("Неизвестный счёт", account_id=None, amount="5"),
+               payment("Нет курса", account_id="e", currency="EUR", amount="7")]
+    part = chart(data, entries)["partial"]
+    assert part["actual"][-1] == "20" and part["forecast"][-1]["center"] == "15"
+    assert part["without_balance"] == 1
+    filtered = chart(data, entries, account_ids=frozenset({"a", "b"}))["partial"]
+    assert filtered["forecast"][-1]["center"] == "20" and filtered["without_balance"] == 0
 
 
 def test_no_balance_or_missing_fx_cannot_turn_into_zero_and_same_name_accounts_are_not_merged():

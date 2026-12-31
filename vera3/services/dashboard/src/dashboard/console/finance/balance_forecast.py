@@ -112,6 +112,11 @@ def _attach(entries: list[dict], accounts: dict[str, dict]) -> list[dict]:
     return result
 
 
+def _counted(item: dict) -> bool:
+    return (item["status"] == calendar_expected.EXPECTED and not item["unconfirmed"]
+            and balance_projection.band(item) is not None)
+
+
 def build(data: dict, entries: list[dict], today: date, radius: int, *, currency: str,
           sources: frozenset[str] = frozenset(), account_ids: frozenset[str] = frozenset(),
           rate_details: dict[str, dict]) -> dict:
@@ -160,11 +165,14 @@ def build(data: dict, entries: list[dict], today: date, radius: int, *, currency
                 stale_rates.append({"currency": code, "quoted_at": quote.get("quoted_at")})
     scoped = [item for item in attached if item["account_id"] in selected_ids]
     unavailable = sum(1 for item in attached if not item["account_id"] and (currency == "ALL" or item["currency"] == currency))
-    included = [item for item in scoped if item["status"] == calendar_expected.EXPECTED
-                and not item["unconfirmed"] and balance_projection.band(item) is not None]
+    included = [item for item in scoped if _counted(item)]
+    # Без фильтра движение неопознанного счёта тоже меняет общую сумму; у каждой валюты свой условный счёт.
+    loose = [] if sources or account_ids else [
+        {**item, "account_id": f"unassigned:{item['currency']}"} for item in attached
+        if not item["account_id"] and (currency == "ALL" or item["currency"] == currency) and _counted(item)]
     series = balance_projection.series(selected, included, dates, radius, rates)
     return {"today": anchor, "radius": radius, "dates": dates, **series,
-            "partial": balance_projection.partial(selected, included, dates, radius, rates),
+            "partial": balance_projection.partial(selected, [*included, *loose], dates, radius, rates),
             "account_filter": sorted(account_ids),
             "accounts": [{**{k: a[k] for k in ("id", "name", "currency", "source")},
                           "excluded": bool(a.get("excluded"))} for a in roster],

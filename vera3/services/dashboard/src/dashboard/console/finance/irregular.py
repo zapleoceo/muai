@@ -13,6 +13,7 @@ from dashboard.console.finance.recurring import Link, Series
 HALF_LIFE = 13  # недель: квартал назад весит вдвое меньше, вся история остаётся в расчёте
 MIN_WEEKS = 4
 MIN_ACTIVE = 3
+UNNAMED = "Без категории"
 SILENT = 8  # столько недель без покупок — категория закончилась, а не подешевела
 ZERO = Decimal(0)
 
@@ -52,7 +53,7 @@ def _planned(row: dict, entries: list[dict]) -> bool:
         identity = {**record, **{k: entry[k] for k in ("account_id", "account") if entry.get(k)}}
         if entry["currency"] != currency or _account(identity) != account:
             continue
-        if record.get("category") == category or name and name == recurring.key(entry["title"]):
+        if category and record.get("category") == category or name and name == recurring.key(entry["title"]):
             return True
     return False
 
@@ -106,7 +107,7 @@ def profiles(book: list[dict], expected: list[dict], today: date, *, paid: dict[
             continue
         place = account, currency
         coverage[place] = min(coverage.get(place, day), day)
-        if (row.get("kind") != "expense" or not category
+        if (row.get("kind") != "expense"
                 or row.get("repeat") == "monthly" or calendar_facts._link(row, paid)
                 or row.get("status") in ("transfer_hint", "own_transfer")
                 or row.get("classification") in ("hold", "declined", "offer", "bill")
@@ -134,7 +135,7 @@ def profiles(book: list[dict], expected: list[dict], today: date, *, paid: dict[
         if len(sums) < MIN_ACTIVE or max(sums) < until - timedelta(weeks=SILENT):
             continue
         low, center, high, sure = _weekly([sums.get(first + timedelta(weeks=n), ZERO) for n in range(weeks)])
-        found.append({"key": f"irregular:{account}:{currency}:{category}", "category": category, "currency": currency,
+        found.append({"key": f"irregular:{account}:{currency}:{category}", "category": category or UNNAMED, "currency": currency,
                       "account": label.get("account") or "", "account_id": str(label.get("account_id") or ""),
                       "low": low, "center": center, "high": high, "confidence": sure, "sample_weeks": weeks,
                       "since": first.isoformat(), "excluded_outliers": len(rows) - len(clean)})
