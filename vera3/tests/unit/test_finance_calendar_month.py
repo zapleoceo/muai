@@ -169,7 +169,7 @@ async def test_paired_transfer_stays_out_of_facts_and_forecast():
 
 
 OBLIGATIONS = (
-    "CREATE TABLE fin_obligations (id INTEGER PRIMARY KEY, title TEXT, kind TEXT, direction TEXT, currency TEXT, status TEXT, scope_ref TEXT)",
+    "CREATE TABLE fin_obligations (id INTEGER PRIMARY KEY, title TEXT, kind TEXT, direction TEXT, currency TEXT, status TEXT, scope_ref TEXT, schedule TEXT)",
     "CREATE TABLE fin_plan_items (id INTEGER PRIMARY KEY, obligation_id INTEGER, direction TEXT, due_on TEXT, due_text TEXT,"
     " due_latest TEXT, amount NUMERIC, amount_is_estimate BOOLEAN, currency TEXT, status TEXT, tx_id INTEGER)")
 
@@ -187,7 +187,7 @@ async def bank(db, monkeypatch, *payments, title="ACME", kind="debt", linked=Fal
         for ddl in (*DDL, *OBLIGATIONS):
             await s.execute(text(ddl))
         await s.execute(text("INSERT INTO fin_accounts VALUES (1,'mono','Карта','VND','mono:k1')"))
-        await s.execute(text("INSERT INTO fin_obligations VALUES (1,:t,:k,'owed_to_me',:c,:s,'manual:self')"),
+        await s.execute(text("INSERT INTO fin_obligations VALUES (1,:t,:k,'owed_to_me',:c,:s,'manual:self',NULL)"),
                         {"t": title, "k": kind, "s": status, "c": currency})
         if planned:
             await s.execute(text("INSERT INTO fin_plan_items VALUES (1,1,'owed_to_me','2027-01-10',NULL,NULL,100,0,:c,'planned',NULL)"),
@@ -406,7 +406,7 @@ async def test_money_is_expected_exactly_once(sqlite_db, monkeypatch, source, ki
     await check({code: "100"}, ("100", code, False))
     async with get_session() as s:
         await s.execute(text("DELETE FROM console_studio_items WHERE id = 'mine'"))
-        await s.execute(text("INSERT INTO fin_obligations VALUES (2,:t,:k,'owed_to_me',:c,'active','manual:self')"),
+        await s.execute(text("INSERT INTO fin_obligations VALUES (2,:t,:k,'owed_to_me',:c,'active','manual:self',NULL)"),
                         {"t": f"{said} ACME" if kind == "dividend" else "ACME", "k": kind, "c": code})  # вида «дивиденды» нет
         await s.execute(text("INSERT INTO fin_plan_items VALUES (99,2,'owed_to_me','2027-01-12',NULL,NULL,100,0,:c,'planned',NULL)"), {"c": code})
         await s.commit()

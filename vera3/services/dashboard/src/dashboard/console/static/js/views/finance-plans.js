@@ -20,6 +20,6 @@ export function calendarPage(s, act){
 /** Долги и обязательства с правкой читаются, когда их открыли. */
 function debtsPanel(s){
   const body=div("block"), panel=h("details",{class:"fin-card fin-debts"},h("summary",{},h("h2",{},"Долги и обязательства")),body);
-  panel.ontoggle=()=>{if(panel.open&&!body.childElementCount)body.append(obligationsPanel({finance,onSaved:()=>s.calendar?.view.reload()}));};
+  panel.ontoggle=()=>{if(panel.open&&!body.childElementCount)body.append(obligationsPanel({finance,accounts:s.unified?.account_options||[],onSaved:()=>s.calendar?.view.reload()}));};
   return panel;
 }

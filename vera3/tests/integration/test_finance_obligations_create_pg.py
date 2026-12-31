@@ -259,3 +259,44 @@ async def test_create_before_migration_111_is_503_and_writes_nothing(pg_schema_r
     finally:
         await conn.close()
         await close_engine()
+
+
+@pytest.mark.asyncio
+async def test_confirmed_subscription_account_survives_creation_and_edit(pg_schema_reset, monkeypatch):
+    from dashboard.console.finance import obligations_api
+
+    conn, _ = await _fresh(pg_schema_reset)
+    account = "a" * 64
+    replacement = "b" * 64
+
+    async def read(**kwargs):
+        return {"account_options": [{"id": ident, "currency": "USD", "owner": "self"}
+                                    for ident in (account, replacement)]}
+
+    monkeypatch.setattr(obligations_api.overview, "read", read)
+    body = {"direction": "i_owe", "kind": "subscription", "title": "Синтетическая подписка",
+            "currency": "USD", "origin_ref": "owner:synthetic-account",
+            "terms": "Подтверждено: ежемесячный платёж",
+            "schedule": {"period": "monthly", "day": 15, "start": "2027-01", "amount": "12",
+                         "account_id": account, "estimate": True}}
+    try:
+        money = await _untouched(conn)
+        async with _client(monkeypatch) as client:
+            first = await client.post(URL, json=body)
+            assert first.status_code == 201, first.text
+            ident = first.json()["id"]
+            assert (await client.post(URL, json=body)).status_code == 200
+            [row] = (await client.get(URL, params={"direction": "i_owe"})).json()["items"]
+            assert row["schedule"] == body["schedule"]
+            feed = (await client.get(URL + "/feed")).json()["items"]
+            assert feed and all(p["schedule"]["account_id"] == account and p["amount_is_estimate"] for p in feed)
+            changed = {**body["schedule"], "account_id": replacement}
+            assert (await client.post(f"{URL}/{ident}/edit", json={"schedule": changed})).status_code == 200
+            assert all(p["schedule"]["account_id"] == replacement
+                       for p in (await client.get(URL + "/feed")).json()["items"])
+            denied = await client.post(f"{URL}/{ident}/edit", json={"schedule": {**changed, "account_id": "c" * 64}})
+            assert denied.status_code == 422
+        assert await _untouched(conn) == money
+    finally:
+        await conn.close()
+        await close_engine()

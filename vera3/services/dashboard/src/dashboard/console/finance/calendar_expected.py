@@ -1,6 +1,7 @@
 """Что впереди: планы и долги владельца, обязательства, регулярные операции и зарплата. Каждая строка говорит, на чём основана."""
 from __future__ import annotations
 
+import json
 from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal
@@ -63,15 +64,21 @@ async def owed(start: date, end: date) -> list[dict]:
     found = []
     for item in await obligations.plan_feed(await scope.confirmed_refs(), since, end - timedelta(days=1)):
         day = item["due_on"] or item["due_latest"]
+        schedule = item.get("schedule") or {}
+        if isinstance(schedule, str):
+            schedule = json.loads(schedule)
         found.append({
             "key": f"owed:{item['id']}", "day": str(day), "title": item["title"], "kind": "Обязательство",
             "direction": "in" if item["direction"] == "owed_to_me" else "out",
             "amount": None if item["amount"] is None else _plain(Decimal(str(item["amount"]))), "min": None, "max": None,
             "currency": item["currency"], "estimate": bool(item["amount_is_estimate"]), "outside": False, "unconfirmed": False,
             "claim": calendar_links.of_obligation(item, item["obligation_id"]),
-            "floating": item["floating"],
+            "floating": item["floating"], "account_id": schedule.get("account_id"),
+            "owner_estimate": bool(item["amount_is_estimate"] and schedule.get("estimate") is True
+                                   and schedule.get("account_id")),
             "status": OVERDUE if str(day) < today.isoformat() else EXPECTED,
-            "basis": "Ваше обязательство" + (f", срок плавающий: {item['due_text']}" if item["floating"] else "")})
+            "basis": "Ваше обязательство" + (", сумма ориентировочная" if item["amount_is_estimate"] else "")
+                     + (f", срок плавающий: {item['due_text']}" if item["floating"] else "")})
     return found
 
 

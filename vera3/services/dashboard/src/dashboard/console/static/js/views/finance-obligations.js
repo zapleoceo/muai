@@ -12,7 +12,7 @@ const statuses = {planned:"Запланирован", due:"Срок сегодн
 const when = (due_on, due_text) => due_on ? date(due_on) : due_text || "срок не указан";
 const approx = (amount, currency, estimate) => (estimate && amount != null ? "≈ " : "") + money(amount, currency);
 
-export function obligationsPanel({finance, onSaved = () => {}}) {
+export function obligationsPanel({finance, accounts = [], onSaved = () => {}}) {
   const root = div("card", note("Загружаем обязательства…"));
   root.setAttribute("aria-busy", "true");
   let state = null, open = "";
@@ -38,14 +38,23 @@ export function obligationsPanel({finance, onSaved = () => {}}) {
     const name = h("input", {value:row.title, maxLength:160, required:true});
     const left = h("input", {value:row.remaining_amount ?? "", inputMode:"decimal"});
     const terms = h("textarea", {value:row.terms ?? ""});
+    const account = h("select", {"aria-label":"Счёт прогноза"}, h("option",{value:""},"Не определён"),
+      ...accounts.filter(a=>a.owner==="self" && a.currency===row.currency).map(a=>
+        h("option",{value:a.id,selected:a.id===row.schedule?.account_id},a.name+" · "+a.source)));
+    const beforeAccount = account.value;
     const status = h("select", {}, ...[["active","Действует"],["paused","Приостановлено"],["closed","Закрыто"]]
       .map(([value, label]) => h("option", {value, selected:value === row.status}, label)));
-    return form([["Название", name], ["Осталось", left], ["Условия", terms], ["Статус", status]], async () => {
+    return form([["Название", name], ["Осталось", left], ["Условия", terms], ["Статус", status], ...(row.schedule ? [["Счёт прогноза", account]] : [])], async () => {
       const change = {};
       if (name.value.trim() !== row.title) change.title = name.value.trim();
       if (left.value.trim() && left.value.trim() !== (row.remaining_amount ?? "")) change.remaining_amount = left.value.trim().replace(",", ".");
       if (terms.value !== (row.terms ?? "")) change.terms = terms.value;
       if (status.value !== row.status) change.status = status.value;
+      if (row.schedule && account.value !== beforeAccount) {
+        change.schedule = {...row.schedule};
+        if (account.value) change.schedule.account_id = account.value;
+        else delete change.schedule.account_id;
+      }
       if (Object.keys(change).length) await finance("/obligations/" + row.id + "/edit", change);
       await load();
     }, () => { open = ""; draw(); });
@@ -101,7 +110,7 @@ export function obligationsPanel({finance, onSaved = () => {}}) {
     root.replaceChildren(...[
       !canAdd ? null : open === "new" ? h("section", {"aria-label":"Новое обязательство"}, title("Новое обязательство"),
         note("Прошлые оплаты здесь не заводятся: укажите, сколько осталось."),
-        newObligationForm({finance, done:load, cancel:() => { open = ""; draw(); }})) :
+        newObligationForm({finance, accounts, done:load, cancel:() => { open = ""; draw(); }})) :
         div("actions", button("Добавить", () => { open = "new"; draw(); }, "primary")),
       section("Я должен", state.mine, obligationLine, "Обязательств нет."),
       section("Мне должны", state.theirs, obligationLine, "Обязательств нет."),
