@@ -6,7 +6,7 @@ const NAMES = "АБВГДЕЖИКЛМНПРСТУФХЦШЭЮЯ";
 const pulls = (item) => (item.revisions ?? []).filter((r) => r.state !== "closed").map((r) => `${r.repo} #${r.pr}`);
 
 /** Что сосед значит для карточки. */
-export const NEEDS = "нужна этой карточке", NEEDED = "ждёт эту карточку";
+export const NEEDS = "блокирует эту карточку", NEEDED = "ждёт эту карточку";
 
 /** Соседи каждой карточки: `Map(ключ → Map(ключ соседа → [причины]))`. Карточек без связей в ответе нет. */
 export function relations(items) {

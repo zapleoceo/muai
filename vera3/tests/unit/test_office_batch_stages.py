@@ -36,7 +36,7 @@ pytestmark = pytest.mark.asyncio
 SAME = {"paths": ["src/one.py"]}
 # queries of one request without the stages; they include the passports, the review marks and what the open card waits for
 # A cold delta also checks the journal revision for the shared read.
-BOARD, DELTA, CARD = 15, 14, 20
+BOARD, DELTA, CARD = 15, 14, 24
 PLAIN_BOARD = 13  # nobody has reported yet
 
 

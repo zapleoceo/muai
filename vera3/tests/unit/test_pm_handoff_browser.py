@@ -20,6 +20,7 @@ async def test_pm_estimate_on_the_card(served, chromium, width):
     try:
         card = page.locator("[data-card='task:main:pm-hours']")
         await expect(card.locator("[data-key=service]")).to_contain_text("без оценки")
+        await card.get_by_label("Действия с задачей").click()
         await card.get_by_text("Передать задачу", exact=True).click()
         await card.get_by_label("Кому").select_option("claude")
         field = card.get_by_label("Оценка работы агента, ч", exact=True)

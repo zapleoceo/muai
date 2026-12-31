@@ -41,9 +41,10 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
                  project: str | None = None, depends_on: list[str] | None = None,
                  auto_pickup: bool | None = None,
                  responsible: str | None = None, instance: str | None = None,
-                 steps: list[Any] | None = None, step_done: int | None = None) -> dict[str, Any]:
+                 steps: list[Any] | None = None, step_done: int | None = None,
+                 links: list[Any] | None = None) -> dict[str, Any]:
     check_changes(task_id, status=status, priority=priority, refs=refs, project=project, depends_on=depends_on,
-                  responsible=responsible, steps=steps)
+                  responsible=responsible, steps=steps, links=links)
     async with get_session() as s:
         if project is not None:
             await file_barrier.enter(s)
@@ -51,7 +52,8 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
         return await update_held(
             s, row, status=status, note=note, extend_seconds=extend_seconds, next_action=next_action,
             priority=priority, refs=refs, project=project, depends_on=depends_on,
-            auto_pickup=auto_pickup, responsible=responsible, steps=steps, step_done=step_done)
+            auto_pickup=auto_pickup, responsible=responsible, steps=steps, step_done=step_done,
+            links=links)
 
 
 async def update_held(s: AsyncSession, row: RoomTaskRow, *, status: str | None = None, note: str | None = None,
@@ -59,21 +61,22 @@ async def update_held(s: AsyncSession, row: RoomTaskRow, *, status: str | None =
                       priority: int | None = None, refs: list[dict[str, Any]] | None = None,
                       project: str | None = None, depends_on: list[str] | None = None,
                       auto_pickup: bool | None = None, responsible: str | None = None,
-                      steps: list[Any] | None = None, step_done: int | None = None) -> dict[str, Any]:
+                      steps: list[Any] | None = None, step_done: int | None = None,
+                      links: list[Any] | None = None) -> dict[str, Any]:
     """Строку заблокировал и сверил `held_row`. При переносе в проект барьер файлов взят до неё."""
     room, task_id, agent, fencing_token = row.room, row.task_id, row.lease_holder, row.fencing_token
     clean = check_changes(task_id, status=status, priority=priority, refs=refs, project=project,
-                          depends_on=depends_on, responsible=responsible, steps=steps)
+                          depends_on=depends_on, responsible=responsible, steps=steps, links=links)
     clean_refs, clean_deps, clean_project, clean_resp = (
         clean["refs"], clean["depends_on"], clean["project"], clean["responsible"])
-    clean_steps = clean["steps"]
+    clean_steps, clean_links = clean["steps"], clean["links"]
     if step_done is not None:  # отметка ставится в только что присланный список, если он есть
         clean_steps = tick_step(clean_steps if clean_steps is not None else list(row.steps or []), step_done)
     if (await attestation_for(s, room, task_id)
             and (agent != "dot" or status is not None or note is not None
                  or next_action is not None or priority is not None or refs is not None
                  or project is not None or depends_on is not None
-                 or auto_pickup is not None or responsible is not None or clean_steps is not None)):
+                 or auto_pickup is not None or responsible is not None or clean_steps is not None or clean_links is not None)):
         raise TaskBusy("attested task permits only dot lease renewal")
     if (_unconfirmed_voice(row.refs)
             and (auto_pickup is True or (clean_refs is not None
@@ -111,7 +114,7 @@ async def update_held(s: AsyncSession, row: RoomTaskRow, *, status: str | None =
                                ("next_action", next_action), ("responsible", clean_resp),
                                ("priority", priority), ("project", clean_project),
                                ("refs", clean_refs), ("depends_on", clean_deps),
-                               ("auto_pickup", auto_pickup), ("steps", clean_steps)))
+                               ("auto_pickup", auto_pickup), ("steps", clean_steps), ("links", clean_links)))
     if status is not None:
         move(row, status, by=By.HOLDER)
     if note is not None:
@@ -134,6 +137,8 @@ async def update_held(s: AsyncSession, row: RoomTaskRow, *, status: str | None =
         row.auto_pickup = auto_pickup
     if clean_resp is not None:
         row.responsible = clean_resp
+    if clean_links is not None:
+        row.links = clean_links
     steps_changed = clean_steps is not None and clean_steps != list(row.steps or [])
     if steps_changed:
         row.steps = clean_steps

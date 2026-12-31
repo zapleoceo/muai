@@ -17,6 +17,7 @@ from vera_mcp.room_common import (
     MAX_LEASE_S,
     Ident,
     Instance,
+    Links,
     Project,
     Refs,
     StepDone,
@@ -52,7 +53,7 @@ async def task_update(
     auto_pickup: bool | None = None,
     responsible: Annotated[str | None, Field(max_length=128)] = None,
     run: RunState | None = None, stage: RunStage | None = None, usage: Usage | None = None,
-    steps: Steps = None, step_done: StepDone = None,
+    steps: Steps = None, step_done: StepDone = None, links: Links = None,
 ) -> dict[str, Any]:
     """Ход работы: что сделано (progress), сколько часов твоей работы осталось (estimate_hours в начале, потом remaining_hours, причина роста в estimate_reason), продление, ожидание внешнего события (wait_ci вернёт карточку, когда закончится эта проверка PR). Для state причина пишется в note, остальное правит поля карточки, run отмечает начало и конец твоей работы, к run=stop приложи usage из журнала клиента (scripts/session_usage.sh), большую работу веди шагами в этой же карточке: steps заменяет весь список, step_done отмечает сделанным шаг с этим номером."""
     if (wait_seconds is None) != (wait_reason is None):
@@ -70,7 +71,7 @@ async def task_update(
         "extend_seconds": extend_seconds, "note": None if state else note, "next_action": next_action,
         "priority": priority, "project": project, "depends_on": depends_on, "refs": refs,
         "auto_pickup": auto_pickup, "responsible": responsible,
-        "steps": steps, "step_done": step_done}.items() if value is not None}
+        "steps": steps, "step_done": step_done, "links": links}.items() if value is not None}
     steps = {name: values for name, values in {
         "run": run and {"state": run, "stage": stage or "work",
                         "usage": [used.model_dump(exclude_none=True) for used in usage or []]},

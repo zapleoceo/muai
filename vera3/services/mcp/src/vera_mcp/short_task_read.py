@@ -20,7 +20,7 @@ async def task_get(
     task_id: Ident, ctx: Context, instance: Instance = None,
     events: Annotated[int, Field(ge=0, le=100)] = 5,
 ) -> dict[str, Any]:
-    """Карточка целиком: текст, шаги (steps), вопросы с ответами и последние записи журнала. events задаёт, сколько записей показать."""
+    """Карточка целиком: ТЗ (brief, если шаг уже другой), текст, шаги (steps), комментарии владельца (comments), вопросы с ответами и последние записи журнала. events задаёт, сколько записей показать."""
     found = await read_card(room=ROOM, task_id=task_id, events=events)
     card = filled({**task_view(found["task"]),
                    "attention": (found["task"].get("attention") or {}).get("label")})
