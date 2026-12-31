@@ -35,6 +35,11 @@ _TRIAGE_RULES = (
     "В signals.summary: текст «[удалено: …]» уже не действует, не включай его; "
     "«Ready to Prod/Test» — готовность, не деплой: «выкачено» только при "
     "явном деплое/Done. "
+    "Для vera_chat учитывай source_context: role=user — обращение владельца, "
+    "role=vera — ответ Веры, forwarded — пересылка. Прямой вопрос сам по себе "
+    "не означает itstep или veranda. Проект и topics подтверждай текстом обращения; "
+    "должность владельца и слова задачи/PM не подтверждают бизнес-проект. "
+    "Явные указания проекта и темы сохраняй; если проект неясен — other. "
     "signals.summary сохраняет отрицание и открытый статус («не сделано / "
     "решение за …»), никогда не пересказывай его как сделанное."
 )
@@ -91,12 +96,19 @@ _BULK_NOTE = "Здесь не чат, а отдельные письма рас�
 
 
 def _event_data(row: EventRow, content: str) -> dict[str, Any]:
-    return {
+    data = {
         "source": row.source,
         "account": row.account or "—",
         "occurred_at": row.occurred_at.isoformat() if row.occurred_at else "—",
         "content": content,
     }
+    if row.source == "vera_chat":
+        meta = row.metadata_ or {}
+        data["source_context"] = {
+            key: meta[key] for key in ("role", "private", "forwarded", "reply_to_msg_id")
+            if key in meta
+        }
+    return data
 
 
 def personalize(system: str, owner: OwnerContext | None) -> str:
