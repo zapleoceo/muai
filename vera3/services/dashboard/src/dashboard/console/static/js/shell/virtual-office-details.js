@@ -100,7 +100,7 @@ export const cardNumbers = (cards, open, routes = []) => {
   const visible=cards.filter(card=>card.open || routes.some(r=>r.room===card.room && r.task_id===card.id));
   return h("span",{class:"vo-card-numbers"},...visible.slice(0,4).map(card =>
   h("button",{type:"button","data-key":JSON.stringify([card.room,card.id]),"data-vo-card":card.id,
-    title:[cardNumber(card),card.word,card.title,cardTiming(card)].filter(Boolean).join(" · "),
+    title:[card.room + " " + cardNumber(card),card.word,card.title,cardTiming(card)].filter(Boolean).join(" · "),
     "aria-label":[cardNumber(card),card.title,card.word,cardTiming(card)].filter(Boolean).join(" · "),
     onclick:()=>card.open ? card.open() : open(card.room,card.id)},
     h("b",{},cardNumber(card)),h("small",{class:"vo-card-timing"},stamp("Старт",card.held_since),stamp("Прогноз",card.forecast_at)))),

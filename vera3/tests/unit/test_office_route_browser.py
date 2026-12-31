@@ -40,7 +40,9 @@ async def test_office_feed_and_agent_directory(served, chromium, width):
         await expect(shared).to_have_attribute("title", re.compile(r"^main .*WORK_ROW_SENTINEL"))
         await expect(office.locator("[data-place=finance] [data-vo-card]")).to_have_count(0)
         await expect(office.locator('[data-vo-card="FIXTURE-DUET"]')).to_have_count(0)
-        await office.locator(".vo-person", has_text="WORK_ROW_SENTINEL").click()
+        await office.locator(".vo-desks li", has=page.locator(
+            '[data-vo-card="FIXTURE-SAME"]',
+        )).locator(".vo-person").click()
         await expect(office.locator("#vo-dept-detail .vo-card")).to_contain_text("WORK_ROW_SENTINEL")
         await office.locator("[data-vo-control=department-close]").click()
         assert await browser.no_sideways_scroll(page)
