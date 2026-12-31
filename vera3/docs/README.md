@@ -144,6 +144,7 @@
 | [prompt-feedback.md](./prompt-feedback.md) | Ответы владельца для ночного обзора |
 | [prompt-proposals.md](./prompt-proposals.md) | Согласование правок инструкций |
 | [Обзор архитектуры](./evidence/muai-six-hour-architect-review-agent-20261230.md) | Проверки обзора и согласования в Telegram |
+| [stepan-public-demo.md](./stepan-public-demo.md) | Публичный чат Stepan, изоляция и подключение |
 | [vera-studio.md](./vera-studio.md) | Студия Веры в пульте (бэкенд) |
 | [Устойчивость расписания Студии](./evidence/studio-scheduler-no-manual-stops-20261230.md) | Проверки восстановления отправки и продолжения процессов без пересохранения |
 
