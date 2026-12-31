@@ -36,6 +36,8 @@ async def _free(room: str, key: str, now: datetime, ci: CiVerdict | None = None)
         if not is_self_pickup(row.project) and not (row.waiting_until and row.waiting_until > now):
             return False  # the PM leads the other returns there
         label = (await attention_map(db, [row], now))[room, key]
+        if label.owner_paused:
+            return False
         if label.state == ANSWERED and is_self_pickup(row.project):
             return await requeue_answered(db, row)
         return bool(await recover(db, row, label, now, ci=ci))

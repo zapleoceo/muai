@@ -15,7 +15,7 @@ from vera_shared.db.models_room import (
 from vera_shared.office.executors.broker_marks import UNREAD_MAX_S, unresolved
 from vera_shared.office.executors.broker_return_state import PickupReturns
 from vera_shared.office.sla import sla_report
-from vera_shared.room import owner_actions, questions, task_progress, tasks
+from vera_shared.room import questions, task_progress, tasks
 from vera_shared.room.owner_block import owner_wait
 from vera_shared.timeutil import utc_naive_now
 
@@ -26,7 +26,7 @@ pytestmark = pytest.mark.asyncio
 
 @pytest.mark.parametrize(
     "state",
-    ["holder_pause", "owner_pause", "question", "owner", "dima"],
+    ["holder_pause", "question", "owner", "dima"],
 )
 async def test_expired_wait_reaches_pickup(sqlite_db, monkeypatch, state) -> None:
     fence = await _open(sqlite_db)
@@ -38,8 +38,6 @@ async def test_expired_wait_reaches_pickup(sqlite_db, monkeypatch, state) -> Non
             fencing_token=fence,
             question="Нужна проверка PM",
         )
-    elif state == "owner_pause":
-        await owner_actions.pause_by_owner(room="main", task_id=KEY[1], reason="позже")
     elif state == "holder_pause":
         await task_progress.set_state(
             room="main",
@@ -63,21 +61,17 @@ async def test_expired_wait_reaches_pickup(sqlite_db, monkeypatch, state) -> Non
             assert question.status == "open" and question.ack_by is None
 
 
-@pytest.mark.parametrize("state", ["owner_pause", "question"])
 async def test_legacy_wait_without_timer_has_bounded_lifetime(
-    sqlite_db, monkeypatch, state
+    sqlite_db, monkeypatch
 ) -> None:
     fence = await _open(sqlite_db)
-    if state == "owner_pause":
-        await owner_actions.pause_by_owner(room="main", task_id=KEY[1], reason="позже")
-    if state == "question":
-        await questions.ask(
-            room="main",
-            task_id=KEY[1],
-            agent="claude",
-            fencing_token=fence,
-            question="Проверка",
-        )
+    await questions.ask(
+        room="main",
+        task_id=KEY[1],
+        agent="claude",
+        fencing_token=fence,
+        question="Проверка",
+    )
     await _pickup(sqlite_db, monkeypatch, utc_naive_now() + timedelta(hours=3))
 
 
