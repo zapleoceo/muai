@@ -16,9 +16,7 @@ from dashboard.console import (
     connectors_repo,
     listener_devices,
     receiver_socket,
-    secrets_repo,
     whatsapp,
-    zalo,
     zalo_personal,
 )
 from dashboard.console.inbox.sources import whatsapp_signal
@@ -147,11 +145,9 @@ async def _before() -> list[dict]:
             return [{"key": "listener", "title": "Listener", "state": "unknown"}]
 
     catalog = [source for source in CATALOG if source.key in connectors._MODELS]
-    *rows, wa, zalo_row, personal, listeners = await asyncio.gather(
-        *map(catalog_row, catalog), wa_row(), zalo.zalo_summary(), zalo_personal.rows(), listener_rows())
-    if personal:
-        zalo_row = {**zalo_row, "personal": "separate"}
-    return listeners + [*rows, wa, *personal, zalo_row]
+    *rows, wa, personal, listeners = await asyncio.gather(
+        *map(catalog_row, catalog), wa_row(), zalo_personal.rows(), listener_rows())
+    return listeners + [*rows, wa, *personal]
 
 
 @pytest.mark.parametrize("live", [True, False])
@@ -165,7 +161,7 @@ async def test_response_is_the_same_as_before(sqlite_db, monkeypatch, live):
     after = await connectors.connector_list()
     assert after == await _before()
     keys = [row["key"] for row in after]
-    assert keys[0] == "listener" and "whatsapp" in keys and keys[-1] == "zalo"
+    assert keys[0] == "listener" and "whatsapp" in keys
     assert ("zalo_personal" in keys) is live
     assert PRIVATE not in str(after)
 
@@ -224,8 +220,6 @@ def _break(monkeypatch, case: str) -> None:
             monkeypatch.setattr(connectors_repo, "catalog_summary", slack_only)
         case "slack_sql":
             monkeypatch.setattr(connectors_repo, "catalog_summary", lambda db, key: slack_only(db, key, _broken_sql))
-        case "zalo":
-            monkeypatch.setattr(zalo, "zalo_summary", fail)
         case "whatsapp_stored":
             monkeypatch.setattr(connectors, "whatsapp_signal", fail)
         case "whatsapp_live":
@@ -243,8 +237,6 @@ CASES = {
     "telegram": ("telegram", True, {"state": "unknown"}, "RuntimeError"),
     "slack": ("slack", True, {"state": "unknown"}, "RuntimeError"),
     "slack_sql": ("slack", True, {"state": "unknown"}, "OperationalError"),
-    "zalo": ("zalo", True, {"key": "zalo", "title": "Zalo", "state": "unknown", "personal": "separate"},
-             "RuntimeError"),
     "whatsapp_stored": ("whatsapp", False, {"key": "whatsapp", "title": "WhatsApp", "state": "unknown",
                                             "last_seen": None}, "RuntimeError"),
     "whatsapp_live": ("whatsapp", True, {"key": "whatsapp", "title": "WhatsApp", "state": "unknown",
@@ -335,7 +327,7 @@ async def test_busy_pool_costs_one_wait_for_the_whole_database_part(sqlite_db, m
         spent = asyncio.get_running_loop().time() - started
     assert spent < 5 and len(tries) == 1   # раньше каждое чтение ждало пул заново
     assert {key for key, row in rows.items() if row["state"] == "unknown"} == {
-        "listener", "gmail", "telegram", "slack", "zalo"}
+        "listener", "gmail", "telegram", "slack"}
     assert rows["whatsapp"]["state"] == rows["zalo_personal"]["state"] == "new"
     assert "source=database error=TimeoutError" in caplog.text
 
@@ -344,9 +336,11 @@ async def test_deadline_keeps_what_was_read(sqlite_db, monkeypatch):
     await _seed(monkeypatch)
     _receivers(monkeypatch)
     monkeypatch.setattr(connectors, "DATABASE_DEADLINE", 1)
-    monkeypatch.setattr(zalo, "zalo_summary", _hang)
+    original = connectors_repo.catalog_summary
+    monkeypatch.setattr(connectors_repo, "catalog_summary",
+                        lambda db, key: _hang() if key == "slack" else original(db, key))
     rows = {row["key"]: row for row in await connectors.connector_list()}
-    assert rows["zalo"]["state"] == "unknown"
+    assert rows["slack"]["state"] == "unknown"
     assert rows["gmail"]["state"] == "partial" and rows["listener"]["state"] != "unknown"
 
 
@@ -385,11 +379,3 @@ async def test_refused_events_reach_the_summary_apart_from_the_delivery_error(mo
         [row] = await zalo_personal.rows()
     assert (row["rejected"], row["pending"], row["delivery_error"]) == (2, 0, False)
     assert module._summary({"state": "new"})["rejected"] == 0
-
-
-async def test_unreadable_zalo_secret_is_logged(sqlite_db, caplog):
-    async with get_session() as s:
-        await s.execute(text(f"DROP TABLE {secrets_repo.ConsoleSecretRow.__tablename__}"))
-    assert (await zalo.zalo_summary())["state"] == "unknown"
-    assert "source=zalo error=OperationalError" in caplog.text
-    assert secrets_repo.ConsoleSecretRow.__tablename__ not in caplog.text

@@ -76,7 +76,6 @@
 | [telegram-duet-modules.md](./telegram-duet-modules.md) | Модули входа агентов в Telegram-диалоги в ингесторе |
 | [bot-message-style.md](./bot-message-style.md) | Вид сообщений бота Веры |
 | [zalo-personal.md](./zalo-personal.md) | Личный Zalo: вход по QR, риск, отправка, отключение |
-| [zalo-oa.md](./zalo-oa.md) | Zalo в Офисе |
 | [event-money.md](./event-money.md) | Денежные факты событий и текст вложений |
 
 ## Входящие владельца

@@ -22,7 +22,6 @@ from dashboard.source_registry import BY_KEY
 CONNECTED = frozenset({"connected", "partial", "online"})
 ATTENTION = frozenset({"expired", "error", "partial", "unknown", "stale", "disconnected", "pairing"})
 HOW = {"listener": BY_KEY["voice"].how, "whatsapp": "Приёмник на сервере, личный аккаунт",
-       "zalo": "Официальный аккаунт Zalo (OA)",
        "zalo_personal": "Приёмник на сервере, личный аккаунт"}
 
 
