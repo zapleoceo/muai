@@ -30,6 +30,7 @@ async def test_form_is_usable_again_after_a_failed_handoff(served, chromium, wid
 
     try:
         card = page.locator("[data-card='task:main:pm-failed']")
+        await card.get_by_label("Действия с задачей").click()
         await card.get_by_text("Передать задачу", exact=True).click()
         target = card.get_by_label("Кому")
         await target.select_option("claude")

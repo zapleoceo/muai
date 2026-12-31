@@ -12,11 +12,12 @@ from test_console_browser import (  # noqa: F401
 async def test_owner_note_in_card_history(served, chromium):  # noqa: F811
     page, problems = await open_console(chromium, served, 375, "#task:main:T-held")
     card = page.locator("[data-card='task:main:T-held']")
-    await card.get_by_text("Добавить замечание", exact=True).click()
+    await card.get_by_label("Действия с задачей").click()
+    await card.get_by_text("Написать", exact=True).click()
     text = "Проверить экран\nhttps://example.org/mockup <b>текст</b>"
-    await card.get_by_label("Замечание", exact=True).fill(text)
-    await card.get_by_role("button", name="Сохранить замечание").click()
-    note = card.locator(".story-text").filter(has_text="Проверить экран")
+    await card.get_by_label("Комментарий", exact=True).fill(text)
+    await card.get_by_role("button", name="Отправить").click()
+    note = card.locator(".comment-text").filter(has_text="Проверить экран")
     await note.wait_for(state="attached")
     await page.reload()
     assert await note.text_content() == text
@@ -41,19 +42,20 @@ async def test_owner_note_retries_the_same_client_id_after_a_connection_drop(ser
     try:
         await page.route("**/api/tasks/main/T-held/notes", interrupt_first_note)
         card = page.locator("[data-card='task:main:T-held']")
-        await card.get_by_text("Добавить замечание", exact=True).click()
-        field = card.get_by_label("Замечание", exact=True)
-        submit = card.get_by_role("button", name="Сохранить замечание")
+        await card.get_by_label("Действия с задачей").click()
+        await card.get_by_text("Написать", exact=True).click()
+        field = card.get_by_label("Комментарий", exact=True)
+        submit = card.get_by_role("button", name="Отправить")
         note = "Повтор после обрыва соединения"
         await field.fill(note)
         async with page.expect_response("**/api/tasks/main/T-held"):
             await submit.click()
         await playwright.expect(field).to_have_value(note)
         await playwright.expect(submit).to_be_enabled()
-        await playwright.expect(card.locator(".story-text").filter(has_text=note)).to_have_count(0)
+        await playwright.expect(card.locator(".comment-text").filter(has_text=note)).to_have_count(0)
 
         await submit.click()
-        await playwright.expect(card.locator(".story-text").filter(has_text=note)).to_have_count(1)
+        await playwright.expect(card.locator(".comment-text").filter(has_text=note)).to_have_count(1)
         assert len(sent) == 2 and sent[0] == sent[1]
         assert sent[0]["text"] == note and sent[0]["client_id"]
         assert not [problem for problem in problems if "net::ERR_FAILED" not in problem]

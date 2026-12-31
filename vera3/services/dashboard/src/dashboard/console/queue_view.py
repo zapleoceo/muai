@@ -27,6 +27,7 @@ from vera_shared.room.attention import (
     UNASSIGNED,
     WAITING,
 )
+from vera_shared.room.comments import load_comments
 from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.owner_block import BY_OWNER, pause_state
 from vera_shared.room.personal import is_personal
@@ -40,6 +41,7 @@ from dashboard.console.card_links import linked_cards
 from dashboard.console.contracts import (
     AnswerView,
     CardStep,
+    CommentView,
     CompletedQueue,
     EventView,
     Holder,
@@ -328,6 +330,7 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
         effort = await task_effort.task_effort(s, room, task_id, now, journal)
         estimate = await task_estimate.task_estimate(s, row, now, journal)
         linked = await linked_cards(s, row, load_rules())
+        comments = await load_comments(s, room, task_id)
     notes = await janitor_notes([(room, task_id)], now)
     waits = await card_batch(row, events, now) or Waits()
     if wait := await card_wait(item, now, load_rules()):
@@ -344,7 +347,10 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
         handoff=None if item.attention.owner_paused or any(q.status in ("open", "answered") for q, _ in questions)
         else pm_handoff.options(row, now),
         question_close_version=row.fencing_token if can_close else None,
-        item=shown[0], note=_text(row.note), full_brief=_text(whole) if whole != row.next_action else None,
+        item=shown[0], note=_text(row.note), brief=_text(whole if row.brief in (None, row.next_action) else row.brief),
+        comments=[CommentView(id=e.id, at=e.at, text=_text(e.text), rework=bool((e.data or {}).get("rework")))
+                  for e in comments],
+        full_brief=_text(whole) if whole != row.next_action else None,
         responsible=_text(row.responsible),
         owner=row.owner, personal=is_personal(row), created_by=row.created_by, created_at=row.created_at,
         waiting_until=row.waiting_until, waiting_reason=_text(row.waiting_reason),

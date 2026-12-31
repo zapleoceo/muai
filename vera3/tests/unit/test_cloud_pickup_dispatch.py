@@ -1,74 +1,74 @@
-"""Dispatch contract: only card ID leaves the server, no uncertain retry."""
+"""Запуск: наружу уходит только номер карточки, повтора при неясном ответе нет."""
 from __future__ import annotations
 
+from functools import partial
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from vera_shared import duet_wake
-from vera_shared.office import cloud_pickup
+from vera_shared.office import cloud_launchers, cloud_pickup
 from vera_shared.office import cloud_pickup_repo as repo
+from vera_shared.office.cloud_launchers import Launcher, Reply
 
 pytestmark = pytest.mark.asyncio
+CLAUDE = Launcher("Claude", "claude", "trig_TEST", "private-token")
+URL = "https://api.anthropic.com/v1/claude_code/routines/trig_TEST/fire"
 
 
-@pytest.mark.parametrize("reply,state", [
-    (200, "accepted"), (202, "accepted"), (401, "refused"),
-    (429, "refused"), (httpx.ReadTimeout("private"), "unknown"),
-])
-async def test_one_call_with_only_card_id(monkeypatch, reply, state):
-    target = duet_wake.WakeTarget("claude-duet", "trig_TEST", "private-token")
-    monkeypatch.setattr(duet_wake, "current_setting", AsyncMock(
-        return_value=duet_wake.WakeSetting(target, "console")))
+@pytest.fixture
+def office(monkeypatch):
     monkeypatch.setattr(repo, "expire", AsyncMock())
-    monkeypatch.setattr(repo, "candidates", AsyncMock(return_value=["card-42"]))
-    monkeypatch.setattr(repo, "reserve", AsyncMock(return_value=True))
-    result = AsyncMock()
-    monkeypatch.setattr(repo, "outcome", result)
-    fire = AsyncMock(**({"side_effect": reply} if isinstance(reply, Exception)
-                        else {"return_value": reply}))
-    monkeypatch.setattr(duet_wake, "fire", fire)
-    await cloud_pickup.pickup_pass()
-    fire.assert_awaited_once_with(target, "card-42")
-    result.assert_awaited_once_with("main", "card-42", state)
-    duet_wake.current_setting.assert_awaited_once_with(secret=repo.SECRET)
-
-
-async def test_no_setting_or_lost_reservation_makes_no_call(monkeypatch):
-    monkeypatch.setattr(repo, "expire", AsyncMock())
-    monkeypatch.setattr(duet_wake, "current_setting", AsyncMock(return_value=None))
-    candidates = AsyncMock(return_value=["card"])
-    monkeypatch.setattr(repo, "candidates", candidates)
-    monkeypatch.setattr(repo, "reserve", AsyncMock(return_value=False))
-    fire = AsyncMock()
-    monkeypatch.setattr(duet_wake, "fire", fire)
-    await cloud_pickup.pickup_pass()
-    candidates.assert_not_awaited()
-    duet_wake.current_setting.return_value = duet_wake.WakeSetting(
-        duet_wake.WakeTarget("claude-duet", "trig_TEST", "private"), "console")
-    await cloud_pickup.pickup_pass()
-    fire.assert_not_awaited()
-
-
-async def test_slow_web_call_does_not_delay_other_cards(monkeypatch):
-    import asyncio
-
-    target = duet_wake.WakeTarget("claude-duet", "trig_TEST", "private-token")
-    monkeypatch.setattr(duet_wake, "current_setting", AsyncMock(
-        return_value=duet_wake.WakeSetting(target, "console")))
-    monkeypatch.setattr(repo, "expire", AsyncMock())
-    monkeypatch.setattr(repo, "candidates", AsyncMock(return_value=["slow", "fast"]))
-    monkeypatch.setattr(repo, "reserve", AsyncMock(return_value=True))
+    monkeypatch.setattr(repo, "launch_waiting", AsyncMock(return_value=False))
+    monkeypatch.setattr(repo, "candidates", AsyncMock(return_value=["card-42", "card-43"]))
+    monkeypatch.setattr(repo, "reserve", AsyncMock(return_value="Claude"))
     monkeypatch.setattr(repo, "outcome", AsyncMock())
-    second = asyncio.Event()
+    monkeypatch.setattr(cloud_launchers, "load", AsyncMock(return_value=[CLAUDE]))
+    fire = AsyncMock(return_value=Reply(200, "session_01"))
+    monkeypatch.setattr(cloud_launchers, "fire", fire)
+    return fire
 
-    async def fire(target, task_id):
-        if task_id == "slow":
-            await asyncio.wait_for(second.wait(), 1)
-        else:
-            second.set()
-        return 200
 
-    monkeypatch.setattr(duet_wake, "fire", fire)
+@pytest.mark.parametrize("reply,state,session", [
+    (Reply(200, "session_01"), "accepted", "session_01"), (Reply(202), "accepted", None),
+    (Reply(401), "refused", None), (Reply(429), "refused", None),
+    (httpx.ReadTimeout("private"), "unknown", None),
+])
+async def test_one_call_per_pass_with_only_card_id(office, reply, state, session):
+    office.side_effect = [reply]
     await cloud_pickup.pickup_pass()
-    assert repo.outcome.await_count == 2
+    office.assert_awaited_once_with(CLAUDE, "card-42")
+    link = "https://claude.ai/code/session_01" if session else None
+    repo.outcome.assert_awaited_once_with("main", "card-42", state, session, link)
+
+
+async def test_no_record_waiting_launch_or_lost_reservation_makes_no_call(office):
+    cloud_launchers.load.return_value = []
+    await cloud_pickup.pickup_pass()
+    cloud_launchers.load.return_value = [CLAUDE]
+    repo.launch_waiting.return_value = True
+    await cloud_pickup.pickup_pass()
+    repo.candidates.assert_not_awaited()
+    repo.launch_waiting.return_value = False
+    repo.reserve.return_value = None
+    await cloud_pickup.pickup_pass()
+    assert repo.reserve.await_count == 2
+    office.assert_not_awaited()
+
+
+@pytest.mark.parametrize("answer,session", [
+    ({"claude_code_session_id": "session_01ABC"}, "session_01ABC"),
+    ({"claude_code_session_id": "session_1/../evil"}, None), ({}, None), ([], None), ("не JSON", None),
+])
+async def test_session_number_comes_from_the_answer(monkeypatch, answer, session):
+    reply = httpx.Response(200, text=answer) if isinstance(answer, str) else httpx.Response(200, json=answer)
+    sent: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return reply
+
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)))
+    assert await cloud_launchers.fire(CLAUDE, "card-42") == Reply(200, session)
+    assert str(sent[0].url) == URL and len(sent) == 1
+    assert sent[0].headers["authorization"] == "Bearer private-token" and b"card-42" in sent[0].content
+    assert "private-token" not in repr(CLAUDE)
