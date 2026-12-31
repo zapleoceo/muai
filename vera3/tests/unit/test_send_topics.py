@@ -32,7 +32,7 @@ def test_office_rules_have_no_outgoing_or_money_confirmation():
 
     assert office_rules.VERSION >= 24
     assert "Личное веди в Vera" in office_rules.TEXT
-    assert "Личное ведут только DOT и Claude Duet" in ROOM_INSTRUCTIONS
+    assert "Личное ведут все исполнители" in ROOM_INSTRUCTIONS
     for text in (office_rules.TEXT, ROOM_INSTRUCTIONS):
         assert "Деньги только после" not in text
         assert "после room_task_outgoing" not in text
