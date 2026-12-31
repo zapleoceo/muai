@@ -240,6 +240,44 @@ async def test_posted_ledger_keys_remain_two_balances_and_refuse_an_ambiguous_sn
     assert b["actual"][-1] == "180" and b["coverage"]["planned"] == 0
 
 
+@pytest.mark.asyncio
+async def test_snapshot_only_provider_identity_blocks_manual_overwrite_for_the_same_label(sqlite_db, monkeypatch):
+    monkeypatch.setattr(ledger, "today", lambda: TODAY)
+    monkeypatch.setenv("FINANCE_READ", "kv")
+    name = "Одно название"
+    await journal("opening-local", kind="opening", title="Локальный остаток", amount="100",
+                  day="2026-12-31", account=name)
+    local = await st.find(ledger.STORE, "opening-local")
+    await st.edit(ledger.STORE, "opening-local", local["rev"], {**local, "account_key": "fixture-local"})
+    await journal("plan-unassigned", kind="bill", title="План без ключа", amount="9", day="2027-01-01", account=name)
+    await st.edit(balances.STORE, "USD", 0, {"snapshots": [
+        {"day": TODAY.isoformat(), "account": name, "balance": "999"},
+        {"day": TODAY.isoformat(), "account": name, "balance": "200", "mono": "fixture-mono"},
+    ]})
+    url = "/console/api/finance/balance/centered"
+    params = {"days": 1, "currency": "USD"}
+    async with client(console_app()) as owner:
+        total = (await owner.get(url, params=params)).json()
+        local_only = (await owner.get(url, params={**params, "source": "Журнал"})).json()
+        mono_only = (await owner.get(url, params={**params, "source": "Mono"})).json()
+    expected = {("Журнал", account_id("ledger-key", "self:USD:fixture-local")),
+                ("Mono", account_id("mono", "fixture-mono"))}
+    assert {(a["source"], a["id"]) for a in total["accounts"]} == expected
+    assert total["actual"][-1] == "300" and total["coverage"]["ambiguous"] == 2
+    assert total["coverage"]["unassigned"] == 1 and total["coverage"]["planned"] == 0
+    assert local_only["actual"][-1] == "100" and mono_only["actual"][-1] == "200"
+
+
+def test_explicitly_unresolved_plan_does_not_fall_back_to_a_single_plotted_account():
+    data = overview(account("a", "Счёт A"))
+    item = payment("План", account_id=None, record={"account": "Счёт A"})
+    unresolved = chart(data, [item])
+    assert unresolved["coverage"]["unassigned"] == 1 and unresolved["forecast"][-1]["center"] is None
+    del item["account_id"]
+    legacy = chart(data, [item])
+    assert legacy["coverage"]["planned"] == 1 and legacy["forecast"][-1]["center"] == "14"
+
+
 def test_graph_shows_the_center_desktop_hover_mobile_touch_and_keyboard_detail():
     node = shutil.which("node")
     if node is None:

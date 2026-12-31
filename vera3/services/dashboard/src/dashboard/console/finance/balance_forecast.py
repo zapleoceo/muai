@@ -65,6 +65,8 @@ def _accounts(data: dict, first: str) -> dict[str, dict]:
             if key not in possible:
                 possible.append(key)
             account = accounts[key]
+            if source := chart.get("account_source"):
+                account["source"] = source
             account["excluded"] = chart["excluded"]
             if chart.get("ambiguous_snapshot"):
                 account["ambiguous"] = True
@@ -99,10 +101,12 @@ def _attach(entries: list[dict], accounts: dict[str, dict]) -> list[dict]:
     result = []
     for item in entries:
         record = item.get("record") or {}
-        account = item.get("account_id") or record.get("account_id")
+        resolution = item if "account_id" in item else record
+        account = resolution.get("account_id")
+        unresolved = "account_id" in resolution and account is None
         name = item.get("account") or record.get("account") or ""
         matches = by_name[item.get("currency"), _label(name)] if name else []
-        if not account and len(matches) == 1:
+        if not account and not unresolved and len(matches) == 1:
             account = matches[0]
         if account not in accounts or accounts[account]["currency"] != item["currency"]:
             account = None
@@ -238,7 +242,9 @@ async def read(radius: int, currency: str, sources: frozenset[str], account_ids:
     paid = await calendar_links.paid_links()
     records = await fr.rows(ledger.STORE)
     expected = await calendar_expected.read_months(records, calendar_facts.moves(book, paid), months)
-    identities = account_identity.Index([*records, *book])
+    visible_accounts = [{"account": a["account"], "currency": code, "account_id": a["account_id"]}
+                        for code, group in data["balances"]["currencies"].items() for a in group["accounts"]]
+    identities = account_identity.Index([*records, *book, *visible_accounts])
     for entry in expected:
         if (record := entry.get("record")) and (name := record.get("account")):
             entry["account_id"] = identities.resolve(record, "account", record.get("account_owner") or "self",

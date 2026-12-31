@@ -209,7 +209,7 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
         await feed_rows.attach(operations, account_id, review_only=True)
     skip = groups.silent() | {ledger.ref(row) for row in operations if row.get("copy")}
     chart_start = today - timedelta(days=balance_days) if balance_days is not None else initial
-    identities = account_identity.Index([*rows, *operations])
+    identities = account_identity.Index([*rows, *operations, *account_identity.keyed_snapshots(settings, through)])
     chart = balances.timeline(rows, settings, "", uncounted=skip, bounds=(chart_start, today + timedelta(days=1)),
                               confirmed=True, latest=balance_days is not None,
                               identities=identities if balance_days is not None else None)

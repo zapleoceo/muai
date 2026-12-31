@@ -59,6 +59,7 @@ class AccountDays:
     movements: dict[date, Decimal] = field(default_factory=lambda: defaultdict(Decimal))
     unresolved: set[date] = field(default_factory=set)
     ambiguous_snapshot: bool = False
+    source: str | None = None
 
     def series(self, days: list[date], excluded: bool, confirmed: bool = False, *, latest: bool = False) -> dict:
         anchors = self.opening.keys() | self.closing.keys()
@@ -193,16 +194,20 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
             if day < end:
                 name = point["account"]
                 ident = None
+                source = None
                 if identities is not None:
                     if point.get("account_owner") not in (None, "self"):
                         continue
-                    mono = point.get("mono")
-                    ident = account_identity.account_id("mono", mono) if mono else identities.resolve(point, "account", "self", cur, name)
+                    observation = account_identity.snapshot_row(point, cur)
+                    ident = identities.resolve(observation, "account", "self", cur, name)
+                    source = observation.get("account_source") if observation.get("account_id") else None
                     if ident is None:
                         for candidate in identities.candidates("self", cur, name):
                             account(cur, name, candidate).ambiguous_snapshot = True
                         continue
                 centre = account(cur, name, ident)
+                if source:
+                    centre.source = source
                 centre.closing[day] = None if point["balance"] is None else Decimal(point["balance"])
                 if point.get("estimated"):
                     centre.approximate.add(day)
@@ -223,6 +228,7 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
             if identities is not None:
                 item["account_id"] = key
                 item["ambiguous_snapshot"] = a.ambiguous_snapshot
+                item["account_source"] = a.source
             accounts.append(item)
         summed = [balances_carry.forward(a) for a in accounts] if confirmed else accounts
         currencies[cur] = {"accounts": accounts, "rev": config.get("rev", 0),

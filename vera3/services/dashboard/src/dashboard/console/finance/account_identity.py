@@ -26,6 +26,24 @@ def sides(row: dict) -> Iterator[tuple[str, str, str, str]]:
             yield field, owner, unit, name
 
 
+def snapshot_row(point: dict, currency: str) -> dict:
+    """Normalize an explicitly identified snapshot without inferring its identity from the label."""
+    row = {**point, "currency": currency}
+    if isinstance(mono := point.get("mono"), str) and mono:
+        row.update(account_id=account_id("mono", mono), account_source="Mono")
+    return row
+
+
+def keyed_snapshots(settings: list[dict], through: str) -> Iterator[dict]:
+    for document in settings:
+        for point in document.get("snapshots", []):
+            if point["day"] > through or point.get("account_owner") not in (None, "self"):
+                continue
+            row = snapshot_row(point, document["id"])
+            if row.get("account_id") or row.get("account_key"):
+                yield row
+
+
 class Index:
     def __init__(self, rows: Iterable[dict]) -> None:
         # A confirmed provider ID can also address a matching persisted ledger key.
