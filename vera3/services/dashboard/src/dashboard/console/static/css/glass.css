@@ -32,7 +32,7 @@ body {
 #toast, body>dialog { background:var(--glass-dialog); }
 #toast { box-shadow:var(--shadow-menu); }
 body>dialog { box-shadow:var(--shadow-dialog); }
-/* Captions under the tiles must stay readable over a light widget. */
+/* Keep the symbols distinct when the narrow dock overlaps a light widget. */
 @media (max-width:850px) { #dock { background:#00000094; } }
 .win { background:var(--glass-window); }
 .win.front { box-shadow:var(--shadow-front); }
