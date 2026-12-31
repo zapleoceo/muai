@@ -110,18 +110,12 @@ export function deskContent(desk) {
     return [...(wins.get(id)?.mounted.values() ?? [])].map((slot) => slot.view);
   }
 
-  /** Живое событие очереди: экраны Офиса во всех видимых окнах, без потери набранного. `all` — и остальные экраны. */
-  async function refreshVisible({ all = false } = {}) {
-    const order = [desk.active, ...[...wins.keys()].filter(id => id !== desk.active)];
-    let ok = true;
-    for (const id of order) {
-      const w = wins.get(id);
-      if (!visibleWindow(w) || (!all && !["inbox", "tasks", "sla", "finance"].includes(w.section))) continue;
-      const result = await w.trackLoading(w.mounted.get(w.section)?.view.refresh({keepInput: true, repaint: all}));
-      if (result === false) ok = false;
+  /** Пришли имена исполнителей: видимые экраны Офиса рисуются заново по прежним данным. */
+  function repaint() {
+    for (const w of wins.values()) {
+      if (visibleWindow(w)) void w.mounted.get(w.section)?.view.refresh({keepInput: true, repaint: true});
     }
-    return ok;
   }
 
-  return {refresh, views, refreshVisible};
+  return {refresh, views, repaint};
 }

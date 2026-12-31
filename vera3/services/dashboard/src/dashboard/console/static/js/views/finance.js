@@ -23,6 +23,7 @@ import { history } from "./finance-rules.js";
 import { countsChanged, menuBar } from "./finance-tabs.js";
 import { btn, div, note, title, visible } from "./finance-ui.js";
 import { now, plans } from "./finance-words.js";
+import { readShown } from "../visible.js";
 
 // Прежние вкладки: переходы на них открывают новое место тех же данных.
 const MOVED={plan:"calendar",obligations:"calendar",calendar:"calendar",sources:"sources",feed:"history"};
@@ -158,5 +159,7 @@ export function financeView(root) {
   document.addEventListener("visibilitychange",resume);
   act.recount=watchCounts(page,finance,s.month,counts=>countsChanged(s,act,counts));
   feedState(finance).then(state=>{s.feedOn=state;if(state.enabled&&s.tab==="home"&&!s.editing&&s.data)draw();});
-  return {ready: refresh(), refresh};
+  const ready=refresh();
+  readShown(page,()=>refresh({keepInput:true}),{every:120_000,fresh:true});
+  return {ready, refresh};
 }

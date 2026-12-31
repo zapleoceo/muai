@@ -18,11 +18,10 @@ import { officeState, PERSON, SOURCE, STATUS, UNKNOWN, when } from "./virtual-of
 import { officeStations } from "./virtual-office-stations.js";
 import { arrangeStudio, workshop } from "./virtual-office-workshop.js";
 
-const INTERVAL = 30_000;
 const METRICS = ["total","wait","problems"], QUIET_AT_ZERO = new Set(["wait","problems"]);
 const control = (label,key,fn) => h("button",{type:"button",class:"plain vo-control","data-vo-control":key,onclick:fn},label);
 
-export function virtualOffice(ctx,visible) {
+export function virtualOffice(ctx) {
   const s=officeState();
   const {sourceState,safeData,personOf,nameOf,peopleSources}=s;
   const root=h("section",{class:"vo-office","aria-label":"Виртуальный офис"});
@@ -37,27 +36,25 @@ export function virtualOffice(ctx,visible) {
   const air=flights(floor,()=>media.matches), moved=moveTracker(), talked=talkTracker(), links=workLinks(floor);
   const closed=closedCards(()=>renderPanel(Date.now()));
   const cells={};
-  const shown=()=>root.isConnected&&!content.hidden&&visible();
+  const shown=()=>reads.shown();
   const {select,renderPanel,arrivals}=officePanel(s,{ctx,panel,closed,cells,floor,media});
   const studio=workshop(floor,{shown,news,media});
   const {animate,showLinks}=officeMotion(s,{floor,news,air,moved,talked,links});
   const {stationsAt}=officeStations(s);
-  const {refresh,presenceChanged}=officeReads(s,{shown,draw,settle,talked});
 
   const collapse=control("Свернуть","collapse",()=>{
     content.hidden=!content.hidden;
     events.hidden=content.hidden;
     collapse.setAttribute("aria-expanded",String(!content.hidden));
     collapse.textContent=content.hidden?"Развернуть":"Свернуть";
-    if (content.hidden) {settle();select(null);}
-    else refresh(true);
+    if (content.hidden) select(null);
   });
   collapse.setAttribute("aria-controls",content.id);
   collapse.setAttribute("aria-expanded","true");
   const events=control("События","events",()=>select("events",events));
   events.setAttribute("aria-controls",panel.root.id);
   events.setAttribute("aria-expanded","false");
-  const reread=control("Обновить","refresh",()=>{arrivals.refresh(true);refresh(true);});
+  const reread=control("Обновить","refresh",()=>{arrivals.refresh();void reads.refresh();});
   for (const key of METRICS) {
     const strong=h("strong",{},"—"), el=h("button",{type:"button","data-vo-metric":key,"data-state":"unknown",
       "aria-controls":panel.root.id,"aria-expanded":"false",onclick:()=>select(key,el)},strong," ",FLOW[key].label);
@@ -65,9 +62,7 @@ export function virtualOffice(ctx,visible) {
   }
   content.append(h("div",{class:"vo-stage"},metrics,h("div",{class:"vo-map"},floor,links.layer,air.layer,studio.layer),news,legend,status),panel.root);
   root.append(h("header",{class:"vo-head"},h("h2",{},"Виртуальный офис"),h("div",{class:"vo-controls"},events,reread,collapse)),content);
-  const motionChanged=()=>{if(media.matches||document.hidden)settle();};
-  media.addEventListener("change",motionChanged);
-  document.addEventListener("visibilitychange",motionChanged);
+  media.addEventListener("change",()=>{if(media.matches)settle();});
 
   /** Сцену не видно: накопленное за это время потом не проигрывается. */
   function settle() {s.hallReady=false;moved.reset();talked.reset();air.stop();studio.stop();floor.getAnimations().forEach(a=>a.cancel());}
@@ -121,15 +116,8 @@ export function virtualOffice(ctx,visible) {
     animate(now,media.matches ? [] : snapshot.events);
   }
 
-  // Экран закрыт: таймер, отложенный повтор, запросы в пути, полёты, подписка на доску и слушатель движения снимаются.
-  const timer=setInterval(()=>{
-    if(!root.isConnected){
-      arrivals.destroy();studio.destroy();document.removeEventListener("visibilitychange",motionChanged);
-      clearInterval(timer);clearTimeout(s.retry);s.activeRequest?.abort();s.inboxRequest?.abort();air.stop();s.unsub?.();media.removeEventListener("change",motionChanged);
-    }else if(shown())refresh();
-    else settle();
-  },INTERVAL);
+  const reads=officeReads(s,{content,draw,settle,talked});
   /** Пришли имена: подписи меняются сразу, без чтения и без паузы между обновлениями. */
   const renamed=()=>{if(shown())draw();};
-  return {root,refresh,presenceChanged,arrivals,first:s.first,renamed};
+  return {root,first:s.first,renamed};
 }

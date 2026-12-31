@@ -25,9 +25,9 @@ export function desktop({ render, mount, onChange, layout }) {
   const desk = { wins, attention, dock, stage, compact, render, mount, onChange, layout,
     active: null, order: [], studioEnabled: false, open };
   Object.assign(desk, deskBounds(desk), deskStack(desk), deskMenu(desk), deskContent(desk));
-  const {refresh, reset, reveal, setAttention, views, refreshVisible, studioMenu, applyLayout} = desk;
+  const {refresh, reset, reveal, setAttention, views, repaint, studioMenu, applyLayout} = desk;
   const state = {
-    windows: wins, open, refresh, reset, reveal, setAttention, views, refreshVisible, studioMenu, applyLayout,
+    windows: wins, open, refresh, reset, reveal, setAttention, views, repaint, studioMenu, applyLayout,
     focus: () => desk.active, section: () => wins.get(desk.active)?.section,
   };
   desk.state = state;
@@ -71,8 +71,11 @@ export function desktop({ render, mount, onChange, layout }) {
   const launcher = box("desktop");
   launcher.id = "launcher";
   // Рядом с обычным окном лента видна, её закрывает только окно на весь стол.
-  desk.updateCoverage = () => launcher.toggleAttribute("data-covered",
-    [...wins.values()].some(w => !w.min && (compact.matches || w.max)));
+  desk.updateCoverage = () => {
+    launcher.toggleAttribute("data-covered", [...wins.values()].some(w => !w.min && (compact.matches || w.max)));
+    const front = wins.get(desk.active);
+    for (const w of wins.values()) w.el.toggleAttribute("data-covered", w !== front && !!front && (compact.matches || !!front.max));
+  };
   launcher.style.zIndex = "0";
   stage.append(launcher);
   for (const [id, app] of Object.entries(APPS)) {

@@ -1,6 +1,7 @@
 /** Числа у пунктов меню Финансов. Их считает сервер (`/queue/counts`), экран только показывает. */
 import { span } from "../kit.js";
 import { store } from "../store.js";
+import { subscribeShown } from "../visible.js";
 
 const KEY = "finance-menu";
 
@@ -12,9 +13,8 @@ export function watchCounts(page, read, month, onChange) {
     params: { month },
     load: async (params) => ({ meta: await read("/queue/counts?" + new URLSearchParams(params)) }),
   });
-  const off = store.subscribe(KEY, (state) => {
-    if (!page.isConnected) off();
-    else if (state.meta) onChange(state.meta);
+  subscribeShown(page, KEY, (state) => {
+    if (state.meta) onChange(state.meta);
   });
   /** Перечитать числа, с новым месяцем — уже за него. */
   return (now) => (store.params(KEY).month === now ? store.refresh(KEY) : store.setParams(KEY, { month: now }));

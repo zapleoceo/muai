@@ -4,6 +4,7 @@ import { api } from "./api.js";
 import { boardColumn, GROUPS, statusOf } from "./ui.js";
 
 const resources = new Map();
+const RETRY_MS = 10_000;
 const readWatchers = new Set();
 let generation = 0;
 
@@ -46,6 +47,7 @@ function missed(r, error, whole) {
   if (denied && r.spec.clearOnDenied) {
     r.state = { ...r.state, items: new Map(), order: [], ready: true };
   }
+  age(r);
   tell(r, emptyDiff(false));
 }
 
@@ -99,7 +101,9 @@ function full(r) {
     // Ответ на прежние параметры (фильтр уже сменили) или опередивший более новое чтение — не нужен.
     if (gen < r.applied || asked !== r.params) return null;
     r.applied = gen;
+    r.fullAt = Date.now();
     confirmed(r);
+    age(r);
     if (data?.unchanged) r.state = { ...r.state, cursor: data.cursor ?? r.state.cursor };
     else applyFull(r, data);
     return true;
@@ -177,10 +181,18 @@ function wake(r) {
   return delta(r);
 }
 
+/** Пока ресурс на экране: полное чтение по возрасту и повтор после сбоя. Без подписчиков таймера нет. */
+function age(r) {
+  clearTimeout(r.aging);
+  r.aging = null;
+  const wait = r.state.error ? RETRY_MS : r.spec.everyMs;
+  if (r.listeners.size && wait) r.aging = setTimeout(() => (r.state.error ? wake(r) : background(r)), wait);
+}
+
 export const store = {
   promptProposals(force = false) {
     if (force) reads.delete("prompt-proposals");
-    return read("prompt-proposals", api.promptProposals, 60000);
+    return read("prompt-proposals", api.promptProposals, [], 60000);
   },
   async decidePrompt(id, decision) {
     try { return await api.decidePrompt(id, decision); }
@@ -191,7 +203,7 @@ export const store = {
     resources.set(key, {
       key, spec, params: spec.params ?? null, listeners: new Set(), seen: {}, version: 0,
       state: { items: new Map(), order: [], meta: null, cursor: null, ready: false, error: null, lost: false, denied: false, at: null },
-      loading: null, queued: null, deltaRun: null, deltaAgain: false, stale: false, startedAt: 0, paused: null, applied: 0, fullGen: 0,
+      loading: null, queued: null, deltaRun: null, deltaAgain: false, stale: false, startedAt: 0, fullAt: 0, aging: null, paused: null, applied: 0, fullGen: 0,
     });
   },
 
@@ -208,12 +220,17 @@ export const store = {
     const r = resource(key);
     r.listeners.add(listener);
     if (!r.state.ready && !r.loading) full(r);
-    else if (r.stale) {
-      r.stale = false;
-      wake(r);
-    }
+    else if (r.state.ready && r.spec.everyMs && Date.now() - r.fullAt >= r.spec.everyMs) background(r);
+    else if (r.stale) wake(r);
+    r.stale = false;
+    age(r);
     if (r.state.ready) queueMicrotask(() => r.listeners.has(listener) && listener(r.state, { ...emptyDiff(true) }));
-    return () => r.listeners.delete(listener);
+    return () => {
+      r.listeners.delete(listener);
+      if (r.listeners.size) return;
+      clearTimeout(r.aging);
+      r.aging = null;
+    };
   },
 
   /** Состояние после текущей или первой загрузки — для чтений вне подписки. */
@@ -241,6 +258,7 @@ export const store = {
 
   /** Сигнал потока. topic "*" (старый кадр без темы, resync) — перечитать все ресурсы. */
   topic(topic, cursor = null, { initial = false } = {}) {
+    if (!initial) for (const [key, entry] of [...reads]) if (topic === "*" || entry.topics.includes(topic)) drop(key);
     const jobs = [];
     for (const r of resources.values()) {
       if (topic !== "*" && !r.spec.topics.includes(topic)) continue;
@@ -255,8 +273,6 @@ export const store = {
       if (initial && known === undefined) {
         if (r.spec.cursorTopic !== topic || r.state.cursor === null || String(r.state.cursor) === String(cursor)) continue;
       } else if (cursor !== null && known === cursor) {
-        // A repeat task cursor has no new detail keys. Keep the old fallback.
-        if (topic === "tasks" && r.spec.cursorTopic === "tasks") invalidate();
         continue;
       }
       jobs.push(wake(r));
@@ -274,11 +290,11 @@ const queueMeta = (data) => ({
 
 store.define("tasks", {
   topics: ["tasks"],
+  everyMs: 60_000,  // аренда, сверка с GitHub: о них поток не сообщает
   cursorTopic: "tasks",
   keyOf: taskKey,
   async load() {
     const data = await api.boardQueue();
-    invalidate(); // a full/unknown task signal invalidates all detail reads
     // без списка ответ неполный: пустая доска означала бы «карточек нет»
     if (!Array.isArray(data?.items)) throw new Error("Неполный ответ доски");
     return { items: data.items, cursor: data.cursor, meta: queueMeta(data) };
@@ -287,7 +303,6 @@ store.define("tasks", {
     const data = await api.queueChanges(cursor, true);
     if (data.full) return { full: true };
     const removed = data.removed.map(([room, id]) => JSON.stringify([room, id]));
-    invalidateTaskReads([...data.items.map(taskKey), ...removed]);
     return { items: data.items, removed,
       cursor: data.cursor, meta: queueMeta(data) };
   },
@@ -298,6 +313,7 @@ store.define("tasks", {
 store.define("attention", {
   topics: ["tasks", "inbox", "inbox_feed"],
   pauseMs: 15_000,
+  everyMs: 60_000,
   keyOf: () => "",
   async load() {
     const data = await api.attention();
@@ -353,18 +369,18 @@ export async function snapshot({ archive = false } = {}) {
 const FRESH_MS = 5000;
 const reads = new Map();
 
-function read(key, load, fresh = FRESH_MS) {
+function read(key, load, topics, fresh = FRESH_MS) {
   const current = reads.get(key);
   if (current && !current.stale && Date.now() < current.until) return current.promise;
   // Ответ в пути уже устарел: второй такой же запрос не начинается, все ждут одно чтение после него.
   if (current?.stale) {
     current.next ??= current.promise.catch(() => {}).then(() => {
       if (reads.get(key) === current) reads.delete(key);
-      return read(key, load, fresh);
+      return read(key, load, topics, fresh);
     });
     return current.next;
   }
-  const entry = { until: Infinity };
+  const entry = { until: Infinity, topics };
   entry.promise = load().then((data) => {
     entry.until = Date.now() + fresh;
     return data;
@@ -385,26 +401,17 @@ function drop(key) {
 }
 export const invalidate = () => { for (const key of [...reads.keys()]) drop(key); };
 export const invalidateTask = (room, id) => reads.delete(JSON.stringify([room, id]));
-/** Task signals have no card key until the queue delta returns: widgets can read in parallel. */
-export function invalidateNonTaskReads() {
-  for (const key of [...reads.keys()]) if (!key.startsWith("[")) drop(key);
-}
-/** Changed-task IDs come from the existing queue delta. Its absent/full fallback
- * keeps the broad invalidation; other widgets still refresh on a task signal. */
-function invalidateTaskReads(keys) {
-  if (!keys.length) return invalidate();
-  const affected = new Set(keys);
-  for (const key of [...reads.keys()]) if (!key.startsWith("[") || affected.has(key)) drop(key);
-}
-export const activeQueue = () => read("active", () => api.queue("active"));
-export const overviewData = () => read("overview", api.overview);
+// Темы у чтения: их сигнал делает ответ устаревшим.
+const PEOPLE = ["tasks", "presence"];
+export const activeQueue = () => read("active", () => api.queue("active"), ["tasks"]);
+export const overviewData = () => read("overview", api.overview, PEOPLE);
 /** Свой ключ: полный экран не должен получить сокращённый ответ стола. */
-export const deskOverviewData = () => read("desk-overview", api.deskOverview);
-export const hubData = () => read("hub", api.hubStatus);
-export const daySla = () => read("sla", () => api.sla(1));
+export const deskOverviewData = () => read("desk-overview", api.deskOverview, PEOPLE);
+export const hubData = () => read("hub", api.hubStatus, ["hub"]);
+export const daySla = () => read("sla", () => api.sla(1), ["tasks", "inbox"]);
 /** Лента стола читает своим запросом из kit.js: здесь только общий кэш и запрет на второе чтение. */
-export const activityFeed = (load) => read("activity", load);
-export const ganttData = (period,offset=0) => read("desktop-gantt:" + period + ":" + offset, () => api.desktopGantt(period,offset), 20000);
+export const activityFeed = (load) => read("activity", load, ["tasks"]);
+export const ganttData = (period,offset=0) => read("desktop-gantt:" + period + ":" + offset, () => api.desktopGantt(period,offset), ["tasks"], 20000);
 
 /** Открытая карточка и вопросы на сводке могут запрашивать одну задачу одновременно. */
-export const taskData = (room, id) => read(JSON.stringify([room, id]), () => api.task(room, id));
+export const taskData = (room, id) => read(JSON.stringify([room, id]), () => api.task(room, id), ["tasks"]);

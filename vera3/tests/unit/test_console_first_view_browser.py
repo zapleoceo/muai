@@ -13,6 +13,7 @@ LATER = {"desktop/gantt", "sla", "finance/financier", "agents/activity"}
 @pytest.mark.parametrize("answers", [True, False])
 async def test_the_scene_is_read_before_what_lies_below_it(served, chromium, answers):  # noqa: F811
     context, page, _ = await new_page(chromium, served, 1280)
+    await page.set_viewport_size({"width": 1280, "height": 4000})  # весь стол на экране: невидимое не читается
     await page.clock.install()
     asked: list[str] = []
     page.on("request", lambda r: asked.append(r.url.split("/api/")[1].split("?")[0]) if "/api/" in r.url else None)
