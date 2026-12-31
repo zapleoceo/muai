@@ -126,11 +126,12 @@ def _facts(repo: str, body: dict[str, Any]) -> RunFacts:
                     server_merged=SIGNED in str((body.get("head_commit") or {}).get("message")).splitlines())
 
 
-async def fetch_run(http: httpx.AsyncClient, repo: str, run_id: int) -> RunFacts:
-    body = await get(http, f"/repos/{repo}/actions/runs/{run_id}")
+async def fetch_run(http: httpx.AsyncClient, repo: str, run_id: int, attempt: int | None = None) -> RunFacts:
+    path = f"/repos/{repo}/actions/runs/{run_id}"
+    body = await get(http, f"{path}/attempts/{attempt}" if attempt is not None else path)
     try:
         facts = _facts(repo, body)
-        if facts.run_id != run_id:
+        if facts.run_id != run_id or attempt is not None and facts.run_attempt != attempt:
             raise GithubUnavailable(f"run {repo}#{run_id}: returned another run")
         return facts
     except (KeyError, TypeError, ValueError) as e:
@@ -169,6 +170,8 @@ async def _branch_pr(http: httpx.AsyncClient, run: RunFacts) -> tuple[int, ...]:
     try:
         for pull in body:
             number = int(pull["number"])
+            if pull["head"].get("ref") != run.head_branch or _repo_name(pull["head"].get("repo")) != run.head_repo:
+                continue
             if str(pull["head"]["sha"]).lower() != run.head_sha:
                 commits = await get(http, f"/repos/{run.repo}/pulls/{number}/commits",
                                     {"per_page": 100})
@@ -184,10 +187,9 @@ async def prs_of_run(http: httpx.AsyncClient, run: RunFacts) -> tuple[int, ...]:
     """PR прогона без pull_requests. Коммит вне основной ветки GitHub связывает только с открытым PR,
     поэтому для закрытого ищем по ветке. Вне push сбой поиска не отменяет само падение."""
     try:
-        prs = await prs_of_commit(http, run.repo, run.head_sha)
-        if prs or run.event != "pull_request" or not run.head_branch:
-            return prs
-        return await _branch_pr(http, run)
+        if run.event == "pull_request" and run.head_branch:
+            return await _branch_pr(http, run)
+        return await prs_of_commit(http, run.repo, run.head_sha)
     except GithubRateLimited:
         raise
     except GithubUnavailable:
@@ -200,11 +202,24 @@ async def failed_jobs(http: httpx.AsyncClient, run: RunFacts) -> tuple[tuple[str
     """Имена упавших заданий этой попытки — из API, не из письма — и причина, если правка ни при чём."""
     if run.never_started:
         return (), None  # заданий нет, а отказ на пустой запрос стоил бы карточки
-    body = await get(http, f"/repos/{run.repo}/actions/runs/{run.run_id}/attempts/"
-                            f"{run.run_attempt}/jobs", {"per_page": 50})
-    jobs = [j for j in (body.get("jobs") if isinstance(body, dict) else None) or () if isinstance(j, dict)]
-    failed = [j for j in jobs if j.get("conclusion") in FAILED]
+    failed = [j for j in await _jobs(http, run) if j.get("conclusion") in FAILED]
     return tuple(str(j.get("name"))[:120] for j in failed)[:MAX_JOBS], outside_reason(failed)
+
+
+async def _jobs(http: httpx.AsyncClient, run: RunFacts) -> list[dict[str, Any]]:
+    body = await get(http, f"/repos/{run.repo}/actions/runs/{run.run_id}/attempts/"
+                           f"{run.run_attempt}/jobs", {"per_page": 100})
+    jobs = body.get("jobs") if isinstance(body, dict) else None
+    if not isinstance(jobs, list) or any(not isinstance(job, dict) for job in jobs):
+        raise GithubUnavailable("unexpected GitHub job list")
+    return jobs
+
+
+async def covers_jobs(http: httpx.AsyncClient, run: RunFacts, failed: tuple[str, ...]) -> bool:
+    jobs = await _jobs(http, run)
+    return all(any(job.get("name") == name and job.get("conclusion") == "success"
+                   and job.get("run_id") == run.run_id and job.get("run_attempt") == run.run_attempt
+                   and job.get("head_sha") == run.head_sha for job in jobs) for name in failed)
 
 
 async def pull_head(http: httpx.AsyncClient, repo: str, number: int) -> str:

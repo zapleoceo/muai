@@ -27,6 +27,7 @@ from vera_shared import flags
 from vera_shared.db import studio_state as st
 from vera_shared.db.engine import get_session
 from vera_shared.office.mail_intake import (
+    ci_decision,
     ci_github,
     ci_mark_proof,
     ci_pending_green,
@@ -58,6 +59,7 @@ class Verified:
     jobs: tuple[str, ...] = ()
     mark_proof: dict[str, Any] | None = None
     outside: str | None = None
+    resolved: ci_resolve.Resolution | None = None
 
 
 def mode() -> str:
@@ -66,27 +68,44 @@ def mode() -> str:
 
 
 async def _verify(http: httpx.AsyncClient, ci: CiMail) -> Verified:
-    run = await ci_github.fetch_run(http, ci.repo, ci.run_id)
+    run = await ci_github.fetch_run(http, ci.repo, ci.run_id, ci.attempt)
     skip = ci_rules.skip_reason(run, None)
     if skip:
         return Verified(run, run.pr_numbers, skip, mark_proof=ci_mark_proof.for_run(run, run, skip))
-    newest = await ci_github.latest_on_branch(http, run)
-    skip = ci_rules.skip_reason(run, newest)
-    if skip:
-        return Verified(run, run.pr_numbers, skip,
-                        mark_proof=ci_mark_proof.for_run(run, newest, skip))
-    # У прогона слитого PR и у ручного запуска GitHub номер не отдаёт: без него завелась бы вторая карточка.
     prs = run.pr_numbers or await ci_github.prs_of_run(http, run)
-    if await ci_resolve.already_shipped(http, run, prs):
-        return Verified(run, prs, RESOLVED)
     jobs, outside = await ci_github.failed_jobs(http, run)
+    newest = await ci_github.latest_on_branch(http, run, completed=False)
+    if (newest is not None and (proof := ci_mark_proof.for_run(run, newest, ci_rules.SUPERSEDED))
+            and await _replacement(http, run, newest, prs, jobs)):
+        return Verified(run, prs, ci_rules.SUPERSEDED, jobs, proof, outside)
+    resolved = await ci_resolve.mail_resolution(http, run, prs)
+    if resolved:
+        return Verified(run, prs, RESOLVED, jobs, outside=outside, resolved=resolved)
     return Verified(run, prs, None, jobs, outside=outside)
 
 
-def _concerns(card, verified: Verified, wanted: set[str], revision: dict | None) -> bool:
+async def _replacement(
+    http: httpx.AsyncClient, run: RunFacts, newest: RunFacts, prs: tuple[int, ...], jobs: tuple[str, ...],
+) -> bool:
+    if run.event == "pull_request":
+        if len(prs) != 1 or prs != (newest.pr_numbers or await ci_github.prs_of_run(http, newest)):
+            return False
+        try:
+            if await ci_github.pull_head(http, run.repo, prs[0]) != newest.head_sha:
+                return False
+        except GithubRateLimited:
+            raise
+        except GithubUnavailable:
+            return False
+    return run.never_started or bool(jobs) and await ci_github.covers_jobs(http, newest, jobs)
+
+
+def _concerns(card, verified: Verified, wanted: set[str], revision: dict | None, *, historic: bool = False) -> bool:
     if ci_rules.concerns(card.refs, verified.run, wanted):
         return True
     # The QA submission API validates the project and lease, but does not require a URL in refs.
+    if historic:
+        return repo.qa_pull_matches(card, verified.run.repo, verified.prs, revision)
     return repo.qa_matches(card, verified.run.repo, verified.run.head_sha, verified.prs, revision)
 
 
@@ -109,9 +128,17 @@ async def _route(s: AsyncSession, v: Verified, key: str, now: datetime, dry: boo
     data = {"repo": v.run.repo, "run_id": v.run.run_id, "run_attempt": v.run.run_attempt,
             "head_sha": v.run.head_sha, "workflow": v.run.workflow_id, "prs": list(v.prs), "jobs": list(v.jobs)}
     wanted = ci_rules.targets(v.run, v.prs)
-    cards = await repo.live_cards(s)
+    historic = v.skip in (ci_rules.SUPERSEDED, RESOLVED)
+    if historic and v.prs:
+        wanted = {f"https://github.com/{v.run.repo}/pull/{pr}" for pr in v.prs}
+    cards = await repo.live_cards(s, include_done=historic)
+    if historic:
+        cards = [card for card in cards
+                 if card.created_by != repo.AGENT and repo.development_project_matches(card, v.run.repo)]
     revisions = await repo.current_qa(s, [c.task_id for c in cards if not ci_rules.concerns(c.refs, v.run, wanted)])
-    hits = [c for c in cards if _concerns(c, v, wanted, revisions.get(c.task_id))]
+    hits = [c for c in cards if _concerns(c, v, wanted, revisions.get(c.task_id), historic=historic)]
+    if historic:
+        return "ignored", [c.task_id for c in hits[:MAX_CARDS]], v.skip
     # A real development card is the source of the work; never start a second incident for it.
     hits.sort(key=lambda c: c.created_by == repo.AGENT)
     if dry:
@@ -125,6 +152,7 @@ async def _route(s: AsyncSession, v: Verified, key: str, now: datetime, dry: boo
             return "ignored", [], "branch_without_card"
         return "would_open_card", [new_id], None
     touched: list[str] = []
+    delivered = False
     for card in hits[:MAX_CARDS]:
         if touched and card.created_by == repo.AGENT:
             break
@@ -138,8 +166,9 @@ async def _route(s: AsyncSession, v: Verified, key: str, now: datetime, dry: boo
         author = row.created_by if row.created_by != repo.AGENT else None
         await repo.mark_failure(s, row, key=key, text=text, data=data, to_agent=holder or author)
         touched.append(row.task_id)
+        delivered |= bool(holder or author)
     if touched:
-        return "notified", touched, None
+        return "notified", touched, "dispatched" if delivered else "linked_existing"
     if is_jira_only(ci_rules.project_of(v.run.repo), ci_rules.task_id_for(v.run, v.prs)):
         return "ignored", [], JIRA_ONLY_REASON
     if not _incident(v):
@@ -156,39 +185,55 @@ async def _route(s: AsyncSession, v: Verified, key: str, now: datetime, dry: boo
 
 
 async def _record(event_id: int, key: str, v: Verified | None, reason: str | None,
-                  dry: bool = False) -> str:
+                  dry: bool = False) -> tuple[str, bool]:
     """v=None — прогон недоступен после повторов: журнал и сдвиг курсора."""
     now = utc_naive_now()
     async with st.atomic(), st._use() as s:
         at = await repo.lock_cursor(s, CONSUMER)
         if at is not None and at >= event_id:
-            return "duplicate"
+            return "duplicate", False
         prior = await repo.seen(s, key)
+        if prior is None and v is not None:
+            legacy = await repo.seen(s, ci_rules.legacy_key(v.run))
+            if legacy is not None:
+                data = legacy.data or {}
+                old_sha = (data.get(ci_decision.FACTS) or {}).get("sha")
+                if not old_sha and ci_mark_proof.valid(data, legacy.key, legacy.reason):
+                    old_sha = data[ci_mark_proof.PROOF]["source"]["sha"]
+                if not old_sha or old_sha == v.run.head_sha:
+                    prior = legacy
         # A notification may arrive again when its previously pending attempt finishes.
         # That is the first real result, not a duplicate of the pending observation.
         resolving_pending = (not dry and prior is not None and prior.decision == "ignored"
                              and prior.reason == "pending" and v is not None
                              and v.skip != "pending")
         if prior is not None and not resolving_pending:
-            decision = "duplicate"
-            tasks = list(prior.task_ids) if prior.decision in ("notified", "card_opened") else []
-        elif v is None or v.skip:
+            decision, reason, tasks = prior.decision, prior.reason, list(prior.task_ids)
+            if reason in (ci_rules.SUCCEEDED, ci_rules.SUPERSEDED) and (not v or v.skip != reason or not v.mark_proof):
+                reason = ci_decision.UNCONFIRMED_COPY
+        elif v is None or v.skip and v.skip not in (ci_rules.SUPERSEDED, RESOLVED):
             decision, tasks, reason = "ignored", [], reason or (v.skip if v else None)
         else:
             decision, tasks, reason = await _route(s, v, key, now, dry)
-        if decision != "duplicate":
-            proof = v.mark_proof if v and not dry and decision == "ignored" else None
+        duplicate = prior is not None and not resolving_pending
+        if not duplicate:
+            data = (None if dry or v is None else {
+                ci_decision.FACTS: ci_decision.evidence(v.run, v.prs, v.jobs), **(v.mark_proof or {}),
+            })
+            if data is not None and v is not None and v.resolved is not None:
+                data["resolution"] = v.resolved.data()
             if resolving_pending and prior is not None:
-                # Keep the unique journal key, replacing only its preliminary result.
                 prior.decision, prior.reason = decision, reason
-                prior.task_ids, prior.data = tasks, proof
+                prior.task_ids, prior.data = tasks, data
             else:
                 await repo.add_item(s, key=key, kind="ci", decision=decision, reason=reason,
-                                    task_ids=tasks, now=now, data=proof)
-        if not dry:
-            await repo.bind_attempt(s, event_id, key, tasks, now)
+                                    task_ids=tasks, now=now, data=data)
+        bound = not dry and await repo.bind_attempt(
+            s, event_id, prior.key if prior is not None else key, decision, reason, tasks, now,
+        )
         await repo.set_cursor(s, CONSUMER, event_id, now)
-    return decision
+    eligible = decision in ci_decision.LINKED or reason in (ci_rules.SUCCEEDED, ci_rules.SUPERSEDED)
+    return "duplicate" if duplicate else decision, bool(bound and eligible)
 
 
 async def _advance(event_id: int) -> None:
@@ -250,13 +295,13 @@ async def run_once(transport: httpx.AsyncBaseTransport | None = None,
                     break
                 verified = None
             _attempts.pop(event_id, None)
-            key = f"ci-unverified:{ci.repo}:{ci.run_id}" if verified is None else \
+            key = f"ci-unverified:{ci.repo}:{ci.run_id}:{ci.attempt or 0}" if verified is None else \
                 ci_rules.ci_key(verified.run)
-            decision = await _record(event_id, key, verified,
-                                     "run_unavailable" if verified is None else None,
-                                     dry=current == "dry")
+            decision, callback = await _record(event_id, key, verified,
+                                               "run_unavailable" if verified is None else None,
+                                               dry=current == "dry")
             done[decision] = done.get(decision, 0) + 1
-            if on_bound and current == "on":
+            if on_bound and callback:
                 on_bound(event_id)
         if on_bound and current == "on" and not done.get("stopped"):
             await ci_pending_green.recheck(http)

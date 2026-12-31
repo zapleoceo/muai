@@ -5,11 +5,14 @@ import sys
 from datetime import timedelta
 from pathlib import Path
 
+import httpx
 import pytest
+from dashboard.console.inbox import ci_journal
 from sqlalchemy import event, select, update
 from vera_shared.db import models_office_mail  # noqa: F401 — таблицы для create_all
 from vera_shared.db.engine import get_engine
 from vera_shared.db.models_console import ConsoleStudioItemRow
+from vera_shared.db.models_mcp import McpAuditRow
 from vera_shared.db.models_office_mail import OfficeMailCursorRow, OfficeMailItemRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.mail_intake import ci_service
@@ -47,7 +50,7 @@ async def start(db, github: FakeGithub) -> None:
 
 async def card(task_id: str, *, holder: str | None) -> None:
     await tasks.open_task(room="main", task_id=task_id, agent="acer", title="fix",
-                          paths=None, refs=[{"kind": "url", "ref": PR_URL}])
+                          paths=None, refs=[{"kind": "url", "ref": PR_URL}], project="Vera")
     if holder:
         from vera_shared.db.engine import get_session
         async with get_session() as s:
@@ -79,7 +82,7 @@ async def test_failure_wakes_live_holder_once_even_from_two_mails(sqlite_db, git
     await start(sqlite_db, github)
     await card("fix-191", holder="claude")
     github.runs[11] = run_body(11)
-    await add_mail(sqlite_db, 11, "g11a")
+    first = await add_mail(sqlite_db, 11, "g11a")
     await add_mail(sqlite_db, 11, "g11b")
     result = await ci_service.run_once(github.transport())
     assert (result["notified"], result["duplicate"]) == (1, 1)
@@ -92,8 +95,17 @@ async def test_failure_wakes_live_holder_once_even_from_two_mails(sqlite_db, git
     assert "mail-says-this" not in msgs[0].body
     items = await rows(sqlite_db, OfficeMailItemRow)
     assert [(i.key, i.decision, i.task_ids) for i in items] == [
-        (f"ci:{REPO}:11:1", "notified", ["fix-191"])]
-    assert items[0].event_id is items[0].source_key is items[0].data is None
+        (f"ci:{REPO}:11:1:{SHA}", "notified", ["fix-191"])]
+    assert items[0].event_id is items[0].source_key is None
+    assert items[0].data["ci_facts"]["sha"] == SHA
+    async with sqlite_db() as db:
+        db.add(McpAuditRow(client="internal/inbox", tool="mark_read", target_kind="gmail_mark_read",
+                           target_id=first, args={"result": "marked", "message_id": "private-id",
+                                                  "account": "private@example.invalid", "body": "private-body"}))
+    result = (await ci_journal.for_receipts({first: items[0].key}))[first]
+    assert result["delivery"] == "office_message_recorded" and result["acceptance"] == {"fix-191": "held"}
+    assert result["callbacks"] == [{"result": "marked", "tries": 1}]
+    assert "private-" not in str(result) and "private@" not in str(result)
 
 
 async def test_no_live_holder_falls_back_to_card_author(sqlite_db, github):
@@ -116,7 +128,92 @@ async def test_old_red_after_newer_green_does_not_wake(sqlite_db, github):
     assert await rows(sqlite_db, RoomTaskEventRow, RoomTaskEventRow.kind == "ci_failed") == []
     items = await rows(sqlite_db, OfficeMailItemRow)
     assert [(i.decision, i.reason) for i in items] == [("ignored", "superseded_by_green")]
+    assert items[0].task_ids == ["fix-191"]
+    assert items[0].data["mark_read_proof"]["green"]["run"] == 14
     assert await rows(sqlite_db, ConsoleStudioItemRow, ConsoleStudioItemRow.kind == "office_pm") == []
+
+
+@pytest.mark.parametrize("new_status,new_conclusion", [("in_progress", None), ("completed", "failure")])
+async def test_new_pending_or_failed_head_does_not_supersede_red(sqlite_db, github, new_status, new_conclusion):
+    await start(sqlite_db, github)
+    await card("fix-191", holder="claude")
+    github.runs[13] = run_body(13)
+    github.newest = {**run_body(14), "head_sha": "de" * 20, "status": new_status, "conclusion": new_conclusion}
+    event_id = await add_mail(sqlite_db, 13, "g13")
+    callbacks = []
+    assert (await ci_service.run_once(github.transport(), on_bound=callbacks.append))["notified"] == 1
+    assert callbacks == [event_id]
+    item, = await rows(sqlite_db, OfficeMailItemRow)
+    assert item.reason == "dispatched" and item.task_ids == ["fix-191"]
+    assert "mark_read_proof" not in item.data
+
+
+async def test_later_copy_of_green_replacement_needs_fresh_proof(sqlite_db, github):
+    await start(sqlite_db, github)
+    await card("fix-191", holder="claude")
+    github.runs[13] = run_body(13)
+    github.newest = {**run_body(14, "success"), "head_sha": "ab" * 20}
+    first = await add_mail(sqlite_db, 13, "original")
+    callbacks = []
+    assert (await ci_service.run_once(github.transport(), on_bound=callbacks.append))["ignored"] == 1
+    github.newest = {**run_body(15), "status": "in_progress", "conclusion": None}
+    copy = await add_mail(sqlite_db, 13, "copy")
+    assert (await ci_service.run_once(github.transport(), on_bound=callbacks.append))["duplicate"] == 1
+    assert callbacks == [first]
+    item, = await rows(sqlite_db, OfficeMailItemRow)
+    assert item.reason == "superseded_by_green"
+    receipts = await rows(sqlite_db, ConsoleStudioItemRow, ConsoleStudioItemRow.id == str(copy))
+    assert receipts[0].body["ci_reason"] == "copy_not_confirmed"
+    assert await rows(sqlite_db, RoomMessageRow, RoomMessageRow.from_agent == "intake") == []
+
+
+async def test_unlabelled_workflow_uses_exact_pr_branch_and_not_a_pr_inheriting_the_commit(sqlite_db, github):
+    await start(sqlite_db, github)
+    await card("original-191", holder="claude")
+    await tasks.open_task(
+        room="main", task_id="inheriting-192", agent="acer", title="rebased branch", paths=None, project="Vera",
+        refs=[{"kind": "url", "ref": f"https://github.com/{REPO}/pull/192"},
+              {"kind": "url", "ref": f"https://github.com/{REPO}/commit/{SHA}"}],
+    )
+    branch = "fix/things"
+    green_sha = "cd" * 20
+    github.runs[13] = {**run_body(13), "pull_requests": []}
+    github.newest = {**run_body(14, "success"), "head_sha": green_sha, "pull_requests": []}
+    regular = github.transport()
+
+    def handle(request):
+        path = request.url.path
+        repo = {"full_name": REPO}
+        if path.endswith("/pulls"):
+            assert request.url.params["head"] == "zapleoceo:fix/things"
+            return httpx.Response(200, json=[
+                {"number": 192, "head": {"ref": "another-branch", "repo": repo, "sha": SHA}},
+                {"number": 191, "head": {"ref": branch, "repo": repo, "sha": green_sha}},
+            ])
+        if path.endswith("/pulls/191/commits"):
+            return httpx.Response(200, json=[{"sha": SHA}, {"sha": green_sha}])
+        return regular.handler(request)
+
+    await add_mail(sqlite_db, 13, "verified-branch")
+    assert (await ci_service.run_once(httpx.MockTransport(handle)))["ignored"] == 1
+    item, = await rows(sqlite_db, OfficeMailItemRow)
+    assert item.task_ids == ["original-191"] and item.data["ci_facts"]["prs"] == [191]
+
+
+async def test_explicit_attempt_uses_its_own_sha_and_does_not_repeat_same_event(sqlite_db, github):
+    await start(sqlite_db, github)
+    await card("fix-191", holder="claude")
+    github.runs[25] = {**run_body(25, attempt=2), "head_sha": "cd" * 20}
+    github.attempts[(25, 1)] = run_body(25)
+    old_event = await add_mail(sqlite_db, 25, "attempt-1", text=f"https://github.com/{REPO}/actions/runs/25/attempts/1")
+    new_event = await add_mail(sqlite_db, 25, "attempt-2", text=f"https://github.com/{REPO}/actions/runs/25/attempts/2")
+    callbacks = []
+    first = await ci_service.run_once(github.transport(), on_bound=callbacks.append)
+    assert first["notified"] == 2 and callbacks == [old_event, new_event]
+    await ci_service.run_once(github.transport(), on_bound=callbacks.append)
+    assert callbacks == [old_event, new_event]
+    items = await rows(sqlite_db, OfficeMailItemRow)
+    assert {item.key for item in items} == {f"ci:{REPO}:25:1:{SHA}", f"ci:{REPO}:25:2:{'cd' * 20}"}
 
 
 def _master(run_id):
@@ -191,7 +288,7 @@ async def test_unavailable_run_is_skipped_after_bounded_attempts(sqlite_db, gith
     assert (await ci_service.run_once(github.transport()))["ignored"] == 1
     items = await rows(sqlite_db, OfficeMailItemRow)
     assert [(i.key, i.decision, i.reason) for i in items] == [
-        (f"ci-unverified:{REPO}:17", "ignored", "run_unavailable")]
+        (f"ci-unverified:{REPO}:17:0", "ignored", "run_unavailable")]
     assert items[0].event_id is items[0].source_key is items[0].data is None
     assert (await rows(sqlite_db, OfficeMailCursorRow))[0].last_event_id == event_id
     assert await rows(sqlite_db, RoomTaskRow, RoomTaskRow.created_by == "intake") == []
@@ -335,7 +432,7 @@ async def test_replayed_event_is_skipped_but_new_attempt_gets_one_wake(
     assert await ci_service.run_once(github.transport()) == {
         "mode": "on", "notified": 1, "duplicate": 1}
     items = await rows(sqlite_db, OfficeMailItemRow)
-    assert sorted(i.key for i in items) == [f"ci:{REPO}:27:1", f"ci:{REPO}:27:2"]
+    assert sorted(i.key for i in items) == [f"ci:{REPO}:27:1:{SHA}", f"ci:{REPO}:27:2:{SHA}"]
     events = await rows(sqlite_db, RoomTaskEventRow, RoomTaskEventRow.kind == "ci_failed")
     assert sorted(e.data["run_attempt"] for e in events) == [1, 2]
     msgs = await rows(sqlite_db, RoomMessageRow, RoomMessageRow.from_agent == "intake")
@@ -393,7 +490,8 @@ async def test_run_that_never_started_goes_to_the_card_of_its_pr(sqlite_db, gith
 
 async def test_never_started_run_is_closed_by_a_later_green_one(sqlite_db, github):
     await start(sqlite_db, github)
-    github.runs[37], github.newest = never_started(37), run_body(38, conclusion="success")
+    github.runs[37] = never_started(37)
+    github.newest = {**github.runs[37], "id": 38, "run_number": 38, "conclusion": "success"}
     await add_mail(sqlite_db, 37, "g37")
     assert (await ci_service.run_once(github.transport()))["ignored"] == 1
     assert [i.reason for i in await rows(sqlite_db, OfficeMailItemRow)] == ["superseded_by_green"]

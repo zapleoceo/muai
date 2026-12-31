@@ -302,10 +302,14 @@ async def resolve(http: httpx.AsyncClient, repo: str, prs: Iterable[int],
 
 async def already_shipped(http: httpx.AsyncClient, run: RunFacts, prs: tuple[int, ...]) -> bool:
     """Письмо опоздало: PR уже выложен или закрыт. Не проверилось — считаем падение живым."""
+    return await mail_resolution(http, run, prs) is not None
+
+
+async def mail_resolution(http: httpx.AsyncClient, run: RunFacts, prs: tuple[int, ...]) -> Resolution | None:
     try:
-        return bool(await resolve(http, run.repo, prs, ((run.run_id, run.run_attempt),),
-                                  (run.workflow_id,)))
+        result = await resolve(http, run.repo, prs, ((run.run_id, run.run_attempt),), (run.workflow_id,))
+        return result if isinstance(result, Resolution) else None
     except GithubRateLimited:
         raise
     except GithubUnavailable:
-        return False
+        return None

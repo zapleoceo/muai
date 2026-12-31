@@ -17,6 +17,8 @@ from vera_shared.db.models_voice import VoiceCommandRow as Voice
 from vera_shared.inbox.media_source import display
 from vera_shared.office.intake_common import office_room
 
+from dashboard.console.inbox import ci_journal
+
 
 def _link(value: str) -> bool:
     if not value.startswith("https://") or len(value) > 2048 or display(value) != value:
@@ -47,17 +49,19 @@ def _refs(task: Task) -> tuple[list[str], list[str]]:
     return list(events), list(links)
 
 
-async def _linked(db: AsyncSession, key: str) -> list[str]:
+def _mail_linked(db: AsyncSession, key: str):
     # Match a complete JSON array element, not a substring of the task ID.
     if db.get_bind().dialect.name == "sqlite":
         ids = func.json_each(Mail.task_ids).table_valued("value")
-        linked = select(ids.c.value).where(ids.c.value == key).exists()
-    else:
-        linked = cast(Mail.task_ids, JSONB).contains([key])
+        return select(ids.c.value).where(ids.c.value == key).exists()
+    return cast(Mail.task_ids, JSONB).contains([key])
+
+
+async def _linked(db: AsyncSession, key: str) -> list[str]:
     rows = await db.scalars(union_all(
         select(Inbox.source_ref).where(Inbox.source_kind == "event", Inbox.task_id == key),
         select(cast(Voice.event_id, String)).where(Voice.task_id == key),
-        select(cast(Mail.event_id, String)).where(linked)))
+        select(cast(Mail.event_id, String)).where(_mail_linked(db, key))))
     return sorted({v for v in rows if v and re.fullmatch("[1-9][0-9]{0,18}", v)
                    and int(v) < 2**63}, key=int)
 
@@ -77,6 +81,12 @@ async def task_source(request: Request, room: str, task_id: str) -> dict:
         if not task:
             raise HTTPException(404, "Задача не найдена")
         events, links = await source_events(db, task)
+        checks = []
+        if room == office_room():
+            rows = await db.scalars(select(Mail).where(
+                Mail.kind == "ci", _mail_linked(db, task_id),
+            ).order_by(Mail.created_at.desc(), Mail.key).limit(20))
+            checks = [ci_journal.entry(row) for row in rows]
         # Inbox permissions belong to /inbox/{id}/message. Do not fall back to
         # a mirrored Room body when an event has been hidden or reclassified.
         message = None
@@ -85,6 +95,6 @@ async def task_source(request: Request, room: str, task_id: str) -> dict:
                 Message.room == room, Message.task_id == task_id, Message.status == "request",
                 Message.to_agent.is_(None), Message.from_agent == task.created_by,
                 Message.in_reply_to.is_(None)).order_by(Message.id).limit(1))
-        return {"events": events, "links": links, "message": None if not message else {
+        return {"events": events, "links": links, "ci_attempts": checks, "message": None if not message else {
             "source": "Офис", "sender": display(message.from_agent), "at": message.created_at,
             "text": display(message.body), "attachments": []}}

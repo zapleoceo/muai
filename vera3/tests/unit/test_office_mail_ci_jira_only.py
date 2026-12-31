@@ -13,7 +13,7 @@ from vera_shared.office.mail_intake import ci_rules, ci_service
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from office_mail_fake import MAILBOX, REPO, FakeGithub, add_mail, run_body  # noqa: E402
+from office_mail_fake import MAILBOX, REPO, SHA, FakeGithub, add_mail, run_body  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 
@@ -42,7 +42,7 @@ async def test_it_step_failure_is_processed_without_card(sqlite_db, github):
     assert await rows(sqlite_db, RoomTaskEventRow) == []
     items = await rows(sqlite_db, OfficeMailItemRow)
     assert [(i.key, i.decision, i.reason, i.task_ids) for i in items] == [
-        (f"ci:{REPO}:31:1", "ignored", "jira_only", [])]
+        (f"ci:{REPO}:31:1:{SHA}", "ignored", "jira_only", [])]
     assert (await rows(sqlite_db, OfficeMailCursorRow))[0].last_event_id == event_id
     # повтор письма — дубль, карточки по-прежнему нет
     await add_mail(sqlite_db, 31, "g31-copy")

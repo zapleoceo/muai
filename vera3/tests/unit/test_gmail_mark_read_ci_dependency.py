@@ -10,7 +10,7 @@ from dashboard.console import office_pm
 from dashboard.console.studio_team import state as st
 from gmail_mark_read_kit import audit
 from ingestor_gmail import hub_http
-from office_mail_fake import release_run
+from office_mail_fake import SHA, release_run
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import (
@@ -38,7 +38,7 @@ async def incident(monkeypatch, *, pm_hold=False):
     await settle()  # the system creates a CI incident; there was no source card yet
     receipt = await st.find(repo.RECEIPT, "1")
     task, = receipt["task_ids"]
-    assert receipt["ci_key"] == KEY and not calls
+    assert receipt["ci_key"] == f"{KEY}:{SHA}" and not calls
     await pr_card(held=False)
     if pm_hold:
         await change(RoomTaskRow, ("main", "active-pr"), project="Vera")
@@ -178,7 +178,7 @@ async def test_pm_handoff_does_not_admit_when_exact_proof_or_safe_source_is_miss
             await journal(tasks=(task,), key=other)
             receipt = {"receipt__task_id": task, "receipt__task_ids": [task]}
             assert not await admitted(*ci_letter(receipt__ci_key=other, **receipt))
-            assert await admitted(*ci_letter(**receipt))
+            assert await admitted(*ci_letter(receipt__ci_key=f"{KEY}:{SHA}", **receipt))
             return
     await settle()
     assert not calls and not google.writes

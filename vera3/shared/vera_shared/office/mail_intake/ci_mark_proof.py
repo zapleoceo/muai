@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from vera_shared.office.mail_intake.ci_github import FAILED, REPO_NAME, SHA, RunFacts
-from vera_shared.office.mail_intake.ci_rules import SUCCEEDED, SUPERSEDED
+from vera_shared.office.mail_intake.ci_rules import SUCCEEDED, SUPERSEDED, ci_key, parse_key
 
 PROOF = "mark_read_proof"
 
@@ -39,7 +39,9 @@ def valid(data: dict[str, Any] | None, key: str, reason: str | None) -> bool:
     source, green = proof.get("source"), proof.get("green")
     if not _well_formed(source) or not _well_formed(green):
         return False
-    if key != f"ci:{source['repo']}:{source['run']}:{source['attempt']}":
+    parts = parse_key(key)
+    if parts not in ((source["repo"], source["run"], source["attempt"], source["sha"]),
+                     (source["repo"], source["run"], source["attempt"], None)):
         return False
     if (source["status"] != "completed" or green["status"] != "completed"
             or green["conclusion"] != "success"
@@ -48,8 +50,10 @@ def valid(data: dict[str, Any] | None, key: str, reason: str | None) -> bool:
         return False
     if reason == SUCCEEDED:
         return source == green and source["conclusion"] == "success"
-    return (reason == SUPERSEDED and source["conclusion"] in FAILED
-            and green["run"] > source["run"] and green["number"] > source["number"])
+    later_run = green["run"] > source["run"] and green["number"] > source["number"]
+    later_attempt = (green["run"] == source["run"] and green["number"] == source["number"]
+                     and green["attempt"] > source["attempt"] and green["sha"] == source["sha"])
+    return reason == SUPERSEDED and source["conclusion"] in FAILED and (later_run or later_attempt)
 
 
 def for_run(run: RunFacts, green: RunFacts | None, reason: str | None) -> dict[str, Any] | None:
@@ -57,5 +61,4 @@ def for_run(run: RunFacts, green: RunFacts | None, reason: str | None) -> dict[s
     if green is None:
         return None
     data = {PROOF: {"version": 1, "source": _identity(run), "green": _identity(green)}}
-    key = f"ci:{run.repo}:{run.run_id}:{run.run_attempt}"
-    return data if valid(data, key, reason) else None
+    return data if valid(data, ci_key(run), reason) else None

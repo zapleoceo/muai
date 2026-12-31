@@ -17,7 +17,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_mail import OfficeMailCursorRow, OfficeMailItemRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office import pm_intake
-from vera_shared.office.mail_intake import ci_rules
+from vera_shared.office.mail_intake import ci_decision, ci_rules
 from vera_shared.office.mail_intake.ci_github import REPO_NAME, SHA
 from vera_shared.office.pm_estimates import MISSING_ESTIMATE, PREPARATION
 from vera_shared.room.jira_only import is_jira_only
@@ -97,17 +97,20 @@ async def seen(s: AsyncSession, key: str) -> OfficeMailItemRow | None:
     return await s.get(OfficeMailItemRow, key)
 
 
-async def bind_attempt(s: AsyncSession, event_id: int, key: str, tasks: list[str], now: datetime) -> None:
+async def bind_attempt(
+    s: AsyncSession, event_id: int, key: str, decision: str, reason: str | None, tasks: list[str], now: datetime,
+) -> bool:
     """Фиксируем проверенную попытку и для копии письма. В общий журнал не попадают реквизиты письма."""
-    body = {"decision": "action" if tasks else "memory", "id": str(event_id), "ci_key": key,
+    body = {"decision": "action" if decision in ci_decision.LINKED else "memory",
+            "reaction": "ci", "id": str(event_id), "ci_key": key, "ci_decision": decision, "ci_reason": reason,
             "task_ids": tasks, "task_id": tasks[0] if tasks else None, "at": now.isoformat() + "Z",
-            "reason": ("CI · попытка проверена, следующий шаг указан в карточке" if tasks else
-                       "CI · нет подтверждённого сбоя, требующего отдельного поручения")}
+            "reason": ci_decision.reason_text(decision, reason)}
     insert = pg_insert if s.bind.dialect.name == "postgresql" else sqlite_insert
     stmt = insert(Item).values(kind="inbox_receipt", id=str(event_id), body=body)
-    await s.execute(stmt.on_conflict_do_update(
+    return await s.scalar(stmt.on_conflict_do_update(
         index_elements=[Item.kind, Item.id], set_={"body": stmt.excluded.body},
-        where=Item.body["task_id"].as_string().is_(None)))
+        where=(Item.body["task_id"].as_string().is_(None)
+               & (Item.body["decision"].as_string() == "pending"))).returning(Item.id)) is not None
 
 
 async def add_item(s: AsyncSession, *, key: str, kind: str,
@@ -120,19 +123,21 @@ async def add_item(s: AsyncSession, *, key: str, kind: str,
     await s.flush()
 
 
-async def live_cards(s: AsyncSession) -> list[RoomTaskRow]:
+async def live_cards(s: AsyncSession, *, include_done: bool = False) -> list[RoomTaskRow]:
     """Живые проектные карточки без блокировки; ссылки сверяет вызывающий."""
+    statuses = (*LIVE_STATUSES, "done") if include_done else LIVE_STATUSES
     rows = await s.scalars(select(RoomTaskRow).where(
-        RoomTaskRow.room == ROOM, RoomTaskRow.status.in_(LIVE_STATUSES),
+        RoomTaskRow.room == ROOM, RoomTaskRow.status.in_(statuses),
     ).order_by(RoomTaskRow.task_id))
     return [row for row in rows if not is_personal(row)]
 
 
-async def lock_card(s: AsyncSession, task_id: str) -> RoomTaskRow | None:
+async def lock_card(s: AsyncSession, task_id: str, *, include_done: bool = False) -> RoomTaskRow | None:
     """Под блокировкой заново сверяем, что карточка живая и проектная."""
     row = await s.get(RoomTaskRow, (ROOM, task_id), with_for_update=True,
                       populate_existing=True)
-    return row if row is not None and row.status in LIVE_STATUSES and not is_personal(row) else None
+    statuses = (*LIVE_STATUSES, "done") if include_done else LIVE_STATUSES
+    return row if row is not None and row.status in statuses and not is_personal(row) else None
 
 
 async def failures(s: AsyncSession, task_id: str) -> list[RoomTaskEventRow]:
