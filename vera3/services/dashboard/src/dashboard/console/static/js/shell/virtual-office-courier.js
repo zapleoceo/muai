@@ -2,6 +2,7 @@
 import { h } from "../dom.js";
 import { utcMs } from "../format.js";
 import { svg } from "../kit.js";
+import { sceneCorridor } from "./virtual-office-routing.js";
 
 const AGE = 90_000, LANES = 2, LIMIT = 8;
 const status = new Map([["offered", "ожидает приёма"], ["accepted", "принято"], ["done", "завершено"]]);
@@ -26,38 +27,8 @@ function track(points) {
   return d + " L" + point(path.at(-1));
 }
 
-// Ближайший свободный промежуток между рядами или колонками.
-function aisle(bands, goal, size, clearance) {
-  let end = 0;
-  const gaps = [];
-  for (const [lo, hi] of [...bands.sort((a,b) => a[0] - b[0]), [size, size]]) {
-    const mid = (lo + end) / 2;
-    if (lo - end >= 4 && mid >= clearance && size - mid >= clearance) gaps.push(mid);
-    end = Math.max(hi, end);
-  }
-  if (!gaps.length) gaps.push(clearance, size - clearance);
-  return gaps.sort((a, b) => Math.abs(a - goal) - Math.abs(b - goal))[0];
-}
-
-function route(scene, box, a, b, local) {
-  if (local) return track([a, b]);
-  const bounds = sel => [...scene.querySelectorAll(sel)].map(n => n.getBoundingClientRect()).filter(r => r.width);
-  const rows = bounds(".vo-place, [data-seat], .vo-hall > h3, .vo-hall:not(:has([data-seat]))")
-    .map(r => [r.top - box.top, r.bottom - box.top]);
-  const y = pos => aisle(rows, pos, box.height, 23);
-  const exit = y(a[1]), entry = y(b[1]);
-  const path = [a, [a[0], exit]];
-  if (exit !== entry) {
-    const desks = bounds(".vo-bench");
-    const cols = (desks.length ? desks : bounds("[data-seat]")).map(r => [r.left - box.left, r.right - box.left]);
-    const x = aisle(cols, (a[0] + b[0]) / 2, box.width, 30);
-    path.push([x, exit], [x, entry]);
-  }
-  return track([...path, [b[0], entry], b]);
-}
-
-function travel(layer, scene, box, a, b, id, local) {
-  const d = route(scene, box, a, b, local);
+function travel(layer, a, b, id, local, points) {
+  const d = track(points);
   const rail = svg("path", {d});
   const guide = svg("svg", {class:"vo-mail-track"}, rail, svg("path", {d}));
   const folder = h("span", {class:"vo-mail-folder"}, id ? "№" + id : "");
@@ -139,7 +110,9 @@ export function officeCourier(scene, {shown = () => true, news = () => {}, onPos
       if (!source?.offsetWidth || !target?.offsetWidth) continue;
       const box = layer.getBoundingClientRect(), a = centre(source, box), b = centre(target, box);
       if (distance(a, b) < 2) continue;
-      moving.add({...travel(layer, scene, box, a, b, id, local), source, target, box, a, b, event, local, held:new Set()});
+      const path = local ? {points:[a,b]} : sceneCorridor(scene,box,a,b,source,target);
+      if (!path) continue;
+      moving.add({...travel(layer, a, b, id, local, path.points), source, target, box, a, b, event, local, held:new Set()});
       if (!event.atTray) onPose(start, local ? "in" : "out");
     }
     for (const job of moving) {
