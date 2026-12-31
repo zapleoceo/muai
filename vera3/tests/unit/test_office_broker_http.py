@@ -217,6 +217,13 @@ async def test_completion_reaches_broker_with_saved_studio_prompt(
     assert (MUAI_COMPLETION in body["prompt"]) is (project == "muai")
     if project == "muai":
         assert body["prompt"].endswith(MUAI_COMPLETION)
+        assert "bash vera3/scripts/preflight.sh --quick в git-каталоге" in body["prompt"]
+        assert "Без git" in body["prompt"]
+        assert "ruff с правилами ci_gate_ruff.sh" in body["prompt"]
+        assert "vulture с параметрами ci_gate_vulture.sh" in body["prompt"]
+        assert "сверь обновление vera3/docs и имён в документации" in body["prompt"]
+        assert "Недоступные проверки и инструменты перечисли PM" in body["prompt"]
+        assert "ничего не устанавливай" in body["prompt"]
         assert "tests/unit/test_docs_index.py" in body["prompt"]
         assert "не создавай его в vera3/docs" in body["prompt"]
         assert "В этом каталоге без git его не выполняй" not in body["prompt"]
