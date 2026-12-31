@@ -371,7 +371,12 @@ async def test_only_the_live_signal_names_a_state_and_silence_shows_the_last_tra
             await expect(person(name).locator(".vo-state")).to_have_attribute("title", re.compile("^" + word))
         for name in ("Claude-A", "Server-A", "Нет в реестре"):
             await expect(person(name)).to_have_attribute("data-state", "unknown")
-        await expect(office).not_to_contain_text(re.compile("неизвестно", re.I))
+            await expect(person(name).locator("..")).to_have_attribute("data-presence", "unknown")
+        # Заголовок группы не подменяет последний подтверждённый след участника.
+        await expect(office.locator(".vo-current-state, .vo-person, [data-vo-station]").filter(
+            has_text=re.compile("неизвестно", re.I),
+        )).to_have_count(0)
+        await expect(office.locator("[data-key=presence-unknown] h4")).to_contain_text("Состояние неизвестно")
 
         # Открытый участник замолчал и ушёл со сцены: молчание не названо отключением.
         await person("Duet-2").click()
@@ -762,6 +767,7 @@ async def test_first_load_is_a_calm_blank_and_stations_name_real_work(served, ch
         office = page.locator("#launcher .vo-office")
         await expect(office.locator(".vo-blank")).to_have_count(4)
         await expect(office.locator("[data-vo-station][data-state=loading]")).to_have_count(9)
+        await expect(office.locator(".vo-group-title")).to_have_count(0)
         await expect(office).not_to_contain_text(re.compile("неизвестно|нет данных|без работы", re.I))
         gate.set()
         await expect(office.locator(".vo-blank")).to_have_count(0)
@@ -774,7 +780,11 @@ async def test_first_load_is_a_calm_blank_and_stations_name_real_work(served, ch
         await expect(office.locator("[data-vo-station=check]")).to_contain_text("принял работу 9 ч назад")
         # У свободного виден последний след, а не «неизвестно».
         await expect(office.locator(".vo-person", has_text="DOT").locator(".vo-person-doing")).to_contain_text("был на связи")
-        await expect(office).not_to_contain_text(re.compile("неизвестно", re.I))
+        # Заголовок группы не подменяет последний подтверждённый след участника.
+        await expect(office.locator(".vo-current-state, .vo-person, [data-vo-station]").filter(
+            has_text=re.compile("неизвестно", re.I),
+        )).to_have_count(0)
+        await expect(office.locator("[data-key=presence-unknown] h4")).to_contain_text("Состояние неизвестно")
         await expect(lead).to_contain_text("дал поручение 12 мин назад")
         await expect(lead).to_contain_text("Claude-A")
         await expect(finance).to_contain_text("проверил деньги 4 мин назад")

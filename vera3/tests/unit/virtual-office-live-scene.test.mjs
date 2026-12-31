@@ -175,3 +175,25 @@ test("development groups require confirmed presence and keep cards and seat acti
   assert.equal(waking.attributes["data-presence"],"awake");
   assert.equal(waking.attributes["data-seat"],seats[2].attributes["data-seat"]);
 });
+
+
+test("an unknown presence group preserves the last trace instead of replacing participant facts",()=>{
+  const now=Date.now();
+  const member={...person(0),known:{board:true,agents:true,overview:true},seenAt:now-60000};
+  const stations=Object.fromEntries(["in","dispatch","pm","queue","check","release","finance","vera","watch"]
+    .map(id=>[id,{id,count:0,state:"free",word:"на связи"}]));
+  const on={now,nameOf:()=>"",open:()=>{},openPerson:()=>{},openTask:()=>{}};
+  const draw=loading=>sceneView({stations,people:[member],known:true,loading,empty:null},on)
+    .find(node=>node.className==="vo-hall");
+  const hall=draw(false);
+  assert.match(walk(hall).find(node=>node.className==="vo-group-title").textContent,/Состояние неизвестно/);
+  const seat=walk(hall).find(node=>node.attributes["data-seat"]);
+  assert.equal(seat.attributes["data-presence"],"unknown");
+  const state=walk(seat).find(node=>node.className==="vo-current-state");
+  assert.match(state.textContent,/был на связи/);
+  assert.doesNotMatch(state.textContent,/неизвестно/i);
+  const button=walk(seat).find(node=>node.className==="vo-person");
+  assert.equal(button.attributes["data-state"],"unknown");
+  assert.doesNotMatch(button.textContent,/неизвестно/i);
+  assert.equal(walk(draw(true)).filter(node=>node.className==="vo-group-title").length,0);
+});
