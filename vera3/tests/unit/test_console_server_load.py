@@ -165,6 +165,10 @@ async def test_server_load_charts(served, chromium, snapshot, width, dark):
     cpu = widget.get_by_role("slider", name="Процессор")
     await expect(cpu.locator(".line")).to_have_count(4)  # two series, each broken by the outage
     assert await widget.evaluate("el => el.scrollWidth <= el.clientWidth")
+    if width < 850:
+        sla = await page.get_by_role("region", name="SLA", exact=True).bounding_box()
+        gantt = await page.locator(".desk-gantt").bounding_box()
+        assert gantt["y"] >= sla["y"] + sla["height"]
     name = f"{width}-{'dark' if dark else 'light'}"
 
     async def shot(suffix):

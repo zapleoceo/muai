@@ -86,7 +86,7 @@
     padding:var(--space-2) var(--space-3); border:0; border-radius:0; }
   .desktop .desk-metric:nth-child(even) { box-shadow:inset 1px 0 var(--line); }
   .desktop .desk-sla { grid-column:1; grid-row:2; justify-self:start; width:min(100%,360px); }
-  .desktop .desk-gantt { grid-row:3; }
+  .desktop .desk-grid .desk-gantt { grid-row:3; }
   .desktop .now { grid-column:1; grid-row:4; }
   .desktop .desk-actions { margin-bottom:10px; }
   .desktop .inbox-feed { grid-column:1; grid-row:5; }
