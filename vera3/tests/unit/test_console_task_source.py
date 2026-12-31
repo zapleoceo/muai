@@ -35,7 +35,12 @@ async def test_private_source_references_and_public_request(sqlite_db):
         assert (await c.get(path, headers={"Sec-Fetch-Site": "cross-site"})).status_code == 403
         result = await c.get(path)
         assert result.headers["cache-control"] == "no-store"
-        assert result.json() == {"events": ["42", "43"], "links": ["https://example.org/plan"], "message": None}
+        assert result.json() == {
+            "events": ["42", "43"],
+            "links": ["https://example.org/plan"],
+            "ci_attempts": [],
+            "message": None,
+        }
         manual = await c.get("/console/api/tasks/main/manual/source")
         assert "Запрос" in manual.text and "private" not in manual.text
         assert (await c.get("/console/api/tasks/main/missing/source")).status_code == 404
