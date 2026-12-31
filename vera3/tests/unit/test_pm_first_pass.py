@@ -9,8 +9,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 from dashboard import pm_supervision
-from dashboard.console import office_pm, pm_brief_role, pm_first_pass
-from dashboard.console.department import store, worker
+from dashboard.console import office_pm, pm_brief_role, pm_first_pass, studio_tasks
+from dashboard.console.department import role_worker, store, worker
 from dashboard.console.inbox import delivery_recovery
 from dashboard.console.studio_team import state as st
 from office_pm_helpers import pm_test_route
@@ -30,6 +30,7 @@ from vera_shared.office import pm_owner_choice
 from vera_shared.office.janitor import github as release_github
 from vera_shared.office.janitor.prs import PrRef, PrStatus
 from vera_shared.room.claim_gate import check_new_lease
+from vera_shared.room.owner_task_actions import snooze_by_owner
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -94,6 +95,55 @@ async def test_room_card_admitted_by_supervisor_on_first_pass(broker):
     await pm_supervision.reconcile_office(now)
     assert (await st.require(office_pm.KIND, "first"))["room_event_id"] == row["room_event_id"]
     assert not broker.bodies
+
+
+@pytest.mark.parametrize("hold", ["executor_wait", "owner_snooze"])
+async def test_parked_room_preparation_is_hidden_and_does_not_run(broker, monkeypatch, hold):
+    now = utc_naive_now()
+    async with get_session() as db:
+        db.add(card("parked"))
+    assert await pm_first_pass.start(now) == ["parked"]
+    await pm_brief_role.intake()
+    draft = await st.require(office_pm.KIND, "parked")
+    if hold == "owner_snooze":
+        _, basis = await pm_brief_role._basis(draft["project"])
+        draft = await st.put(office_pm.KIND, "parked", {
+            **draft, **basis, "estimate_draft": "Сохранённое ТЗ", "models": ["sonnet"],
+        })
+    event = await store.require(draft["engine"])
+    assert [row["task_id"] for row in (await studio_tasks.preparations())["items"]] == ["parked"]
+
+    if hold == "owner_snooze":
+        await snooze_by_owner(room="main", task_id="parked", reason="До ответа владельца", span=timedelta(hours=2))
+    else:
+        async with get_session() as db:
+            task = await db.get(Task, ("main", "parked"))
+            task.status = "in_progress"
+            task.fencing_token = 1
+            task.waiting_until = now + timedelta(hours=2)
+            task.waiting_reason = "До ответа оператора"
+
+    assert not (await studio_tasks.preparations())["items"]
+    await role_worker.step(event)
+    assert (await store.require(event["id"]))["state"] == "done"
+    assert not broker.bodies
+    await pm_brief_role.intake()
+    saved = await st.require(office_pm.KIND, "parked")
+    if hold == "owner_snooze":
+        assert saved == draft
+        monkeypatch.setattr(pm_first_pass, "utc_naive_now", lambda: now + timedelta(hours=3))
+        assert [row["task_id"] for row in (await studio_tasks.preparations())["items"]] == ["parked"]
+        await pm_brief_role.intake()
+        returned = await st.require(office_pm.KIND, "parked")
+        assert returned["engine"] is None and returned["attempts"] == draft["attempts"] + 1
+        await pm_brief_role.intake()
+        resumed = await st.require(office_pm.KIND, "parked")
+        assert resumed["engine"] and resumed["engine"] != event["id"]
+        await role_worker.step(await store.require(resumed["engine"]))
+        assert len(broker.bodies) == 1
+        assert json.loads(broker.bodies[0]["messages"][1]["content"])["brief"] == "Сохранённое ТЗ"
+    else:
+        assert saved["state"] == "ready" and not saved["estimate_pending"]
 
 
 async def test_first_pass_keeps_talk_recordings_in_their_existing_workflow(broker):

@@ -920,18 +920,18 @@ async def test_desktop_has_no_task_board_and_ignores_the_saved_area(served, chro
     # The dashboard can refresh between Playwright calls. Compare positions in a single layout.
     assert not await page.locator("#launcher .inbox-feed, #launcher .now, #launcher .vo-arrivals").count()
     assert not [url for url in asked if "/api/inbox/feed" in url or url.endswith(("/api/activity", "/views/inbox-feed.js"))]
-    widgets = [".desk-actions", ".vo-office", ".desk-metrics", ".desk-gantt"]
+    widgets = [".desk-actions", ".vo-office", ".desk-metrics", ".desk-sla", ".desk-gantt"]
     for selector in widgets:
         await page.locator(f"#launcher {selector}").wait_for(state="visible")
-    asks, office, metrics, gantt = await page.locator("#launcher").evaluate(
+    asks, office, metrics, sla, gantt = await page.locator("#launcher").evaluate(
         """(root, selectors) => selectors.map(s => root.querySelector(s).getBoundingClientRect().toJSON())""",
         widgets,
     )
-    assert all(box["width"] > 0 and box["height"] > 0 for box in (asks, office, metrics, gantt))
+    assert all(box["width"] > 0 and box["height"] > 0 for box in (asks, office, metrics, sla, gantt))
     # Вопрос владельцу стоит выше всего остального на столе.
     assert asks["y"] + asks["height"] <= office["y"]
     assert office["y"] + office["height"] <= metrics["y"]
-    assert 0 <= gantt["y"] - (metrics["y"] + metrics["height"]) <= 20
+    assert 0 <= gantt["y"] - max(box["y"] + box["height"] for box in (metrics, sla)) <= 20
     assert await no_sideways_scroll(page)
     await shot(page, f"desktop-{width}")
     await go(page, "office", "tasks")
@@ -2450,7 +2450,7 @@ async def test_live_desktop_opens_updated_task_and_keeps_answer(served, chromium
     await page.keyboard.press("Escape")
     await go(page, "office", "summary")
     assert await desk.get_by_label("Ответ", exact=True).input_value() == "Черновик"
-    await desk.get_by_role("button").filter(has_text="SLA · Разработка").click()
+    await desk.get_by_role("region", name="SLA", exact=True).get_by_role("button").filter(has_text="Разработка").click()
     await view(page, "sla").wait_for()
     assert await window(page, "office").locator("[data-section=summary]").count() == 0
     assert problems == []

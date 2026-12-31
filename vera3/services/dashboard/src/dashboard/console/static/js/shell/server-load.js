@@ -1,5 +1,5 @@
 /** Нагрузка хоста по времени. Обновляет стол раз в минуту, независимо от потока задач. */
-import { api, h } from "../kit.js";
+import { api, h, icon } from "../kit.js";
 import { lines } from "../charts.js";
 
 const PERIODS = [["hour", "Час"], ["day", "Сутки"], ["week", "Неделя"]];
@@ -67,12 +67,16 @@ export function serverLoad(visible) {
   const panels = CHARTS.map(panel);
   const buttons = PERIODS.map(([id, label]) => h("button", { type: "button", "aria-pressed": String(id === "day"),
     onclick: () => select(id) }, label));
-  const root = h("section", { class: "server-load", hidden: true, "aria-label": "Нагрузка сервера" },
-    h("header", {}, h("h2", {}, "Нагрузка сервера"), note,
-      h("div", { class: "gantt-period", role: "group", "aria-label": "Период нагрузки" }, ...buttons)),
+  const details = h("details", { open: true },
+    h("summary", {}, h("h2", {}, "Нагрузка сервера"), note, icon("down", 15)),
+    h("div", { class: "gantt-period", role: "group", "aria-label": "Период нагрузки" }, ...buttons),
     h("div", { class: "load-charts" }, ...panels.map(item => item.root)));
+  const root = h("section", { class: "server-load", hidden: true, "aria-label": "Нагрузка сервера" }, details);
   let period = "day";
   let request = 0;
+  let available;
+  let loading;
+  details.addEventListener("toggle", () => { if (details.open) void refresh(); });
 
   function select(id) {
     period = id;
@@ -81,17 +85,22 @@ export function serverLoad(visible) {
   }
 
   async function refresh() {
-    if (!visible()) return;
+    if (!visible() || !details.open || available === false || loading === period) return;
+    const asked = period;
     const current = ++request;
+    loading = asked;
     try {
-      const result = await api("server-load?period=" + period, undefined, { ms: 5000 });
+      const result = await api("server-load?period=" + asked, undefined, { ms: 5000 });
       if (current !== request) return;
-      root.hidden = !result.enabled;
-      if (!result.enabled) return;
-      panels.forEach(item => item.set(result, period));
+      available = result.enabled;
+      root.hidden = !available;
+      if (!available) return;
+      panels.forEach(item => item.set(result, asked));
       note.textContent = result.counters ? "" : "Нет свежих данных";
     } catch {
       if (current === request) note.textContent = "Нет связи";
+    } finally {
+      if (current === request) loading = null;
     }
   }
   return { root, refresh };

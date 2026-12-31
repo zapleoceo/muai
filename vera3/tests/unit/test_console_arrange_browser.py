@@ -84,6 +84,13 @@ async def test_legacy_desktop_order_cannot_revive_widgets_or_reset_the_dock(serv
     assert not await page.locator("#launcher .now, #launcher .inbox-feed, .desk-grid.arranged").count()
     assert await page.locator(".desk-grid > .desk-metrics").count() == 1
     assert await page.locator(".desk-grid > .desk-gantt").count() == 1
+    saved["desk"]["order"] = ["server-load", "inbox-feed", "desk-sla", "desk-metrics"]
+    await page.reload()
+    await page.locator(".desk-grid.arranged").wait_for()
+    assert await page.locator(".desk-grid > .server-load").evaluate("el => el.style.order") == "1"
+    assert await page.locator(".desk-grid > .desk-sla").evaluate("el => el.style.order") == "2"
+    assert await page.locator(".desk-grid > .desk-metrics").evaluate("el => el.style.order") == "3"
+    assert not await page.locator("#launcher .now, #launcher .inbox-feed").count()
     assert not writes and not errors
     await page.context.close()
 

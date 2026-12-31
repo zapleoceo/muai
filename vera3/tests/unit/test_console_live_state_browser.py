@@ -44,6 +44,7 @@ async def new_page(chromium, served, width):
 async def test_live_event_keeps_inbox_search_filter_and_scroll(served, chromium, width):
     context, page, problems = await new_page(chromium, served, width)
     title = "До события"
+    preparation = "Исходное ТЗ"
 
     async def inbox(route):
         rows = [{"id": str(i), "source": "gmail", "at": AT, "title": title if i == 0 else f"Письмо {i}",
@@ -56,8 +57,12 @@ async def test_live_event_keeps_inbox_search_filter_and_scroll(served, chromium,
                                      "open": 0, "unclaimed": 0, "stuck": 0},
             "items": rows, "automation": {"enabled": True, "detail": "Приём включён"}})
 
+    async def preparations(route):
+        await route.fulfill(json={"items": [{"title": preparation, "status": "retry"}]})
+
     await context.route(re.compile(r"/console/api/inbox(\?|$)"), inbox)
     await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
+    await context.route("**/console/api/studio/pm-preparations", preparations)
     await page.goto(f"{served}/console/#inbox")
     inbox_view = browser.view(page, "inbox")
     await inbox_view.get_by_role("button", name="Лента", exact=True).click()
@@ -80,6 +85,32 @@ async def test_live_event_keeps_inbox_search_filter_and_scroll(served, chromium,
     assert await search.evaluate("el => el === document.activeElement")
     assert await inbox_view.locator('[data-filter="action"]').get_attribute("aria-pressed") == "true"
     assert abs(await content.evaluate("el => el.scrollTop") - before) < 2
+
+    select_text = """el => {
+          document.activeElement.blur();
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          document.getSelection().removeAllRanges();
+          document.getSelection().addRange(range);
+        }"""
+    await inbox_view.locator(".inbox-subject", has_text="После события").evaluate(select_text)
+    refresh = f"async () => (await import('./static/{STATIC_VERSION}/js/store.js')).store.reread('inbox')"
+    for next_title in ("Первое обновление", "Последнее обновление"):
+        title = next_title
+        assert await page.evaluate(refresh)
+        assert await page.evaluate("document.getSelection().toString()") == "После события"
+    await page.evaluate("document.getSelection().removeAllRanges()")
+    await inbox_view.locator(".inbox-subject", has_text="Последнее обновление").wait_for()
+
+    preparing = inbox_view.get_by_text("PM готовит ТЗ · Исходное ТЗ", exact=False)
+    await preparing.evaluate(select_text)
+    preparation = "Уточнённое ТЗ"
+    async with page.expect_response(lambda response: response.url.endswith("/studio/pm-preparations")) as received:
+        await page.evaluate("emit('change', 3)")
+    await (await received.value).finished()
+    assert "Исходное ТЗ" in await page.evaluate("document.getSelection().toString()")
+    await page.evaluate("document.getSelection().removeAllRanges()")
+    await inbox_view.get_by_text("PM готовит ТЗ · Уточнённое ТЗ", exact=False).wait_for()
     assert not problems
     await context.close()
 

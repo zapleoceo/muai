@@ -8,7 +8,7 @@ from vera_shared.office import common_pool, pm_engine, pm_model_fit
 from vera_shared.office.pm_estimates import MISSING_ESTIMATE
 from vera_shared.redact_view import redact_view
 
-from dashboard.console import office_pm, pm_research, pm_role
+from dashboard.console import office_pm, pm_first_pass, pm_research, pm_role
 from dashboard.console.department import roles, routing, store
 from dashboard.console.pm_brief import (
     EMPTY_BRIEF,
@@ -233,7 +233,7 @@ def _issue(event: Row, ready: Row) -> roles.Done:
 
 
 async def prepare(event: Row) -> roles.Request | roles.Done | roles.Fail | roles.Wait:
-    if not (row := await _live(event)):
+    if not (row := await _live(event)) or not await pm_first_pass.room_preparation_current(row):
         return roles.Done(GONE)
     if stop := await _stop(event, row):
         return stop

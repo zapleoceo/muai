@@ -1,5 +1,6 @@
 /** Стол пользуется тем же потоком событий и кэшем, что и открытые окна. */
-import { h, icon, usd } from "../kit.js";
+import { arrange } from "./arrange.js";
+import { h, icon, toast, usd } from "../kit.js";
 import { spending } from "../views/owner-usage.js";
 import { openSpending } from "../views/broker-usage.js";
 import { patchChildren } from "../patch.js";
@@ -71,8 +72,10 @@ export function widgets(ctx) {
   const root = document.getElementById("launcher");
   const scope = document.createTextNode("Расходы API");
   const cost = metric(scope, "wallet", () => openSpending(ctx));
-  const inboxSla = metric("SLA · Входящие", "gauge", () => ctx.open("sla"));
-  const devSla = metric("SLA · Разработка", "exec", () => ctx.open("sla"));
+  const inboxSla = metric("Входящие", "gauge", () => ctx.open("sla"));
+  const devSla = metric("Разработка", "exec", () => ctx.open("sla"));
+  const sla = h("section", { class: "desk-sla", "aria-label": "SLA" },
+    h("header", {}, h("h2", {}, "SLA")), h("div", { class: "desk-sla-stages" }, inboxSla.node, devSla.node));
   const schedule = gantt(ctx);
   const people = metric("Исполнители", "team", () => {
     names.hidden = !names.hidden;
@@ -91,16 +94,20 @@ export function widgets(ctx) {
     "Исполнители по аккаунтам ↗"), groups);
   const asks = h("div", { class: "ov desk-asks", "data-view": "summary" });
   const officeMap = virtualOffice(ctx, () => visible() && !ctx.focus());
-  const unified=h("div", { id: "vo-unified-dashboard", class: "desk-grid" },
-    h("div", { class: "desk-metrics" }, inboxSla.node, devSla.node, cost.node, people.node, health.node, names, connectorDetails), schedule.root);
   const load = serverLoad(() => visible() && !ctx.focus());
-  root.append(asks, load.root, officeMap.root, unified);
+  const unified=h("div", { id: "vo-unified-dashboard", class: "desk-grid" },
+    h("div", { class: "desk-metrics" }, cost.node, people.node, health.node, names, connectorDetails),
+    sla, schedule.root, load.root);
+  arrange({ name: "desk", container: unified, key: el => el.classList[0],
+    handle: "header, summary, .desk-metric", fail: toast,
+    items: () => [...unified.querySelectorAll(".desk-metrics, .desk-sla, .server-load")] });
+  root.append(asks, officeMap.root, unified);
 
   let lastStats = 0;
   let statsTimer = null;
   let rosterVersion = 0;
   let home;
-  function visible() { return !document.hidden && !root.hidden; }
+  function visible() { return !document.hidden && !root.hidden && !root.hasAttribute("data-covered"); }
   let serviceVersion = 0;
   let connectorGroups = [];
   function connectorRows() {

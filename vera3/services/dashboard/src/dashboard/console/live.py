@@ -34,7 +34,6 @@ LOOKBACK = 64
 TAIL = 1024
 TAIL_EVERY = 5
 RESYNC_AFTER = 200
-MAX_STREAMS = 8
 # поток живёт не дольше: браузер переподключится со свежей кукой и пройдёт проверку заново
 MAX_STREAM_S = 600
 
@@ -44,11 +43,6 @@ MAX_STREAM_S = 600
 QUIET_KINDS = frozenset({"heartbeat"})
 
 _log = logging.getLogger(__name__)
-_open_streams = 0
-
-
-def stream_slot_free() -> bool:
-    return _open_streams < MAX_STREAMS
 
 
 def parse_cursor(raw: str | None) -> int | None:
@@ -195,8 +189,6 @@ async def change_stream(after: int | None, disconnected: Callable[[], Awaitable[
 
     Снимок приходит не реже раза в `poll_s`, даже без сигналов (тогда без запросов к журналу и
     пробам): поэтому закрытый вход теряет поток за `poll_s`, а не за `full_s`."""
-    global _open_streams
-    _open_streams += 1
     started = time.monotonic()
     ticker: live_ticker.Ticker | None = None
     try:
@@ -237,4 +229,3 @@ async def change_stream(after: int | None, disconnected: Callable[[], Awaitable[
     finally:
         if ticker is not None:
             live_ticker.detach(ticker)
-        _open_streams -= 1

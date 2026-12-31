@@ -1,4 +1,8 @@
-/* Перестановка значков дока. */
+/* Перестановка значков дока и блоков рабочего стола (`js/shell/arrange.js`). */
+.desktop .desk-grid.arranged :is(.desk-metrics, .desk-sla, .server-load) { grid-row:auto; grid-column:1/-1; }
+.desktop .desk-grid.arranged .desk-sla { justify-self:start; width:min(100%,360px); }
+.desk-grid :is(.desk-metrics, .desk-sla, .server-load) :is(header, summary, .desk-metric) { cursor:grab; }
+.desk-grid { reading-flow:grid-rows; }
 /* Обход по Tab повторяет порядок на экране (Chromium; в других браузерах порядок прежний). */
 #dock { reading-flow:flex-visual; }
 .lifted { position:relative; z-index:5; cursor:grabbing; user-select:none; }
