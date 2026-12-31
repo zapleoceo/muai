@@ -123,6 +123,7 @@ async def _mark(month: str) -> str:
 @dataclass
 class _Shelf:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    marking: SharedRead[str] = field(default_factory=SharedRead)
     building: SharedRead[dict] = field(default_factory=SharedRead)
     months: dict[str, tuple[float, dict]] = field(default_factory=dict)
 
@@ -140,14 +141,19 @@ async def _build(shelf: _Shelf, month: str, mark: str) -> dict:
     return built
 
 
+async def _locked_mark(shelf: _Shelf, month: str) -> str:
+    async with shelf.lock:
+        return await _mark(month)
+
+
 async def read(month: str = "") -> dict:
     """Строки очереди и `count` ждущих. Одновременные запросы по тем же данным ждут одну сборку.
 
     Не дождался счётчик меню или закрылась вкладка — сборка доходит до конца и достаётся следующему."""
     month = f"{ledger.period(month)[0]:%Y-%m}"
     shelf = _shelves.setdefault(asyncio.get_running_loop(), _Shelf())
-    async with shelf.lock:
-        mark = await _mark(month)
+    key = (month, bybit.account_scope(), poster.account_scope())
+    mark = await shelf.marking.get(key, partial(_locked_mark, shelf, month))
     at, known = shelf.months.get(month, (0.0, {}))
     if known.get("cursor") == mark and clock.monotonic() - at < MAX_AGE_S:
         return known
