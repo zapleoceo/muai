@@ -168,3 +168,34 @@ async def test_reply_never_suppresses_a_real_security_alarm(monkeypatch) -> None
     row = {**incoming(), "received_at": utc_naive_now()}
     assert await handover.announce(AsyncMock(), row, result, "vera-inbox-1")
     send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("noise", ["message", "chat"])
+async def test_unrelated_messages_do_not_evict_confirmed_reply(
+    sqlite_db, noise: str,
+) -> None:
+    await seed(sqlite_db)
+    reply = outgoing()
+    now = utc_naive_now()
+    noise_meta = {"reply_to_msg_id": 9999} if noise == "message" else {"chat_id": 201}
+    await add(sqlite_db, *(event(
+        ident, account=reply["account"], nature="my_intent",
+        meta={**reply["meta"], "msg_id": ident + 1000,
+              **noise_meta},
+        at=now + timedelta(seconds=ident),
+    ) for ident in range(3, 204)))
+    async with sqlite_db() as db:
+        assert await owner_reply.find(db, incoming()) == 2
+
+
+@pytest.mark.asyncio
+async def test_string_reply_reference_is_still_found(sqlite_db) -> None:
+    from vera_shared.db.models import EventRow
+
+    await seed(sqlite_db)
+    async with sqlite_db() as db:
+        reply = await db.get(EventRow, 2)
+        reply.metadata_ = {**reply.metadata_, "reply_to_msg_id": "11"}
+        await db.flush()
+        assert await owner_reply.find(db, incoming()) == 2
