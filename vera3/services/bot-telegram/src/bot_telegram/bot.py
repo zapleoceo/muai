@@ -14,7 +14,6 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.types import (
     CallbackQuery,
-    ForceReply,
     LinkPreviewOptions,
     Message,
     ReplyParameters,
@@ -187,8 +186,7 @@ async def send_to_owner(html: str, plain: str, *, question: bool = False, previe
         options["reply_parameters"] = ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)
     if question or not preview:
         options["link_preview_options"] = LinkPreviewOptions(is_disabled=True)
-    if question:
-        options["reply_markup"] = ForceReply(input_field_placeholder="Ответ исполнителю Офиса")
+    # Вопрос не включает режим ответа сам: при нескольких вопросах владелец выбирает «Ответить» у нужного.
     try:
         sent = await bot.send_message(OWNER_ID, html, **options)
     except TelegramBadRequest as e:
