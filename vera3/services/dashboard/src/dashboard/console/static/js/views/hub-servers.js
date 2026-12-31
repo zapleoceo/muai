@@ -50,6 +50,8 @@ export function hubServers(ctx, page) {
   function server(item) {
     const [status, text] = hubStatus(item), login = status === "login" && item.login && item.row_id;
     const tools = item.tools == null ? "Сервер MCP" : item.tools + " " + plural(item.tools, "инструмент", "инструмента", "инструментов");
+    const sub = status === "down" ? (item.last_ok_at ? "Работал " + stamp(item.last_ok_at) : "Нет ответа")
+      : status === "checking" || (status === "login" && !item.login) ? text : tools;
     const details = () => [facts([["Проверка", item.checked_at ? stamp(item.checked_at) : "Ещё не было"],
         ...(item.last_ok_at ? [["Последний успех", stamp(item.last_ok_at)]] : []),
         ...(item.tools == null ? [] : [["Инструментов", item.tools]]),
@@ -63,9 +65,7 @@ export function hubServers(ctx, page) {
     const action = login && loginButton({id:item.row_id}, "Войти", "plain");
     if (action) action.setAttribute("aria-label", "Войти: " + item.title);
     return {key:item.id, art:/календар|calendar/i.test(item.title) ? "calendar" : item.slug, title:item.title, status, action, owner:hub, details, reason:item.error || text,
-      sub:status === "down" ? (item.last_ok_at ? "Работал " + stamp(item.last_ok_at) : "Нет ответа")
-        : status === "checking" || (status === "login" && !item.login) ? text : tools,
-      group:item.category !== "Без категории" && item.category,
+      sub, group:sub === tools && item.category !== "Без категории" && item.category,
       draw:body => patchChildren(body, [statusMark(status),
         status === "down" ? h("p", {class:"error"}, item.error || text) : text !== STATUS[status] && h("p", {}, text),
         ...details()].filter(Boolean), true)};
