@@ -6,6 +6,7 @@ import { parseUtc } from "../format.js";
 import { patchChildren } from "../patch.js";
 import { invalidate, overviewData } from "../store.js";
 import { staleMark } from "../stale.js";
+import { scrollEnd } from "../scrolling.js";
 import { liveView } from "../view.js";
 import { agentAccessView } from "./agent-access.js";
 import { studioSourceMatrix } from "./studio-source-matrix.js";
@@ -42,11 +43,11 @@ export function agentsView(root, ctx) {
   const {open, teamData} = ctx;
   const mounted = new Map();
   let latest, expiryTimer;
-  const paint = () => patchChildren(root, [staleMark(root), ...draw(latest.data, latest.reload)].filter(Boolean));
+  const paint = () => patchChildren(root, [staleMark(root), ...draw(latest.data, latest.reload, root)].filter(Boolean));
   const redraw = () => {
     if (latest && root.isConnected) paint();
   };
-  const extras = agentExtras(() => redraw());
+  const extras = agentExtras(() => scrollEnd().then(redraw));
   const registry = promptRegistry(redraw);
   const staff = staffRegistry(redraw);
   const access = connectorAccess(redraw);
@@ -154,7 +155,7 @@ export function agentsView(root, ctx) {
       dispatcherChain:!name ? null : chain === undefined ? false : chain?.name === name ? chain.steps : null,
       sniffer:extras.value("sniffer") ?? {status:extras.value("sniffer") === null ? "unavailable" : "loading"}};
   }
-  function draw(raw, reload) {
+  function draw(raw, reload, shown = null) {
     latest = { data:raw, reload };
     const data = gathered(raw);
     if (pending) queueMicrotask(() => go(pending));
@@ -225,7 +226,7 @@ export function agentsView(root, ctx) {
       extras.notes(() => view.refresh({keepInput:true})),
       h("section",{class:"am-shell ag-workspace","data-key":"people",hidden:mode!=="people",
         "data-picked":current?"yes":"no","aria-label":"Сотрудники и настройки"},
-        finder.view(selection),
+        finder.view(selection, shown),
         h("div",{class:"am-panel","data-focus":current?.stateName?"record":current?.kind},
           current && h("section",{class:"am-selection","data-key":current.id,"data-kind":current.kind,
             "aria-label":"Выбранный участник"},

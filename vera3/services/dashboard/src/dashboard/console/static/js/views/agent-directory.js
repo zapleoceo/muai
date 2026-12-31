@@ -117,14 +117,21 @@ export function agentDirectory(pick) {
   const state = {term:"", scope:"", status:"", archive:false};
   const index = new Map();
   let data = {}, rows = [], selection;
+  // Подписи нарисованных строк: у сотен неизменившихся участников фоновое обновление узлы не пересобирает.
+  const drawn = new Map();
   const find = id => index.get(id);
   function update(next, actors) {
     data = next;
     index.clear();
     rows = directoryRows(data, actors, index);
   }
-  function row({id, label, text, brief, face, model, states}) {
+  function row({id, label, text, brief, face, model, states}, live, group) {
     const actor = find(id), role = actor.role?.id || (actor.kind === "dispatcher" && "dispatcher");
+    const signature = JSON.stringify([label, text, brief, face?.id, model, role, actor.kind, actor.role?.id, actor.symbol,
+      states.has("online"), id === selection]);
+    // `data-draft`: patch.js оставляет стоящий на месте узел как есть.
+    if (live?.get(id) === group && drawn.get(id) === signature) return h("button", {"data-key":id, "data-draft":""});
+    drawn.set(id, signature);
     return h("button", {type:"button", class:"ag-found", "data-key":id, "data-node":id,
       "data-kind":actor.kind || "record", "data-role":actor.role?.id, "data-live":states.has("online"),
       "aria-label":label, "aria-description":text, "aria-pressed":id === selection, onclick:() => pick(find(id))},
@@ -133,15 +140,18 @@ export function agentDirectory(pick) {
       h("span", {class:"ag-caption"}, h("strong", {}, label), h("small", {}, text),
         brief && h("small", {class:"ag-brief"}, brief)), icon("next", 14));
   }
-  function staff(items) {
+  function staff(items, live) {
     const groups = developmentGroups(items.filter(item => item.person));
-    return [...groups.map(({family, account, members}) =>
-      h("section", {class:"ag-account", "data-family":family, "data-key":"account:" + members[0].id},
+    return [...groups.map(({family, account, members}) => {
+      const key = "account:" + members[0].id;
+      return h("section", {class:"ag-account", "data-family":family, "data-key":key},
         h("h4", {}, family + " · " + (account?.label || "Аккаунт не подтверждён")),
         account?.windows?.length > 0 && h("div", {class:"am-limits"}, ...limits(account)),
-        ...members.map(row))), ...items.filter(item => !item.person).map(row)];
+        ...members.map(item => row(item, live, key)));
+    }), ...items.filter(item => !item.person).map(item => row(item, live, "staff"))];
   }
-  function results() {
+  function results(list) {
+    const live = list && new Map([...list.querySelectorAll(".ag-found")].map(node => [node.dataset.key, node.parentElement.dataset.key]));
     const term = state.term.trim().toLowerCase();
     const matches = rows.filter(item => (!state.status || item.states.has(state.status)) &&
       (!state.scope || item.scopes.includes(state.scope)) && item.words.includes(term));
@@ -155,7 +165,7 @@ export function agentDirectory(pick) {
       ...Object.entries(SECTIONS).map(([key, title]) => {
         const items = visible.filter(item => item.section === key);
         return items.length > 0 && h("section", {"data-key":key}, h("h3", {}, title + " · " + items.length),
-          ...(key === "staff" ? staff(items) : items.map(row)));
+          ...(key === "staff" ? staff(items, live) : items.map(item => row(item, live, key))));
       }),
       !matches.length && h("p", {class:"muted"}, "Нет совпадений"),
       hidden > 0 && h("p", {class:"muted"}, "Скрыто в архиве · " + hidden),
@@ -172,10 +182,11 @@ export function agentDirectory(pick) {
   }
   function paint(node) {
     const list = node.closest(".ag-directory").querySelector(".ag-directory-results");
-    patchChildren(list, results());
+    patchChildren(list, results(list));
     list.scrollTop = 0;
   }
-  function view(selected) {
+  /** `mounted` — экран, который будет сверен с новым деревом; без него строки рисуются целиком. */
+  function view(selected, mounted = null) {
     selection = find(selected)?.id;
     const departments = [...new Set(rows.map(row => row.department).filter(Boolean))];
     const scopes = [["", "Все группы"], ...Object.entries(SECTIONS),
@@ -189,7 +200,7 @@ export function agentDirectory(pick) {
       h("label", {}, h("input", {type:"checkbox", checked:state.archive,
         onchange(event) { state.archive = event.target.checked; paint(event.target); }}),
       "Показать архив")),
-    h("div", {class:"ag-directory-results"}, ...results()));
+    h("div", {class:"ag-directory-results"}, ...results(mounted?.querySelector(".ag-directory-results"))));
   }
   /** Open the list in place. A null term keeps what the owner typed. */
   function reveal(root, term = null) {

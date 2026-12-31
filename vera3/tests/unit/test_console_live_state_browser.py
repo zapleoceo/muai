@@ -177,10 +177,13 @@ async def test_preserve_helper_restores_user_state_after_rerender(served, chromi
       const free = probe.querySelector('#free');
       free.focus();
       free.setSelectionRange(1, 3);
+      return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));  // событие scroll
     }""")
     result = await page.evaluate("""async () => {
       const { preserve } = await PRESERVE;
       const html = probe.innerHTML.replace(' open=""', '');
+      // Два обновления в одном кадре: второе ещё не видело события прокрутки первого.
+      preserve(probe, () => { probe.innerHTML = html; });
       preserve(probe, () => { probe.innerHTML = html; });
       const free = probe.querySelector('#free');
       return {
