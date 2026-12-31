@@ -212,7 +212,7 @@ async def test_old_operations_reach_review_and_repeat_changes_nothing(queue, mon
     again = await _run(CTX, ask)
     assert again["result"] == {} and await suggestions.count() == 0
     # В этой базе есть архив, но нет ленты Пульта. Пустая лента не должна скрывать архив.
-    monkeypatch.setattr(card.review_queue, "read", AsyncMock(return_value={"count": 0, "items": []}))
+    monkeypatch.setattr(card.review_queue, "latest", AsyncMock(return_value={"count": 0, "items": []}))
     assert (await card.financier_card(NOW)).backlog["unknown"] == 3
     await sql(queue, "UPDATE fin_transactions SET status='explained', explained_by='owner' WHERE id = 2")
     assert (await _run(CTX, ask))["done"] == 1
