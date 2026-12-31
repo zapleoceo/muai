@@ -88,7 +88,7 @@ async def check_desktop(page, width):
     }))
     await page.reload()
     desk = page.locator("#launcher")
-    await desk.locator(".desk-sla").scroll_into_view_if_needed()  # ниже экрана блоки не читаются
+    await shared.scroll_to(page, ".desk-sla")  # ниже экрана блоки не читаются
     await desk.locator(".desk-metric.has-share").get_by_text("96%", exact=True).wait_for()
     await desk.locator(".desk-metric[data-tone=warn]").get_by_text("80%", exact=True).wait_for()
     await desk.locator(".desk-gantt").scroll_into_view_if_needed()

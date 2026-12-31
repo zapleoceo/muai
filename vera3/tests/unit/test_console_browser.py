@@ -206,6 +206,13 @@ async def open_console(browser, base: str, width: int, fragment: str = "#summary
     return page, problems
 
 
+async def scroll_to(page, selector: str) -> None:
+    """Блоки ниже экрана не читаются, а полотно Офиса над ними растёт, пока загружается: ждём его и прокручиваем."""
+    await page.locator("#launcher .vo-office [data-vo-station]").first.wait_for(state="attached")
+    await page.wait_for_function("() => !document.querySelector('#launcher .vo-office [data-state=loading]')")
+    await page.locator(selector).first.scroll_into_view_if_needed()
+
+
 async def shot(page, name: str) -> None:
     if folder := os.environ.get("CONSOLE_SHOTS"):
         await page.screenshot(path=str(Path(folder) / f"{name}.png"))
@@ -728,7 +735,7 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     assert await page.locator("#bar [data-live-status]").count() == 1
     assert await page.locator("b:text('задача')").count() == 0
     assert not await page.locator("#launcher .desk-metrics").get_by_text("Поток событий", exact=True).count()
-    await page.locator("#launcher .desk-metrics").scroll_into_view_if_needed()  # ниже экрана плитки не читаются
+    await scroll_to(page, "#launcher .desk-metrics")  # ниже экрана плитки не читаются
     await page.locator("#launcher .desk-metrics").get_by_text("1,00 $", exact=True).wait_for()
     assert await page.locator("#launcher .desk-metric").count() == 5
     inbox_sla = page.locator("#launcher .desk-metric").filter(has_text="Входящие")
@@ -1822,7 +1829,7 @@ async def test_broker_owner_usage(served, chromium, width):
     await page.route("**/*", intercept)
     await page.goto(base + "/console/")
     widget = page.locator(".desk-metric").filter(has_text="API · Все проекты")
-    await page.locator(".desk-metrics").scroll_into_view_if_needed()  # ниже экрана плитка не читается
+    await scroll_to(page, ".desk-metrics")  # ниже экрана плитка не читается
     await widget.get_by_text("12,00 $", exact=True).wait_for()
     assert "15,00 $ за месяц" in await widget.inner_text()
     assert requests[0][1]["cookie"] == "synthetic=only-broker" and requests[0][1]["origin"] == base
@@ -1865,7 +1872,7 @@ async def test_broker_owner_usage(served, chromium, width):
     assert await login.get_attribute("rel") == "noopener noreferrer"
     await go(page, "office", "summary")
     await page.reload()  # стол перечитывает расходы раз в минуту
-    await page.locator(".desk-metrics").scroll_into_view_if_needed()
+    await scroll_to(page, ".desk-metrics")
     await page.locator(".desk-metric").filter(has_text="API · Вера").get_by_text("1,00 $", exact=True).wait_for()
     await shot(page, f"{width}-project-widget")
     assert not errors

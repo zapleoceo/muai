@@ -55,7 +55,7 @@ async def test_dashboard_tiles_and_limits(served, chromium, sqlite_db, monkeypat
     await seed_hub()
     await seed_limits(monkeypatch)
     page, problems = await open_console(chromium, served, 1280)
-    await page.locator("#launcher .desk-metrics").scroll_into_view_if_needed()  # ниже экрана плитки не читаются
+    await browser.scroll_to(page, "#launcher .desk-metrics")  # ниже экрана плитки не читаются
     tile = page.locator("#launcher .desk-metric").filter(has_text="Коннекторы")
     await tile.get_by_text("1 из 3", exact=True).wait_for()
     assert "Не работают" in await tile.inner_text()
@@ -91,7 +91,7 @@ async def test_a_presence_change_does_not_drop_the_answer_of_the_other_tiles(ser
     page = await context.new_page()
     try:
         await page.goto(f"{served}/console/")
-        await page.locator("#launcher .desk-metrics").scroll_into_view_if_needed()  # ниже экрана плитки не читаются
+        await browser.scroll_to(page, "#launcher .desk-metrics")  # ниже экрана плитки не читаются
         people = page.locator(".desk-metric[aria-controls='desk-people'] strong")
         await expect(people).to_have_text("1", timeout=9000)
         for attempt in range(4):  # a change made before the stream has its first cursor is not announced
@@ -136,7 +136,7 @@ async def test_connector_tile_groups_missing_setup_and_waiting_without_an_outage
     await save_upstream(UpstreamSpec("personal", "telegram", enabled=False))
     await save_upstream(UpstreamSpec("sniffer", "catalog", url="https://fixture.example/mcp", auth_kind="bearer"))
     page, problems = await open_console(chromium, served, 375)
-    await page.locator("#launcher .desk-metrics").scroll_into_view_if_needed()  # ниже экрана плитки не читаются
+    await browser.scroll_to(page, "#launcher .desk-metrics")  # ниже экрана плитки не читаются
     tile = page.locator("#launcher .desk-metric").filter(has_text="Коннекторы")
     await tile.get_by_text("1 из 4", exact=True).wait_for()
     assert await tile.evaluate("e => e.style.getPropertyValue('--share')") == "25%"
@@ -160,7 +160,7 @@ async def test_hub_signal_refreshes_tile_and_visible_connectors(served, chromium
       close() {}
     }""")
     await page.reload()
-    await page.locator("#launcher .desk-metrics").scroll_into_view_if_needed()  # ниже экрана плитки не читаются
+    await browser.scroll_to(page, "#launcher .desk-metrics")  # ниже экрана плитки не читаются
     tile = page.locator("#launcher .desk-metric").filter(has_text="Коннекторы")
     await tile.get_by_text("1 из 1", exact=True).wait_for(state="attached")
     await page.evaluate("location.hash = 'hub'")

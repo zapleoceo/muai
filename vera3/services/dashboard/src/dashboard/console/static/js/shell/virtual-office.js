@@ -40,7 +40,7 @@ export function virtualOffice(ctx) {
   const closed=closedCards(()=>renderPanel(Date.now()));
   const cells={};
   const shown=()=>reads.shown();
-  const {select,renderPanel,arrivals}=officePanel(s,{ctx,panel,closed,cells,floor,media});
+  const {select,renderPanel,follow,arrivals}=officePanel(s,{ctx,panel,closed,cells,floor,media});
   const studio=workshop(floor,{shown,news,media});
   const {animate,showLinks}=officeMotion(s,{floor,news,air,moved,talked,links});
   const {stationsAt}=officeStations(s);
@@ -116,6 +116,7 @@ export function virtualOffice(ctx) {
     status.textContent=doubtful.join(" · ");
     status.hidden=!doubtful.length;
     renderPanel(now);
+    follow();
     // При отставании часов браузера события первого ответа ещё в будущем. Ждём пригодного снимка.
     const journalAt=utcMs(safeData("activity")?.generated_at);
     studio.update(s.events && (journalAt===null || journalAt<=now) ? snapshot : {...snapshot,events:null},now);

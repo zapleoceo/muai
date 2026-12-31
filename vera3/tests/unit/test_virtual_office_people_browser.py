@@ -441,7 +441,7 @@ async def test_quiet_office_still_shows_who_works_with_whom_and_whose_limit_is_o
         await page.wait_for_function("""() => {
           const stage=document.querySelector('#launcher .vo-office .vo-stage');
           return stage && stage.getAnimations({subtree:true}).every(a => a.animationName === 'vo-typing');
-        }""", timeout=2000)
+        }""", timeout=6000)  # матрица при появлении столов гаснет сама примерно за две секунды
         assert await office.locator(".vo-stage").evaluate("""el => el.getAnimations({subtree:true})
           .filter(a => a.animationName !== 'vo-typing')
           .map(a => [a.animationName, a.effect.target.className, a.transitionProperty])""") == []

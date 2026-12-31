@@ -36,9 +36,20 @@ export function officePanel(s,{ctx,panel,closed,cells,floor,media}) {
     if(id==="done")closed.load();
     renderPanel(Date.now());
     panel.focus();
+    reveal(media.matches?"instant":"smooth");
+    s.follow=loading();
+  }
+  const loading=()=>Object.values(s.stations??{}).some(at=>at.state==="loading");
+  function reveal(behavior) {
     // Журнал и шаги обработки приходят после фокуса, под заголовком нужно место для списка.
-    const start = innerWidth <= 1080 || id === "in" || id === "events";
-    panel.root.scrollIntoView({block:start?"start":"nearest",behavior:media.matches?"instant":"smooth"});
+    const start = innerWidth <= 1080 || s.selected === "in" || s.selected === "events";
+    panel.root.scrollIntoView({block:start?"start":"nearest",behavior});
+  }
+  /** Полотно ещё загружается и растёт: выбранная панель под ним остаётся на экране. */
+  function follow() {
+    if(!s.selected||!s.follow)return;
+    reveal("instant");
+    s.follow=loading();
   }
 
   const sourceLine=(from,now)=>SOURCE[from]+" · "+(s.data[from]?when(s.data[from].at??s.data[from].readAt):"время неизвестно")+" · "+STATUS[sourceState(from,now)];
@@ -88,5 +99,5 @@ export function officePanel(s,{ctx,panel,closed,cells,floor,media}) {
       title,search:true,jump:()=>ctx.open("office","tasks",group&&{group})});
   }
 
-  return {select,renderPanel,arrivals};
+  return {select,renderPanel,follow,arrivals};
 }
