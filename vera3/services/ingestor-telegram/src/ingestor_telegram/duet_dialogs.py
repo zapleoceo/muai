@@ -57,7 +57,7 @@ async def find_dialog(client: TelegramClient, chat_id: int) -> Any:
 
 def _message(message: Any) -> dict[str, Any]:
     return {"id": message.id, "chat_id": message.chat_id, "sender_id": message.sender_id,
-            "from_self": bool(message.out), "text": message.message or "",
+            "from_self": bool(message.out), "text": message.raw_text or "",
             "has_media": bool(message.media), "date": message.date.isoformat()}
 
 
