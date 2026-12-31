@@ -1,7 +1,7 @@
 """Remember exact evidence candidates across daily passes and month boundaries."""
 from __future__ import annotations
 
-from dashboard.console.finance import bidv, budget_agent, same_purchase
+from dashboard.console.finance import budget_agent
 from dashboard.console.financier import flag, pair_agent
 from dashboard.console.financier import pair_sources as src
 from dashboard.console.studio_team import state as st
@@ -29,15 +29,6 @@ async def remember_historical(ref: str) -> bool:
         return False
     bundle = await pair_agent.load(ref, [])
     if bundle is None:
-        return False
-    own = bidv.owned(bundle.book)
-    candidates = []
-    for view in bundle.views:
-        bank = src.bank(bundle.documents[view["event_id"]], own)
-        if bank is not None:
-            candidates.append(bank[0])
-    exact = await same_purchase.for_evidence(bundle.book, candidates)
-    if ref not in exact.values():
         return False
     await st.put(EXACT_PENDING, ref, {})
     return True
