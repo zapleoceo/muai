@@ -1,7 +1,7 @@
 /** Map and editor share identities. Keep each form under one stable parent across selections. */
 import { h } from "../dom.js";
 import { icon } from "../kit.js";
-import { avatar } from "../portraits.js";
+import { avatar, roleAvatar } from "../portraits.js";
 import { developmentGroups, limits, missingLine } from "./agent-accounts.js";
 import { presenceWord } from "./agent-presence.js";
 
@@ -21,7 +21,7 @@ const responsibilities = {
 export function staffHeading(actor, group) {
   return h("div", {class:"am-staff"},
     h("div", {class:"am-person"},
-      avatar(actor.role.id, actor.model),
+      roleAvatar(actor.role.id, actor.model),
       h("div", {}, h("h2", {}, actor.label), h("small", {}, responsibilities[actor.role.id] || actor.detail))),
     group);
 }
@@ -134,16 +134,6 @@ export function revealSettings(root) {
   if (editor) editor.open = true;
   panel.scrollTop = 0;
   const selection = panel.querySelector(".am-selection");
-  const content = panel.closest(".content");
-  const graphic = panel.closest(".am-shell")?.querySelector(".am-graphic");
-  if (content && graphic && graphic.getBoundingClientRect().bottom <= panel.getBoundingClientRect().top + 1) {
-    const top = content.getBoundingClientRect().top;
-    // The compact roster is in the outer page flow, not a fixed-height map.
-    // Reveal the chosen settings at once rather than leaving them under the fold.
-    const room = panel.closest(".am-compact") ? 12 : Math.min(graphic.offsetHeight, Math.round(content.clientHeight * .65));
-    content.scrollTop += selection ? panel.getBoundingClientRect().top - top - room
-      : graphic.getBoundingClientRect().top - top;
-  }
   if (selection) {
     selection.tabIndex = -1;
     selection.focus({preventScroll:true});

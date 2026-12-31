@@ -85,7 +85,7 @@ const connectorsView = lazy(() => import("./views/connections.js"), "connections
 const agentAccessView = lazy(() => import("./views/agent-access.js"), "agentAccessView", ["vera", "agent-access"]);
 const inboxView = lazy(() => import("./views/inbox.js"), "inboxView", "inbox");
 const agentUsageView = lazy(() => import("./views/agent-usage.js"), "agentUsage", "agent-usage");
-const agentsScreenView = lazy(() => import("./views/agents-screen.js"), "agentsView", ["agents-screen", "agents-orbit", "agents-settings", "agent-access"]);
+const agentsScreenView = lazy(() => import("./views/agents-screen.js"), "agentsView", ["agents-screen", "agents-settings", "agent-access", "agent-directory", "agent-facts", "agent-catalog"]);
 const automationView = lazy(() => import("./views/automation.js"), "automationView", "automation");
 const slaView = lazy(() => import("./views/sla.js"), "slaView");
 const projectsView = lazy(() => import("./views/office-projects.js"), "projectsView", "office-projects");

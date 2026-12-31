@@ -1,0 +1,29 @@
+/* Одна сводка в карточке выбранного участника. */
+.af-summary {
+  container-type:inline-size; display:grid; grid-template-columns:minmax(0,1fr); gap:8px;
+  min-width:0; text-align:left; color:var(--ink); padding:12px; margin-block:8px;
+  background:var(--surface); border:1px solid var(--line); border-radius:var(--radius-card);
+  font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+}
+.af-summary :is(h3,dl,dt,dd,figure) { margin:0 }
+.af-summary .af-heading,.af-summary figcaption {
+  display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px 12px;
+}
+.af-summary h3 { font-size:var(--fs-m); line-height:1.3 }
+.af-summary .af-heading button.text { color:var(--accent); font-size:var(--fs-s); padding:3px 0; min-height:28px }
+.af-summary dl { display:grid; grid-auto-columns:minmax(0,1fr); grid-auto-flow:column; gap:8px }
+.af-summary dl div { display:flex; flex-direction:column-reverse; justify-content:end; gap:2px }
+.af-summary dl div + div { padding-inline-start:10px; border-left:1px solid var(--line) }
+.af-summary dd { font-size:var(--fs-xl); font-weight:var(--fw-semibold); line-height:1.15 }
+.af-summary dt,.af-summary small,.af-summary figcaption {
+  color:var(--muted); font-size:var(--fs-s); line-height:1.4; text-align:left;
+}
+.af-summary figcaption span:first-child { color:var(--ink); font-weight:var(--fw-semibold) }
+.af-summary .af-plot { display:flex; height:30px; gap:3px; margin:6px 0 }
+.af-summary .af-plot span { display:flex; align-items:end; flex:1; background:var(--tint); border-radius:3px }
+.af-summary .af-plot i { display:block; width:100%; min-height:2px; border-radius:3px; background:var(--accent) }
+@container (max-width:290px) {
+  .af-summary dt,.af-summary small,.af-summary figcaption { font-size:var(--fs-xs) }
+  .af-summary dl { gap:5px }
+  .af-summary dl div + div { padding-inline-start:6px }
+}

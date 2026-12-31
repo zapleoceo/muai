@@ -88,24 +88,7 @@
 }
 
 /* Search over agents, including those without a node on the map. */
-.ag-directory { border-bottom:1px solid var(--line); min-width:0; overflow-wrap:anywhere }
-.ag-directory > summary, .ag-registration > summary { cursor:pointer; font-size:var(--fs-base); font-weight:var(--fw-semibold); min-height:var(--target); align-content:center }
-.ag-directory > summary { padding:4px 14px }
-.ag-directory-filters { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; padding:4px 14px 10px }
-.ag-directory-filters > * { min-width:0; width:100% }
-.ag-directory-filters > :is(input,label) { grid-column:1/-1 }
-.ag-directory-filters label { display:flex; align-items:center; gap:8px; min-height:var(--target); font-size:var(--fs-s); color:var(--muted); line-height:1.4 }
-.ag-directory-filters input[type=checkbox] { flex:none; margin:0 }
-.ag-directory-results { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; padding:0 14px 12px }
-.ag-directory-results h3 { margin:0 0 4px; font-size:var(--fs-m) }
-.ag-found {
-  display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:8px; width:100%;
-  padding:8px 4px; min-height:var(--target); text-align:left; color:var(--ink); border-top:1px solid var(--line); border-radius:0;
-}
-.ag-found:hover { background:var(--hover) }
-.ag-found > span { display:grid; gap:2px; min-width:0 }
-.ag-found strong { font-size:var(--fs-m) }
-.ag-found small { color:var(--muted); line-height:1.35 }
+.ag-registration > summary { cursor:pointer; font-size:var(--fs-base); font-weight:var(--fw-semibold); min-height:var(--target); align-content:center }
 .ag-registration { border-block:1px solid var(--line); padding-block:2px; min-width:0 }
 .ag-registration[open] { padding-bottom:12px }
 .am-orbit .am-return-search { display:block; justify-self:start; font-size:var(--fs-s) }

@@ -282,12 +282,10 @@ async def go(page, app: str, section: str) -> None:
 
 
 async def open_directory(page, term: str = ""):
-    """Поиск по всем агентам в правой панели карты."""
+    """Поиск по всем агентам в едином каталоге."""
     await page.evaluate("location.hash = 'agents-live'")
     directory = window(page, "team").locator(".ag-directory")
     await directory.wait_for()
-    if not await directory.evaluate("e => e.open"):
-        await directory.locator("summary").click()
     await directory.get_by_role("searchbox", name="Поиск агентов").fill(term)
     return directory
 
@@ -1673,16 +1671,16 @@ async def test_executors_distinguish_two_sessions_and_responsibility(served, chr
     work = panel.get_by_role("button", name=re.compile("^Общая задача"))
     assert await work.inner_text() == "Общая задача · В работе"
     assert "Устройство или облако" in await panel.inner_text()
-    await panel.get_by_role("button", name="К поиску").click()
+    await panel.get_by_role("button", name="К списку", exact=True).click()
     await person("Dot").click()
     assert "Задача Dot · Назначена" in await panel.inner_text()
     assert "без сессии" not in await panel.inner_text()
     await shot(page, "375-explicit-dot")
-    await panel.get_by_role("button", name="К поиску").click()
+    await panel.get_by_role("button", name="К списку", exact=True).click()
     await rows.filter(has_text="без сессии").click()
     assert "Общая задача" not in await panel.inner_text()
     await panel.get_by_text("Открытых задач нет").wait_for()
-    await panel.get_by_role("button", name="К поиску").click()
+    await panel.get_by_role("button", name="К списку", exact=True).click()
     await person("Fixture_Remote").click()
     assert await work.inner_text() == "Общая задача · Отвечает"
     assert await no_sideways_scroll(page)
@@ -1763,6 +1761,7 @@ async def test_office_people_structure_and_studio_templates(served, chromium, wi
     await window(page, "team").get_by_role("region", name="Доступы к коннекторам").wait_for()
     await page.wait_for_url("**/#agents-live")
     await page.goto(f"{served}/console/#policy")
+    await content.get_by_role("button", name="Шаблоны", exact=True).click()
     await content.get_by_text("Стартовые шаблоны Studio").click(timeout=5000)
     assert "Утренняя планёрка" in await content.inner_text()
     assert "Атлас" in await content.inner_text()
@@ -2435,9 +2434,11 @@ async def test_live_desktop_opens_updated_task_and_keeps_answer(served, chromium
     desk = page.locator("#launcher")
     await page.locator("html[data-live=online]").wait_for(state="attached")
     await desk.get_by_label("Ответ", exact=True).fill("Черновик")
+    await desk.locator("[data-vo-control=events]").click()
+    await desk.locator("[data-vo-department-detail=events]").wait_for()
     await tasks.claim(room="main", task_id="fresh", agent="dot", session="Acer", lease_seconds=900,
                       title="Новое поручение")
-    feed = desk.get_by_role("list", name="События задач")
+    feed = desk.locator("[data-vo-department-detail=events] .vo-dept-leases")
     recent = feed.get_by_role("button").filter(has_text="Задача принята").filter(has_text="Новое поручение")
     await recent.wait_for()
     assert await recent.count() == 1

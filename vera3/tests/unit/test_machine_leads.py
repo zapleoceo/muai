@@ -13,14 +13,15 @@ from vera_mcp import machine_tools, short_tools
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import machine_leads, machine_view
+from vera_shared.office import live_signal, machine_leads, machine_view
+from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room import messages, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.source_kind import AGENT, writing_as
 from vera_shared.room.task_progress import progress
 from vera_shared.timeutil import utc_naive_now
 
-ACER_LEAD = machine_leads.DEFAULTS["acer"]
+ACER_LEAD = "claude_acer_agents_logic"
 MODEL = "claude-opus-5-6"
 PATH = "/console/api/agents/machine-leads"
 
@@ -60,6 +61,7 @@ def test_the_computer_comes_from_the_passport_then_from_the_label(principal, pla
 @pytest.mark.asyncio
 async def test_hello_names_the_lead_of_the_computer(sqlite_db):
     await _enter(sqlite_db, ACER_LEAD)
+    await machine_leads.assign("acer", ACER_LEAD)
     with writing_as(AGENT):  # паспорт принимают только от агента
         answer = await short_tools.hello(ctx("claude"), model=MODEL, session="Second", computer="Acer")
     assert answer["duty"] == {
@@ -71,11 +73,13 @@ async def test_hello_names_the_lead_of_the_computer(sqlite_db):
 
 @pytest.mark.asyncio
 async def test_hello_of_the_lead_of_a_silent_lead_and_of_an_unknown_computer(sqlite_db):
-    lead = await _enter(sqlite_db, ACER_LEAD, silent=timedelta(minutes=31))
+    lead = await _enter(sqlite_db, ACER_LEAD)
+    await machine_leads.assign("acer", ACER_LEAD)
+    await _seen(sqlite_db, lead, timedelta(minutes=3))
     second = await _enter(sqlite_db, "Second")
     duty = await machine_tools.duty_note("claude", second["instance"])
     assert duty["handout"] == "server_pm" and "серверный PM" in duty["no_card"] and "task_next" in duty["no_card"]
-    assert (await machine_tools.duty_note("claude", lead["instance"]))["no_card"] == machine_tools.SELF
+    assert (await machine_tools.duty_note("claude", lead["instance"]))["no_card"] == machine_tools.NO_LEAD
     cloud = await _enter(sqlite_db, "Third", "Cloud")
     duty = await machine_tools.duty_note("claude", cloud["instance"], "Cloud")
     assert "lead" not in duty and duty["handout"] == "server_pm" and "task_next" in duty["no_card"]
@@ -84,6 +88,7 @@ async def test_hello_of_the_lead_of_a_silent_lead_and_of_an_unknown_computer(sql
 @pytest.mark.asyncio
 async def test_the_lead_sees_the_sessions_of_its_computer_with_card_and_progress(sqlite_db):
     lead = await _enter(sqlite_db, ACER_LEAD)
+    await machine_leads.assign("acer", ACER_LEAD)
     worker = await _enter(sqlite_db, "Worker")
     await _enter(sqlite_db, "Worker-old", silent=timedelta(days=2))
     await _enter(sqlite_db, "Elsewhere", "Asus", principal="dot")
@@ -112,7 +117,7 @@ async def test_one_session_with_two_entries_is_one_row_and_the_fresh_entry_count
             db.add(Instance(instance_id=f"li_{number}", principal="claude", secret_sha256=str(number), label=ACER_LEAD,
                             client_info={}, last_seen_at=now - timedelta(minutes=minutes)))
         await db.flush()
-        assert not (await machine_leads.leads(db, now))["acer"].silent(now)
+        assert "acer" not in await machine_leads.leads(db, now)
         assert len(await machine_view.sessions(db, "main", "acer", now)) == 1
 
 
@@ -121,19 +126,21 @@ async def test_one_session_with_two_entries_is_one_row_and_the_fresh_entry_count
 async def test_a_server_executor_is_heard_by_its_registry_pulse(sqlite_db, pulse, silent):
     """Он обращается к комнате один раз при старте, дальше обновляется только строка реестра."""
     issued = await _enter(sqlite_db, "Claude Sonnet", "Hetzner", principal="broker-claude", silent=timedelta(hours=1))
+    await machine_leads.assign("server", "Claude Sonnet")
     now = utc_naive_now()
     async with sqlite_db() as db:
         reg = await db.get(Reg, issued["instance_id"])
         reg.last_seen_at, reg.status = now - timedelta(minutes=pulse), "ready"
         await db.flush()
-        assert (await machine_leads.leads(db, now))["server"].silent(now) is silent
+        assert ("server" not in await machine_leads.leads(db, now)) is silent
         row, = await machine_view.sessions(db, "main", "server", now)
         assert row["heard"] == reg.last_seen_at and (row["presence"] == "offline") is silent
 
 
 @pytest.mark.asyncio
-async def test_silence_starts_after_half_an_hour_and_tells_each_session_once(sqlite_db):
-    lead = await _enter(sqlite_db, ACER_LEAD, silent=timedelta(minutes=29))
+async def test_loss_of_contact_tells_each_live_session_once(sqlite_db):
+    lead = await _enter(sqlite_db, ACER_LEAD)
+    await machine_leads.assign("acer", ACER_LEAD)
     await _enter(sqlite_db, "Known")
     await _enter(sqlite_db, "Fresh", principal="codex")
     await _enter(sqlite_db, "Gone", principal="dot", silent=timedelta(hours=3))
@@ -150,18 +157,24 @@ async def test_silence_starts_after_half_an_hour_and_tells_each_session_once(sql
 
 
 @pytest.mark.asyncio
-async def test_a_returned_lead_gets_its_duty_back_and_flapping_is_not_repeated(sqlite_db, monkeypatch):
-    lead = await _enter(sqlite_db, ACER_LEAD, silent=timedelta(minutes=31))
+async def test_returning_does_not_restore_duty_and_flapping_is_not_repeated(sqlite_db, monkeypatch):
+    lead = await _enter(sqlite_db, ACER_LEAD)
+    await machine_leads.assign("acer", ACER_LEAD)
+    await _seen(sqlite_db, lead, timedelta(minutes=3))
     worker = await _enter(sqlite_db, "Known")
     await machine_watch.check_leads()
     assert len(await _news(sqlite_db)) == 1
     await _seen(sqlite_db, lead, timedelta())
     await machine_watch.check_leads()
-    assert (await machine_tools.duty_note("claude", worker["instance"]))["handout"] == "lead"
+    assert (await machine_tools.duty_note("claude", worker["instance"]))["handout"] == "server_pm"
+    await machine_leads.assign("acer", ACER_LEAD)
     await _seen(sqlite_db, lead, timedelta(minutes=31))
     await machine_watch.check_leads()
     assert len(await _news(sqlite_db)) == 1
     monkeypatch.setattr(machine_watch, "REPEAT_AFTER", timedelta())
+    await _seen(sqlite_db, lead, timedelta())
+    await machine_leads.assign("acer", ACER_LEAD)
+    await _seen(sqlite_db, lead, timedelta(minutes=3))
     await machine_watch.check_leads()
     assert len(await _news(sqlite_db)) == 2
 
@@ -171,7 +184,7 @@ async def test_the_console_shows_and_changes_the_lead(sqlite_db, monkeypatch):
     await _enter(sqlite_db, "New-lead")
     async with client(console_app()) as api:
         items = {item["computer"]: item for item in (await api.get(PATH)).json()["items"]}
-        assert {key: item["session"] for key, item in items.items()} == machine_leads.DEFAULTS
+        assert set(items) == {"acer", "asus", "server"} and not any(item["session"] for item in items.values())
         assert items["acer"]["silent"] and items["acer"]["heard_at"] is None and items["acer"]["sessions"] == ["New-lead"]
         saved = await api.put(PATH + "/acer", json={"session": " New-lead "})
         item = next(item for item in saved.json()["items"] if item["computer"] == "acer")
@@ -180,11 +193,26 @@ async def test_the_console_shows_and_changes_the_lead(sqlite_db, monkeypatch):
         assert (await api.put(PATH + "/toaster", json={"session": "x"})).status_code == 422
     second = await _enter(sqlite_db, "Second")
     assert (await machine_tools.duty_note("claude", second["instance"]))["lead"] == "New-lead"
+    async with client(console_app()) as api:
+        marker = VIA_MCP.set(True)
+        try:
+            assert (await api.put(PATH + "/acer", json={"session": None})).status_code == 403
+        finally:
+            VIA_MCP.reset(marker)
+        assert (await api.put(PATH + "/acer", json={"session": "Missing"})).status_code == 409
+        assert (await api.put(PATH + "/asus", json={"session": "Second"})).status_code == 409
+        assert (await api.put(PATH + "/acer", json={"session": None})).status_code == 200
+    assert (await machine_tools.duty_note("claude", second["instance"]))["handout"] == "server_pm"
 
 
 @pytest.mark.asyncio
 async def test_the_owner_changes_the_silence_limit(sqlite_db):
-    await _enter(sqlite_db, ACER_LEAD, silent=timedelta(minutes=21))
+    lead = await _enter(sqlite_db, ACER_LEAD)
+    await machine_leads.assign("acer", ACER_LEAD)
+    await _seen(sqlite_db, lead, timedelta(minutes=21))
+    async with sqlite_db() as db:
+        inst = await db.get(Instance, lead["instance_id"])
+        inst.client_info = {**inst.client_info, live_signal.KEY: {"state": "free", "beat": utc_naive_now().isoformat()}}
     second = await _enter(sqlite_db, "Second")
     async with client(console_app()) as api:
         before = (await api.get(PATH)).json()
@@ -193,6 +221,6 @@ async def test_the_owner_changes_the_silence_limit(sqlite_db):
         assert after["silent_minutes"] == 20 and after["items"][0]["silent"]
         for wrong in (0, 1441, "20"):
             assert (await api.put(PATH + "/silence", json={"minutes": wrong})).status_code == 422
-    assert "больше 20 мин" in (await machine_tools.duty_note("claude", second["instance"]))["no_card"]
+    assert (await machine_tools.duty_note("claude", second["instance"]))["no_card"] == machine_tools.NO_LEAD
     await machine_watch.check_leads()
-    assert all("больше 20 мин" in row.body for row in await _news(sqlite_db))
+    assert len(await _news(sqlite_db)) == 1

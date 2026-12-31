@@ -67,11 +67,12 @@ async def test_gestures(served, chromium, width):
         await p.keyboard.press("Shift+Tab")
         assert await ans.evaluate("e=>e===document.activeElement")
         await p.locator("#dock [data-id='team']").click()
-        directory = p.locator(".ag-directory > summary")
+        directory = p.locator(".ag-directory input[type=search]")
         if touch:
             await directory.tap()
         else:
             await directory.click()
+        assert await directory.evaluate("field => field === document.activeElement")
         await p.locator(".ag-directory .ag-found").first.wait_for()
         await p.wait_for_url("**/#agents-live")
         await go(p,"office","summary")

@@ -1,0 +1,63 @@
+.ag-screen.ag-catalog {
+  grid-template-columns:minmax(0,1fr); align-content:start; gap:14px;
+  min-width:0; container:catalog / inline-size;
+}
+.ag-catalog [hidden] {display:none!important}
+.ag-catalog .role-heading {display:flex;flex-wrap:wrap; gap:10px 16px; align-items:center; justify-content:flex-start}
+.ag-catalog .role-heading h1 {margin:0; font-size:var(--fs-xl)}
+.ag-catalog .ag-counters {font-size:var(--fs-s); gap:8px 12px; color:var(--muted)}
+.ag-catalog .ag-count strong {font-variant-numeric:tabular-nums; color:var(--ink)}
+.ag-tabs {display:flex; flex-wrap:wrap; padding:3px; border-radius:12px; background:var(--tint);margin-inline-start:auto; gap:2px; max-width:100%}
+.ag-tabs button {cursor:pointer; text-align:center; flex:1 1 auto; white-space:nowrap; font:inherit; font-size:var(--fs-s); font-weight:var(--fw-semibold); border-radius:9px;
+  min-height:34px; border:none; background:none; color:var(--muted);padding:5px 13px}
+.ag-tabs button:hover {color:var(--ink)}
+.ag-tabs button[aria-pressed=true] {color:var(--ink); background:var(--elevated);box-shadow:0 1px 4px #0001}
+.ag-catalog .ag-workspace {
+  height:clamp(410px,calc(100dvh - 240px),1000px); display:grid; min-width:0;
+  grid-template-columns:clamp(305px,34%,414px) minmax(0,1fr);
+  grid-template-rows:minmax(0,1fr); align-items:stretch; border-radius:16px;
+  border:1px solid var(--line); background:var(--surface); overflow:hidden;
+}
+.ag-workspace .am-panel {min-width:0; min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; scroll-padding-block:12px}
+.ag-workspace .am-panel > * {min-width:0; max-width:100%}
+.ag-workspace .am-panel .am-selection {gap:9px; padding:16px 18px; background:var(--surface)}
+.ag-workspace .am-return {display:block;min-height:var(--target);justify-self:start;padding:4px 0;color:var(--accent);cursor:pointer;border:none;font:inherit;font-size:var(--fs-s);background:none}
+.ag-workspace .am-panel .am-header {flex-wrap:wrap;padding:14px 16px;gap:8px}
+.ag-workspace .am-panel .am-header h2 {font-size:var(--fs-l);margin:0;white-space:normal}
+.ag-workspace .am-panel .am-history {max-height:none;padding:4px 12px}
+.ag-workspace .am-panel .am-empty {margin:18px}
+.ag-workspace .am-panel > :is(.ag-settings,.ag-managed,.ag-staff,.ag-access,.ag-developers) {padding:14px}
+.ag-workspace .am-panel :where(input,select,textarea,fieldset) {min-width:0;max-width:100%}
+.ag-catalog .ag-keepers {border-top:1px solid var(--line);padding:15px 0}
+.ag-catalog .ag-keepers label {min-width:0; flex:1 1 244px}
+@container catalog (max-width:780px) {
+  .ag-catalog .role-heading {gap:9px}
+  .ag-catalog .ag-tabs {width:100%;margin:0}
+  .ag-catalog .ag-tabs button {padding-inline:5px;min-height:38px}
+  .ag-catalog .ag-workspace {grid-template-columns:minmax(0,1fr);height:max(396px,calc(100dvh - 268px))}
+  .ag-workspace[data-picked=no] .am-panel,.ag-workspace[data-picked=yes] .ag-directory {display:none}
+  .ag-workspace .am-panel {border:0}
+  .ag-workspace .am-panel .am-selection {padding:10px}
+}
+
+.ag-catalog .ag-notes:empty {display:none}
+
+.ag-catalog .ag-notes:not(:has(p)) {display:none}
+.ag-catalog .ag-workspace {height:clamp(382px,calc(100dvh - 300px),1020px)}
+.ag-catalog .ag-notes {height:auto}
+.ag-catalog .ag-counters .ag-count {background:none; border:none; padding:0}
+@container catalog (max-width:780px) {
+ .ag-catalog .ag-workspace {height:max(350px,calc(100dvh - 368px))}
+ .ag-catalog .role-heading h1 {font-size:var(--fs-l)}
+ .ag-catalog .ag-counters {gap:6px 12px; font-size:var(--fs-xs);flex:1 1 100%}
+ .ag-catalog .ag-tabs button {font-size:var(--fs-s)}
+}
+
+.ag-catalog .ag-create {position:relative;min-width:0;z-index:3}
+.ag-catalog .ag-create summary {padding:6px 8px; cursor:pointer; font-size:var(--fs-s); color:var(--accent)}
+.ag-catalog .ag-options {position:absolute; inset-inline-end:0; top:100%;background:var(--elevated);
+  box-shadow:0 8px 24px #0002; border:1px solid var(--line);border-radius:10px; padding:6px;display:grid;gap:4px;width:204px}
+.ag-catalog .ag-options button {text-align:left;min-height:34px}
+@container catalog (max-width:780px) {
+ .ag-catalog .ag-options {inset-inline:0 auto}
+}

@@ -4,6 +4,7 @@ import { bot, familyOf, isBot, silhouette } from "./faces.js";
 
 /** Постоянный id роли → имя и роль. Свой портрет есть у DOT и Duet, у остальных лицо даёт модель. */
 export const AGENTS = {
+  editor:{name:"Редактор",role:"Проверяет тексты Веры перед отправкой"},
   dispatcher:{name:"Диспетчер", role:"Разбирает входящие и раздаёт работу"},
   pm:{name:"Координация", role:"Готовит задания и координирует исполнителей"},
   developer:{name:"Разработчики", role:"Выполняют задачи разработки"},
@@ -60,4 +61,21 @@ export function avatar(id, model) {
   const src = portrait && loaded.get(portrait), letters = (own ? AGENTS[id].name : family?.name)?.slice(0, 2);
   return h("span", {class:"portrait", "aria-hidden":"true", "data-portrait":portrait, "data-letters":letters, "data-maker":own ? "own" : family?.maker ?? "none"},
     src ? picture(src) : src === MISSING ? letters : silhouette());
+}
+
+
+// Портрет должности остаётся тем же при смене модели. Имена файлов задаёт библиотека Пульта.
+const STAFF = {
+  editor:"proofreader", secretary:"desk_secretary", translator:"translator", transcriber:"call_reviewer",
+  investigator:"lead_scout", pm:"manager_assistant", developer:"automation", otk:"reviewer",
+  finance:"accountant", analyst:"analyst", dispatcher:"mail_sorter", watch:"screener",
+};
+
+export function roleAvatar(id, model) {
+  if (!Object.hasOwn(STAFF,id)) return avatar(id,model);
+  const portrait=STAFF[id], letters=AGENTS[id].name.slice(0,2);
+  if (!loaded.has(portrait)) request(portrait);
+  const src=loaded.get(portrait);
+  return h("span",{class:"portrait","aria-hidden":"true","data-maker":"own","data-portrait":portrait,
+    "data-letters":letters},src ? picture(src) : letters);
 }

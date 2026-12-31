@@ -1,4 +1,4 @@
-"""Общая карта Офиса: свежие ответы, маршруты и раскрытие карточек."""
+"""Офис и каталог агентов. Свежесть, маршруты и раскрытие карточек."""
 from __future__ import annotations
 
 import re
@@ -18,7 +18,7 @@ chromium = browser.chromium
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [390, 1280])
-async def test_routes_in_both_windows(served, chromium, width):
+async def test_office_feed_and_agent_directory(served, chromium, width):
     page, errors = await _open(chromium, served, width, {
         "inbox_error": False, "undecided": 14, "pending_undecided": 3, "waiting_decision": 11, "scope_board": True,
         "new_event": {"id": "w", "task_id": "FIXTURE-SAME", "title": "WORK_ROW_SENTINEL"},
@@ -26,7 +26,6 @@ async def test_routes_in_both_windows(served, chromium, width):
     try:
         office = page.locator("#launcher .vo-office")
         await expect(office).to_have_count(1)
-        await expect(page.locator("#launcher .or-live")).to_have_count(0)
         entry = office.locator("[data-vo-station=in]")
         await expect(entry.locator(".vo-plaque strong")).to_have_text("3")
         await expect(entry).to_contain_text("Ждут решения: 11")
@@ -46,28 +45,19 @@ async def test_routes_in_both_windows(served, chromium, width):
         assert await browser.no_sideways_scroll(page)
         await browser.shot(page, f"office-route-{width}-launcher")
 
+        await expect(office.locator("[data-vo-station=finance] .vo-plaque strong")).to_have_text("0")
+        shared_html = await office.locator(".vo-bus, .vo-card-numbers").evaluate_all(
+            "nodes => nodes.map(node => node.outerHTML).join('')")
+        assert "PERSONAL_ROW_SENTINEL" not in shared_html and "other-fixture" not in shared_html
         await page.evaluate("location.hash='agents-live'")
-        route = browser.window(page, "team").locator(".ag-routes .or-live")
-        await expect(route.locator(".or-in strong")).to_have_text("3")
-        await expect(route.locator(".or-in")).to_contain_text("Ждут решения: 11")
-        await expect(route.locator(".or-finance .or-title strong")).to_have_text("1")
-        await expect(route.locator(".or-development strong")).to_have_text("2")
-        await expect(route.locator(".or-last")).to_contain_text("передал")
-        await route.locator(".or-dev .or-title").click()
-        await expect(route.locator(".or-list")).to_contain_text("WORK_ROW_SENTINEL")
-        await expect(route.locator(".or-list")).not_to_contain_text("PERSONAL_ROW_SENTINEL")
-        await route.locator(".or-finance").click()
-        await expect(route.locator(".or-list")).to_contain_text("Нет открытых карточек для общей карты")
-        await expect(route).not_to_contain_text("PERSONAL_ROW_SENTINEL")
-        await expect(route).not_to_contain_text("other-fixture")
-        await route.locator(".or-list").get_by_text("Закрыть", exact=True).click()
-        await route.locator(".or-worker0").click()
-        await expect(route.locator(".or-list")).to_contain_text("WORK_ROW_SENTINEL")
-        await route.locator(".or-send").click()
-        await expect(route.locator(".or-list")).to_contain_text("нет назначенных исходящих")
-        await route.locator(".or-send").click()
+        agents = browser.window(page, "team")
+        directory = agents.locator(".ag-directory")
+        await expect(directory).to_be_visible()
+        await expect(agents.locator(".ag-routes, .am-orbit")).to_have_count(0)
+        await directory.locator(".ag-found[data-role=developer]").click()
+        await expect(agents.locator(".am-panel .am-selection")).to_be_visible()
         assert await browser.no_sideways_scroll(page)
-        await browser.shot(page, f"office-route-{width}-ag-routes")
+        await browser.shot(page, f"agents-directory-{width}")
         assert not errors
     finally:
         await page.context.close()
@@ -146,7 +136,41 @@ async def test_route_counts_and_sla(served, chromium):
 
 
 @pytest.mark.asyncio
-async def test_waiting_matches_both_widget_counts_and_lists(served, chromium):
+async def test_route_module_keeps_private_cards_anonymous(served, chromium):
+    page, errors = await browser.open_console(chromium, served, 1280)
+    try:
+        details = await page.evaluate("""async () => {
+            const {officeRoute} = await import('./static/js/shell/office-route.js');
+            const route = officeRoute({jump:()=>{},task:()=>{}});
+            const shared = {room:"main",task_id:"same",title:"Публичная задача"};
+            const work = {...shared,public_route:shared,holder:{agent:"office_executor",session:"desk"}};
+            const privateRow = {...work,room:"other",title:"Скрытая задача",public_route:null,holder:{agent:"finance"}};
+            route.update({board:{items:[work,privateRow]}});
+            const open = selector => {
+                route.root.querySelector(selector).click();
+                return route.root.querySelector(".or-list").textContent;
+            };
+            const team = open(".or-dev .or-title");
+            const finance = open(".or-finance");
+            const count = route.root.querySelector(".or-finance .or-title strong").textContent;
+            const markup = route.root.outerHTML;
+            route.root.querySelector(".or-list > div > button:last-child").click();
+            const employee = open(".or-worker0");
+            const outgoing = open(".or-send");
+            return {team, finance, count, markup, employee, outgoing};
+        }""")
+        assert "Публичная задача" in details["team"] and "Публичная задача" in details["employee"]
+        assert details["count"] == "1"
+        assert "Нет открытых карточек для общей карты" in details["finance"]
+        assert "Скрытая задача" not in details["markup"] and "other" not in details["markup"]
+        assert "нет назначенных исходящих" in details["outgoing"]
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.asyncio
+async def test_waiting_count_includes_hidden_card_but_public_list_does_not(served, chromium):
     def card(key, stage, state, **extra):
         item = {"room": "main", "task_id": key, "title": key, "area": "work", "state": state,
                 "board_stage": stage, **extra}
@@ -188,12 +212,19 @@ async def test_waiting_matches_both_widget_counts_and_lists(served, chromium):
         # Владелец видит все шесть, в том числе личную. Общая карта получает лишь её вклад в счётчик.
         await expect(office.locator(".vo-card > span")).to_have_text([item["title"] for item in [*wanted, private]])
         await expect(office.locator('[data-vo-card="WAIT_PRIVATE"]')).to_have_count(0)
-        await page.evaluate("location.hash='agents-live'")
-        route = browser.window(page, "team").locator(".ag-routes .or-live")
-        await expect(route.locator(".or-waiting")).to_have_text("Ждут · 6")
-        await route.locator(".or-waiting").click()
-        await expect(route.locator(".or-list .or-subject")).to_have_text([i["title"] for i in wanted])
-        assert "WAIT_PRIVATE" not in await route.inner_html()
+        assert "WAIT_PRIVATE" not in await office.locator(".vo-bus").inner_html()
+        # Изолированная проверка модуля общих маршрутов и его публичной проекции.
+        public_list = await page.evaluate("""async items => {
+            const {officeRoute} = await import('./static/js/shell/office-route.js');
+            const route = officeRoute({jump:()=>{},task:()=>{}});
+            route.update({board:{items}});
+            const waiting = route.root.querySelector('.or-waiting');
+            waiting.click();
+            return [waiting.textContent,
+                [...route.root.querySelectorAll('.or-list .or-subject')].map(n=>n.textContent), route.root.innerHTML];
+        }""", cards)
+        assert public_list[:2] == ["Ждут · 6", [i["title"] for i in wanted]]
+        assert "WAIT_PRIVATE" not in public_list[2]
         assert not errors
     finally:
         await page.context.close()
@@ -242,30 +273,22 @@ async def test_shared_route_uses_privacy_mark_in_server_projection(served, chrom
             assert hidden not in projection
         for link in (public_link, public_transfer):
             await link.click()
+            await page.wait_for_url(f"**/#task:main:{public}")
             await expect(page.locator(f"[data-card='task:main:{public}']")).to_be_visible()
             await page.locator(".inspector[open]").get_by_label("Закрыть карточку").click()
             await page.evaluate("location.hash='summary'")
             await browser.window(page, "office").wait_for(state="hidden")
 
-        # The shared route lives on the Agents page and uses officeOpen(section, params).
         await page.evaluate("location.hash='agents-live'")
         agents = browser.window(page, "team")
-        route = agents.locator(".ag-routes .or-live")
-        await expect(route.locator(".or-last")).to_contain_text("PUBLIC_ROUTE_SENTINEL")
-        await route.locator(".or-dev .or-title").click()
-        await expect(route.locator(".or-list")).to_contain_text("PUBLIC_ROUTE_SENTINEL")
-        for hidden in ("PRIVATE_ROUTE_SENTINEL", private, "private-seat"):
-            assert hidden not in await route.inner_html()
-        await route.locator(".or-list").get_by_text("PUBLIC_ROUTE_SENTINEL", exact=True).click()
-        await expect(agents.locator(f"[data-card='task:main:{public}']")).to_be_visible()
-        await page.wait_for_url(f"**/#task:main:{public}")
-        await agents.locator(".inspector[open]").get_by_label("Закрыть карточку").click()
-        await route.locator(".or-in").click()
+        await agents.locator(".ag-found[data-kind=coordinator]").click()
+        await agents.locator(".am-panel").get_by_role("button", name="Входящие Офиса").click()
         await page.wait_for_url("**/#inbox")
         await expect(browser.view(page, "inbox")).to_be_visible()
 
-        await page.evaluate("location.hash='agents-live'")
-        await route.locator(".or-release").click()
+        await page.evaluate("location.hash='summary'")
+        await office.locator("[data-vo-station=release]").click()
+        await office.locator("[data-vo-dept-window=release]").click()
         await page.wait_for_url("**/#tasks")
         await expect(browser.view(page, "tasks").locator('[data-column="done"]')).to_be_visible()
         await page.wait_for_function("""() => {

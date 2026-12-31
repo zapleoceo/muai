@@ -104,7 +104,7 @@ async def test_background_agents_refresh_keeps_filters_and_scroll(served, chromi
     await browser.open_directory(page, "агент")
     await pane.get_by_label("Команда или отдел").select_option("studio")
     await pane.locator(".ag-found").filter(has_text="Агент 29").first.wait_for()
-    content = pane.locator(".content")
+    content = pane.locator(".ag-directory-results")
     await content.evaluate("el => { el.scrollTop = 400; }")
     before = await content.evaluate("el => el.scrollTop")
     assert before > 0

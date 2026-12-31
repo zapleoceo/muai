@@ -20,6 +20,23 @@ BASE = {
 }
 
 
+async def pick(root, *, label=None, node=None, kind=None):
+    """Открываем карточку человека из списка, в том числе после перехода на узком экране."""
+    directory = root.locator(".ag-directory")
+    await directory.wait_for(state="attached")
+    if not await directory.is_visible():
+        await root.locator(".am-return").click()
+    row = directory.locator(".ag-found")
+    if node:
+        row = directory.locator(f".ag-found[data-node='{node}']")
+    elif kind:
+        row = directory.locator(f'.ag-found[data-kind="{kind}"]')
+    elif label:
+        row = directory.get_by_role("button", name=label, exact=True)
+    await row.press("Enter")
+    await expect(root.locator(".am-panel .am-selection")).to_be_visible()
+
+
 @pytest.mark.asyncio
 async def test_owner_switch_reports_saved_mode_and_keeps_broker_available(served, chromium):
     context = await chromium.new_context(viewport={"width": 375, "height": 830})
@@ -44,7 +61,7 @@ async def test_owner_switch_reports_saved_mode_and_keeps_broker_available(served
     page = await context.new_page()
     try:
         await page.goto(f"{served}/console/#agents-live")
-        await page.locator('.am-node[data-role="secretary"]').click()
+        await page.locator('.ag-found[data-role="secretary"]').click()
         await page.locator('[data-key="tool:dispatcher"] > summary').click()
         toggle = page.get_by_role("switch", name="Серверный режим")
         await expect(toggle).to_be_checked()
@@ -73,11 +90,12 @@ async def test_backlog_failure_is_visible_before_the_first_finished_pass(served,
         "enabled": True, "available": True, "alive": True, "queue": 0, "open_suggestions": 0,
         "backlog": {"failed_at": "2026-12-20T03:19:58", "error_kind": "TimeoutError"}}))
     await context.route("**/console/api/agents/roles", lambda route: route.fulfill(json={"items": []}))
+    await context.route("**/console/api/agents/prompts", lambda route: route.fulfill(json={"items": [], "unavailable": []}))
     page = await context.new_page()
     page.set_default_timeout(8000)
     try:
         await page.goto(f"{served}/console/#agents-live")
-        await page.locator('[data-key="financier"] > summary').click()
+        await pick(page, kind="financier")
         facts = page.locator('[data-key="financier"] .ag-facts')
         await expect(facts).to_contain_text("Сбой очереди")
         await expect(facts).to_contain_text("TimeoutError")
@@ -87,7 +105,7 @@ async def test_backlog_failure_is_visible_before_the_first_finished_pass(served,
 
 
 @pytest.mark.asyncio
-async def test_presence_changes_on_the_open_map_without_reload(served, chromium):
+async def test_presence_changes_in_the_open_directory_without_reload(served, chromium):
     """Сигнал программы проходит настоящий поток: опрос экрана раз в 15 с в этот срок не укладывается."""
     from room_kit import signal_key
     from vera_shared.office import live_signal
@@ -99,9 +117,8 @@ async def test_presence_changes_on_the_open_map_without_reload(served, chromium)
     page, errors = await browser.open_console(chromium, served, 1280)
     try:
         await page.evaluate("location.hash='agents-live'")
-        graph = page.get_by_role("region", name="Агенты и настройки")
-        await graph.get_by_role("button", name="Разработка", exact=True).press("Enter")
-        node = graph.locator(".am-cluster .am-node").filter(has_text="gpt-6.2-sol")
+        graph = page.locator(".am-shell")
+        node = graph.locator(".ag-account .ag-found[data-kind=actor]").filter(has_text="gpt-6.2-sol")
         await expect(node).to_contain_text("Свободен")
         await live_signal.record({key: "working"}, "codex")
         await expect(node).to_contain_text("Работает", timeout=9000)
@@ -251,17 +268,17 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         window = page.locator(".win[data-win='team']")
         view = window.locator("[data-view='agents-live']")
         card = view.locator(".ag-dispatcher")
-        route_map = view.get_by_role("region", name="Маршрут входящих")
-        graph = view.get_by_role("region", name="Агенты и настройки")
+        directory = view.locator(".ag-directory")
+        graph = view.locator(".am-shell")
         await expect(graph.locator("vera-agent-orbit, .am-lines")).to_have_count(0)
         await expect(graph.locator(".am-history li")).to_have_count(len(items))
-        center = graph.locator('.am-node[data-kind="coordinator"]')
+        center = graph.locator('.ag-found[data-kind="coordinator"]')
         await expect(center).to_have_attribute("aria-label", "Вера")
         await expect(graph.locator('[data-kind="service"][aria-label="SnifferBot"]')).to_be_visible()
         for group_name in ("Разработка", "ОТК"):
             await expect(graph.locator(f"[data-kind=group][aria-label='{group_name}']")).to_be_visible()
-        assert await graph.locator(".am-stage").evaluate("""stage => {
-            const labels = [...stage.querySelectorAll('.am-node-label')].map(el => el.getBoundingClientRect());
+        assert await graph.locator(".ag-directory-results").evaluate("""stage => {
+            const labels = [...stage.querySelectorAll('.ag-found strong')].map(el => el.getBoundingClientRect());
             return labels.every((a, i) => labels.slice(i + 1).every(b =>
                 a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1));
         }""")
@@ -272,15 +289,12 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await expect(graph.get_by_text("Запрос Веры")).to_be_visible()
         selected = graph.get_by_role("region", name="Выбранный участник")
         await expect(selected.get_by_role("button", name="Входящие Офиса")).to_be_visible()
-        if width < 700:
-            await selected.get_by_role("button", name="К списку").click()
-        else:
-            await center.press("Enter")
-        await graph.get_by_role("button", name="Разработка", exact=True).press("Enter")
+        await graph.locator(".am-return").click()
+        await pick(graph, label="Разработка")
         await expect(selected.get_by_role("list", name="Профили группы")).to_contain_text("Инженер Веры")
         team = selected.get_by_role("list", name="Исполнители на связи")
         await expect(team.locator(":scope > li")).to_have_count(3)
-        await expect(graph.locator(".am-node[data-kind=actor]")).to_have_count(3)
+        await expect(graph.locator(".ag-found[data-kind=actor]")).to_have_count(3)
         for obsolete in ("Former_", "Архивная регистрация", "Старая задача", "No_instance", "Old_binding", "Ambiguous"):
             await expect(graph).not_to_contain_text(obsolete)
         await expect(team).to_contain_text("codex-fixture")
@@ -288,23 +302,22 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await expect(team).to_contain_text("Синтетическая проверка")
         await expect(team).to_contain_text("осталось 73%")
         await browser.shot(page, f"agents-team-panel-{width}")
-        await graph.get_by_label("Выбрать агента").select_option(value='["group","ОТК"]')
+        await pick(graph, node='["group","ОТК"]')
         await expect(selected).to_contain_text("Нет подтверждённых профилей")
-        picker = graph.get_by_label("Выбрать агента")
-        await picker.select_option(label="SnifferBot")
+        await pick(graph, label="SnifferBot")
         await expect(selected).to_contain_text("agent.sniffer")
         await expect(selected).to_contain_text("observed-sniffer-model")
         panel = graph.locator(".am-panel")
         field = panel.locator('[data-key="prompt:sniffer:sniffer"]').get_by_label("Промпт агента")
         await expect(field).to_be_visible()
         await field.fill("Черновик поиска")
-        await picker.select_option(value='["service","vera:pm"]')
+        await pick(graph, node='["service","vera:pm"]')
         pm = panel.locator('[data-key="prompt:vera:pm"]')
         await expect(pm).to_have_count(1)
         await expect(pm.get_by_label("Промпт агента")).to_have_value("Подготовить задание")
         assert await panel.evaluate("el => el.scrollWidth <= el.clientWidth + 1 && el.scrollTop === 0")
         await browser.shot(page, f"agents-pm-panel-{width}")
-        await picker.select_option(label="SnifferBot")
+        await pick(graph, label="SnifferBot")
         await expect(field).to_have_value("Черновик поиска")
         await field.focus()
         state.update(queue=9)
@@ -313,7 +326,7 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await expect(field).to_be_focused()
         await expect(field).to_have_value("Черновик поиска")
         await expect(page).to_have_url(re.compile("#agents-live$"))
-        await picker.select_option(label="Диспетчер")
+        await pick(graph, label="Диспетчер")
         selected = graph.get_by_role("region", name="Выбранный участник")
         await expect(selected).to_contain_text("model-that-replied · запрошена model-from-result")
         await panel.get_by_role("button", name="Правила диспетчера", exact=True).click()
@@ -329,8 +342,8 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
             await expect(rules.get_by_role("textbox", name="Правила диспетчера")).to_have_value("Общие правила")
             await rules.locator("summary").click()
             await expect(rules).not_to_have_attribute("open", "")
-        await picker.select_option(value='["registration","acer",null]')
-        mapped_acer = graph.locator('.am-node[aria-label="Acer Office"]')
+        await pick(graph, node='["registration","acer",null]')
+        mapped_acer = graph.locator('.ag-found[aria-label="Acer Office"]')
         await expect(panel.locator(".ag-session:visible")).to_have_count(1)
         await expect(panel.locator(".ag-window:visible")).to_contain_text("Осталось 73%")
         identity = panel.locator(".ag-session:visible")
@@ -353,12 +366,12 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
             await expect(mapped_acer).to_have_attribute("aria-pressed", "true")
             assert await graph.evaluate("el => el.scrollWidth <= el.clientWidth")
             await page.set_viewport_size({"width": 1280, "height": 830})
-        await graph.get_by_label("Выбрать агента").select_option(value="")
+        await graph.locator(".am-return").click()
         for historical in ("External_Cloud", "Rare_Cloud", "Rare_Partner", "Seen_"):
-            await expect(graph.locator("option").filter(has_text=historical)).to_have_count(0)
+            await expect(directory.locator(".ag-found").filter(has_text=historical)).to_have_count(0)
         await expect(graph.locator(".am-history")).to_contain_text("outside")
         await expect(graph.locator(".am-history")).to_contain_text("other→outside")
-        await graph.get_by_label("Выбрать агента").select_option(value='["registration","acer_alt",null]')
+        await pick(graph, node='["registration","acer_alt",null]')
         await expect(graph.locator(".am-history li")).to_have_count(1)
         await expect(graph.get_by_role("region", name="Выбранный участник")).to_contain_text("backup-fixture")
         await browser.shot(page, f"agents-selected-{width}")
@@ -366,23 +379,21 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
                          "room": "main", "task_id": "T-held", "title": "Живое обновление",
                          "source": backup, "target": None})
         await page.clock.fast_forward(16000)
-        await expect(graph.get_by_label("Выбрать агента")).to_have_value('["registration","acer_alt",null]')
+        await expect(graph.locator(".ag-found[aria-pressed=true]")).to_have_attribute("data-node", '["registration","acer_alt",null]')
         await expect(graph.locator(".am-history li")).to_have_count(2)
         await expect(graph.get_by_text("Живое обновление")).to_be_visible()
-        await graph.get_by_label("Выбрать агента").select_option(value="")
+        await graph.locator(".am-return").click()
         await expect(view.locator(".ag-counters")).to_contain_text("3 на связи")
-        await expect(route_map.get_by_role("button", name=re.compile("^Входящие"))).to_be_visible()
-        await expect(route_map.locator(".ag-dispatch").get_by_role("button", name=re.compile("^Брокер"))).to_be_visible()
-        await expect(route_map.locator(":scope > :last-child")).to_have_attribute("aria-label", "Исполнители")
-        finance_card = route_map.locator('[data-key="financier"]')
-        await expect(finance_card.get_by_text("Финансист", exact=True)).to_be_visible()
-        await finance_card.locator(":scope > summary").click()
+        await pick(graph, kind="financier")
+        finance_card = panel.locator('[data-key="financier"]:visible')
+        await expect(panel.locator(".am-selection")).to_contain_text("Финансист")
         await expect(finance_card.get_by_text("finance-fixture", exact=True)).to_be_visible()
         for fact in ("4 из 83", "74", "5 · ещё не разбирались: 3, сменились правила: 2", "0a1b2c3d"):
             await expect(finance_card.get_by_text(fact, exact=True)).to_be_visible()
         await expect(finance_card.get_by_text("нет данных для вывода: 74", exact=False)).to_be_visible()
         await expect(finance_card.get_by_role("button", name="Открыть Финансы")).to_be_visible()
-        await finance_card.locator(":scope > summary").click()
+        await pick(graph, kind="dispatcher")
+        await expect(panel.locator(".ag-dispatch").get_by_role("button", name=re.compile("^Брокер"))).to_be_visible()
         assert not await page.locator("[data-section=department], [data-section=duties]").count()
         await expect(card.get_by_text("Server_Dispatcher")).to_be_visible()
         await expect(card.get_by_text("Запись карточки подтверждена")).not_to_be_visible()
@@ -396,29 +407,28 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await expect(card.get_by_text("codex · configured-primary")).to_be_visible()
         await expect(card.get_by_text("gemini · configured-fallback · free")).to_be_visible()
         assert await card.get_by_text("inactive-provider").count() == 0
-        acer = route_map.locator('[data-key="acer"]')
-        assert await acer.count() == 1
-        group = route_map.locator('.ag-group:has([data-key="acer"])')
-        await expect(group.locator(".ag-session")).to_have_count(2)
-        await expect(group.locator("progress")).to_have_count(1)
-        await expect(group.locator(".ag-window")).to_contain_text("использовано 27% · сброс")
-        await expect(acer).to_contain_text("Работает")
-        await expect(group.locator('[data-key="acer_alt"]')).to_contain_text("Свободен")
-        await expect(group).not_to_contain_text(re.compile("Устаревший|Отчёт ·"))
-        await expect(route_map.get_by_text("Codex", exact=True).first).to_be_visible()
-        await acer.locator("summary").click()
-        await expect(acer.locator('dt:has-text("Субагенты") + dd')).to_have_text("3")
+        await pick(graph, node='["registration","acer",null]')
+        account = directory.locator('.ag-account:has([aria-label="Acer Office"])')
+        await expect(account.locator(".ag-found[data-kind=actor]")).to_have_count(2)
+        await expect(account.locator("progress")).to_have_count(1)
+        assert await account.locator("progress").evaluate("bar => bar.value") == 73
+        await expect(account.locator('[aria-label="Acer Backup"]')).to_contain_text("Свободен")
+        acer = panel.locator(".ag-session:visible")
+        await expect(acer).to_contain_text("В работе · 1")
+        await expect(acer).to_contain_text("Субагенты · 3")
         await expect(acer.get_by_text("codex-fixture", exact=True)).to_be_visible()
         await expect(acer.get_by_text("Исполнительский аккаунт", exact=False)).to_be_visible()
-        await expect(acer.get_by_role("button", name="Синтетическая проверка")).to_be_visible()
+        await expect(acer.get_by_role("button", name=re.compile("Синтетическая проверка"))).to_be_visible()
         assert await page.locator(".win[data-win='team']").count() == 1
         assert await view.evaluate("el => el.scrollWidth <= el.clientWidth")
         state.update(alive=False, room_status=None, model_served=None)
         await page.reload()
+        await pick(graph, kind="dispatcher")
         await expect(card.get_by_text("Пульс не подтверждён", exact=False)).to_be_visible()
         assert await card.get_by_text("Запись карточки подтверждена").count() == 0
         state.update(runtime_error="queue_inactive")
         await page.reload()
+        await pick(graph, kind="dispatcher")
         await card.locator("summary").click()
         await expect(card.get_by_text("У очереди нет активной версии")).to_be_visible()
         await expect(card.get_by_text("Запрошенная модель", exact=True)).to_be_visible()
@@ -428,31 +438,32 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await browser.shot(page, f"agents-model-unconfirmed-{width}")
         state.update(model="gemini/gemini-2.5-flash", model_served="gemini-3.5-flash-lite")
         await page.reload()
+        await pick(graph, kind="dispatcher")
         await card.locator("summary").click()
         answer = card.get_by_text("gemini-3.5-flash-lite", exact=False)
         await expect(answer).to_contain_text("запрошена gemini/gemini-2.5-flash")
         state.update(model="vendor-a/generic", model_served="vendor-b/generic")
         await page.reload()
+        await pick(graph, kind="dispatcher")
         await card.locator("summary").click()
         await expect(card.get_by_text("vendor-b/generic")).to_contain_text("запрошена vendor-a/generic")
         state.update(model="vendor-a/generic", model_served="generic")
         await page.reload()
+        await pick(graph, kind="dispatcher")
         await card.locator("summary").click()
         assert "запрошена" not in await card.inner_text()
         assert await card.evaluate("el => el.scrollWidth <= el.clientWidth")
-        connected = view.get_by_role("region", name="Подключённые агенты")
-        sniffer = connected.get_by_role("button", name=re.compile(r"SnifferBot.*agent\.sniffer.*observed-sniffer-model"))
-        await expect(sniffer).to_be_visible()
+        await pick(graph, label="SnifferBot")
         await expect(view.locator(".ag-counters")).to_contain_text("3 на связи")
-        await sniffer.click()
-        await expect(page).to_have_url(re.compile("#agents-live$"))
-        inline = connected.locator('[data-key="managed:sniffer"]')
+        await expect(panel.locator(".am-selection")).to_contain_text("observed-sniffer-model")
+        inline = panel.locator('[data-key="managed:sniffer"]')
         await expect(inline.get_by_text("Сессия Telegram", exact=True)).to_be_visible()
         await inline.get_by_text("Настроить цепочку", exact=True).click()
         await expect(inline.get_by_text("Цепочка Сниффер · agent.sniffer недоступна", exact=True)).to_be_visible()
         assert not await inline.get_by_text("agent.office", exact=True).count()
         assert not await inline.locator(".bq-save").count()
         await expect(page).to_have_url(re.compile("#agents-live$"))
+        await pick(graph, node='["registration","acer",null]')
         await graph.locator(".am-history").get_by_role("button", name=re.compile("Реальная передача")).click()
         await page.wait_for_url("**/#task:main:T-held")
     finally:
@@ -460,25 +471,26 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
 
 
 @pytest.mark.asyncio
-async def test_same_display_name_and_ambiguous_actor_do_not_collapse_edges(served, chromium):
+async def test_same_display_name_and_ambiguous_actor_do_not_merge_directory_members(served, chromium):
     page, _ = await browser.open_console(chromium, served, 1280)
-    edges = await page.evaluate("""async () => {
-        const {agentMap} = await import('./static/js/views/agents-map.js');
+    addresses = await page.evaluate("""async () => {
+        const {participants} = await import('./static/js/views/agents-participants.js');
         const officeActor = {agent:'codex',session:'Shared'};
         const first = {reference:'r1',registration:'r1',label:'Одинаковое имя',actor:officeActor,alive:true};
         const second = {...first,reference:'r2',registration:'r2'};
         const event = {id:'1',label:'Событие',at:'2026-12-20T03:18:53',
             source:officeActor,target:{...officeActor,reference:'r2'}};
-        const map = agentMap({dispatcher:{},activity:{items:[event]}}, [first,second],
-            JSON.stringify(["group","Разработка"]), () => {}, () => {}, () => {});
-        return [...map.querySelectorAll('.am-lines > path')].map(path => JSON.parse(path.dataset.key).map(key => JSON.parse(key)));
+        const {actors,events} = participants({dispatcher:{},activity:{items:[event]}}, [first,second]);
+        return [[...actors.values()].filter(actor=>actor.person).map(actor=>actor.id).sort(),
+                events[0].from,events[0].to];
     }""")
-    # A non-unique old address must neither create a third member nor map to one of the two.
-    assert edges == []
+    first = '["registration","r1",null]'
+    second = '["registration","r2",null]'
+    assert addresses == [[first, second], None, second]
 
 
 @pytest.mark.asyncio
-async def test_agent_settings_stay_on_the_map_and_only_load_the_bound_queue(served, chromium):
+async def test_agent_settings_stay_in_the_directory_and_only_load_the_bound_queue(served, chromium):
     context = await chromium.new_context(viewport={"width": 375, "height": 830})
     await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
                                 "url": served}])
@@ -511,8 +523,8 @@ async def test_agent_settings_stay_on_the_map_and_only_load_the_bound_queue(serv
     page = await context.new_page()
     try:
         await page.goto(f"{served}/console/#agents-live")
-        connected = page.get_by_role("region", name="Подключённые агенты")
-        await connected.get_by_text("Финансист", exact=True).click()
+        connected = page.locator(".am-panel")
+        await pick(page, label="Финансист")
         card = connected.locator('[data-key="managed:finance"]')
         await expect(connected.locator('[data-key="hub:7"]')).to_have_count(0)
         await card.get_by_text("Имя и включение", exact=True).click()
@@ -523,14 +535,15 @@ async def test_agent_settings_stay_on_the_map_and_only_load_the_bound_queue(serv
         await expect(card.locator(".bq-save")).to_be_visible()
         assert not await card.locator(".bq-new, .bq-row").count()
         assert not await card.get_by_text("agent.other", exact=True).count()
-        await connected.get_by_text("external-agent", exact=True).click()
+        await pick(page, label="external-agent")
         await expect(connected.locator('[data-key="hub:8"]').get_by_text("Новый токен")).to_be_visible()
-        await connected.get_by_text("Автор отчётов", exact=True).click()
+        await pick(page, label="Автор отчётов")
         await connected.get_by_text("Изменить агента", exact=True).click()
         await expect(page.get_by_label("Имя", exact=True)).to_have_value("Автор отчётов")
         await expect(page).to_have_url(re.compile("#agents-live$"))
         await page.keyboard.press("Escape")
-        await connected.locator('[data-key="managed:finance"]').get_by_text("Доступ к коннекторам", exact=True).click()
+        await pick(page, label="Финансист")
+        await card.get_by_text("Доступ к коннекторам", exact=True).click()
         await expect(page).to_have_url(re.compile("#agent-access$"))
         assert not changes
     finally:
