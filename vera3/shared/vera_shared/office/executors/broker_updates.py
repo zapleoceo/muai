@@ -1,6 +1,7 @@
 """Запись исполнителя под арендой прогона. Адрес карточки и полномочия берём только у Офиса."""
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -12,7 +13,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.redact_view import redact_view
-from vera_shared.room import task_progress, task_update
+from vera_shared.room import estimate, task_progress, task_update
 from vera_shared.room.office_report import owner_result_text
 from vera_shared.room.personal import is_personal
 from vera_shared.room.task_events import record_event
@@ -55,6 +56,15 @@ def _clean(raw: Any) -> dict[str, Any]:
         data["steps"] = [{**item, "text": _text(item["text"])} for item in steps]
     if "step_done" in data and (type(data["step_done"]) is not int or not 1 <= data["step_done"] <= 100):
         raise ValueError("invalid step number")
+    if "remaining_hours" in data:
+        hours = data["remaining_hours"]
+        if type(hours) not in (int, float) or not 0 < hours <= estimate.MAX_HOURS:
+            raise ValueError("invalid estimate")
+        data["remaining_hours"] = float(hours)
+    if "estimate_reason" in data:
+        if "remaining_hours" not in data:
+            raise ValueError("estimate reason without an estimate")
+        data["estimate_reason"] = _text(data["estimate_reason"])
     return data
 
 
@@ -64,15 +74,37 @@ class CardUpdates:
     submit: str | None = None
     result: str | None = None
     reported: bool = False
+    last_estimate: dict[str, Any] | None = None  # последняя принятая строка только с оценкой
 
     def receive(self, seq: int, payload: dict[str, Any]) -> None:
         try:
-            self.pending[seq] = _clean(payload.get("update"))
+            data = _clean(payload.get("update"))
         except ValueError:
             log.warning("invalid office.update at seq %s", seq)
+            return
+        if data.keys() <= _ESTIMATE:
+            if data == self.last_estimate:
+                return  # та же строка пришла и сообщением модели, и событием Брокера
+            self.last_estimate = data
+        self.pending[seq] = data
+
+    def said(self, seq: int, text: Any) -> None:
+        """Сообщение модели только с оценкой: Брокер без этих полей такое событие не передаёт."""
+        if not isinstance(text, str) or len(text) > _MAX_MESSAGE:
+            return
+        line = text.strip()
+        if not line.startswith(_PREFIX):
+            return
+        try:
+            raw = json.loads(line[len(_PREFIX):])
+        except (ValueError, RecursionError):
+            return
+        if isinstance(raw, dict) and "remaining_hours" in raw and not raw.keys() - _ESTIMATE:
+            self.receive(seq, {"update": raw})
 
     def accepted(self, data: dict[str, Any]) -> None:
-        self.reported = True
+        # одна оценка не заменяет автоматический отчёт о ходе прогона
+        self.reported = self.reported or bool(data.keys() - _ESTIMATE)
         self.submit = data.get("submit", self.submit)
         self.result = data.get("result", self.result)
 
@@ -91,8 +123,13 @@ async def _write(s: AsyncSession, row: RoomTaskRow, receipt: str, data: dict[str
         return
     if "steps" in data or "step_done" in data:
         await task_update.update_held(s, row, steps=data.get("steps"), step_done=data.get("step_done"))
+    hours, reason = data.get("remaining_hours"), data.get("estimate_reason")
+    if hours is not None and reason is None and row.estimate_hours is not None and hours > row.estimate_hours:
+        reason = GREW  # строка без причины не должна терять оценку вместе с планом и отчётом
     if progress := data.get("progress"):
-        await task_progress.progress_held(s, row, result=progress)
+        await task_progress.progress_held(s, row, result=progress, remaining_hours=hours, estimate_reason=reason)
+    elif hours is not None:
+        await task_progress.estimate_held(s, row, remaining_hours=hours, estimate_reason=reason)
     await record_event(s, room=row.room, task_id=row.task_id, kind="metadata_updated",
                        agent=row.lease_holder, fencing_token=row.fencing_token, data={"broker_update": receipt})
 
