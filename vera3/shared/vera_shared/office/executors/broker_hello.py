@@ -43,7 +43,7 @@ class HelloCycle(AccountReports):
         self._reported, self._reported_at = None, float("-inf")  # новая эпоха — лимиты пусты
         self._stored_at = float("-inf")
         self._adopt_at = 0.0
-        if self._board is not None and self._board.gated and self._capacity is None:
+        if self._board is not None and self._board.gated_for(self) and self._capacity is None:
             with suppress(BrokerRefused):  # без ёмкости места нет, и первая заявка вышла бы пустой
                 self._seen(await self._broker.capacity(w.capability))
         return await self._hello()
@@ -60,6 +60,8 @@ class HelloCycle(AccountReports):
     def _hello_parallel(self) -> int:
         """Диспетчер сверяет живые аренды с этим числом; в базе оно от 1 до 16. Ноль не
         объявляется: без места заявка и так пустая, оферов нет. Свой незакрытый прогон доводится и без места."""
+        if self.worker.capability == "agent:opencode":
+            return 1
         return max(1, min(HELLO_PARALLEL_MAX, self.parallel() + self._resumes()))
 
     async def _free(self) -> frozenset[str]:

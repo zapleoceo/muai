@@ -62,7 +62,7 @@ class TaskIntake(ExecutorState):
             cap = self._seen(await self._broker.capacity(w.capability))
             cap = replace(cap, projects=cap.projects - held)
             # при расчёте место проверяет допуск ниже: по свежим резервам и под блокировкой
-            gated = self._board is not None and self._board.gated
+            gated = self._board is not None and self._board.gated_for(self)
             limit = len(self.runs) + 1 if gated else self.parallel()
             reason = capacity_decline(cap, len(self.runs), limit, executor_projects())
         except BrokerRefused as exc:
@@ -151,7 +151,7 @@ class TaskIntake(ExecutorState):
                        again: bool) -> DeclineReason | None:
         """Перед самой постановкой, только при расчёте: ёмкость читается заново, и причина не
         ставить прогон возвращается. again — прогон того же ключа, его проект может быть занят им."""
-        if self._board is None or not self._board.gated:
+        if self._board is None or not self._board.gated_for(self):
             return None
         try:
             cap = self._seen(await self._broker.capacity(self.worker.capability))

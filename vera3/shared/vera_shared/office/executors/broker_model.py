@@ -102,6 +102,8 @@ async def pick_model(w: BrokerWorker, broker: BrokerJobs, room: str, task_id: st
 async def _usual(w: BrokerWorker, broker: BrokerJobs, models: tuple[str, ...] | None) -> ModelPick:
     """Первая модель PM, которую может запустить исполнитель; ни одной — модель из настройки.
     chosen — первое семейство PM; why — почему запущена не она."""
+    if w.capability == "agent:opencode":
+        return ModelPick(w.model, models[0] if models else None)
     if not models:
         return ModelPick(w.model)
     first, mine = models[0], family(w.model)
