@@ -103,8 +103,9 @@ class BudgetAgent:
         exact = await same_purchase.for_evidence(rows, numbered)
         for row in page:
             for item in ready[row["id"]]:
-                old = seen.get(item["id"])
-                if not start.isoformat() <= (old["day"] if saved.get(item["id"]) else item["day"]) < end.isoformat():
+                matched = exact.get(item["id"])
+                booked = matched or (item["id"] if saved.get(item["id"]) else None)
+                if not start.isoformat() <= (seen[booked] if booked else item)["day"] < end.isoformat():
                     continue
                 for one in (item, *item["others"]):
                     one["rev"] = seen[one["id"]]["rev"] if one["id"] in seen else 0
@@ -116,7 +117,7 @@ class BudgetAgent:
                 again = bool(item["twin"]) and item["twin"] in twins
                 if moved(item):
                     twins.add(item["twin"])
-                record = item["id"] if saved.get(item["id"]) else posted.get(item["proof"]) or exact.get(item["id"])
+                record = item["id"] if saved.get(item["id"]) else posted.get(item["proof"]) or matched
                 if record:
                     inside = attached.setdefault(record, {"others": [], "evidence": [record]})
                     if record == item["id"]:
@@ -124,8 +125,6 @@ class BudgetAgent:
                     else:
                         inside["evidence"].append(item["id"])
                         inside["others"] += foreign(item)
-                        if item["id"] in exact:
-                            inside["merchant_evidence"] = True
                     continue
                 ident = item["proof"] or item["id"]
                 if ident in groups:
@@ -143,5 +142,6 @@ class BudgetAgent:
                 item["category"] = rule["category"]
             elif item["merchant"]["category"]:
                 item["category"] = item["merchant"]["category"]
-        return {"items": items, "attached": attached, "next": str(batch[size - 1]["id"]) if size and len(batch) > size else None,
+        return {"items": items, "attached": attached, "merchant_evidence_refs": sorted(set(exact.values())),
+                "next": str(batch[size - 1]["id"]) if size and len(batch) > size else None,
                 "channels": channels, "coverage": list(coverage.values())}
