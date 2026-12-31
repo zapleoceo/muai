@@ -1,9 +1,17 @@
 # Conventions
 
+## Repo instructions for coding agents
+
+The top-level [AGENTS.md](../../AGENTS.md) is the short muai-specific entry point:
+project layout, documentation, exact checks and production verification. [CLAUDE.md](../../CLAUDE.md)
+contains only `@AGENTS.md`, so Claude, Codex and OpenCode do not need duplicate files.
+General development rules live only in Пульт «Агенты → Разработка»; long muai details
+stay in [VERA.md](../../VERA.md) and the profile documents in `vera3/docs/`.
+
 ## Python
 
 - 3.12 baseline. `from __future__ import annotations` at the top of every file.
-- Type hints on every public function. `X | None`, `list[X]`, `dict[K, V]`.
+- Type hints on every function signature. `X | None`, `list[X]`, `dict[K, V]`.
 - Async everywhere for I/O. `asyncio.Lock` for shared mutable state.
 - One responsibility per file. Hard ceiling ~200 lines, soft ~150.
 - Layer order: routes → services → repository → models. No business logic
@@ -114,7 +122,7 @@ TEST_DATABASE_URL=postgresql+asyncpg://postgres:test@localhost:5433/postgres \
 
 ## SQLAlchemy
 
-- `async with get_session() as s:` — every time.
+- `async with get_session() as s:` — every time; never reuse sessions across calls.
 - `session.execute(select(...))` — never legacy `session.query(...)`.
 - Explicit commits via the `get_session` context manager.
 
