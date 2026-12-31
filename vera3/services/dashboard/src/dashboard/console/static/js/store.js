@@ -398,6 +398,8 @@ function invalidateTaskReads(keys) {
 }
 export const activeQueue = () => read("active", () => api.queue("active"));
 export const overviewData = () => read("overview", api.overview);
+/** Свой ключ: полный экран не должен получить сокращённый ответ стола. */
+export const deskOverviewData = () => read("desk-overview", api.deskOverview);
 export const hubData = () => read("hub", api.hubStatus);
 export const daySla = () => read("sla", () => api.sla(1));
 /** Лента стола читает своим запросом из kit.js: здесь только общий кэш и запрет на второе чтение. */

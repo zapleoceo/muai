@@ -29,7 +29,7 @@ from dashboard.console.overview_contracts import (
     SlaDay,
 )
 from dashboard.console.overview_repo import Actor, actor
-from dashboard.console.registrations import current_registrations
+from dashboard.console.registrations import current_registrations, session_models
 from dashboard.console.sla import TARGET_S
 from dashboard.console.timeline import populate_timeline, role_activity
 from dashboard.console.writer_kind import KIND_WINDOW, is_executor
@@ -125,11 +125,11 @@ async def _read[T](gate: asyncio.Semaphore, query: Callable[..., Awaitable[T]], 
         return await query(s, *args)
 
 
-async def _registered(gate: asyncio.Semaphore, now: datetime) -> list[RegisteredExecutor]:
+async def _registered(gate: asyncio.Semaphore, now: datetime, desk: bool) -> list[RegisteredExecutor]:
     """Свои копии: сводка дописывает имена и ленту, а снимок общий с экраном «Агенты»."""
     async with gate:
-        rows = await current_registrations(now)
-    return [row.model_copy(update={"activity": list(row.activity)}) for row in rows]
+        rows = await current_registrations(now, desk)
+    return [row.model_copy(update={"activity": list(row.activity)}) for row in rows if row.on_desk]
 
 
 async def _tasks(gate: asyncio.Semaphore, now: datetime) -> tuple[
@@ -143,28 +143,34 @@ async def _tasks(gate: asyncio.Semaphore, now: datetime) -> tuple[
 
 # Presence, registry and timeline changes need not advance the task journal.
 # Share concurrent reads only. A subsequent refresh must see those changes.
-_snapshot = PollRead[Overview](ttl=0)
+_snapshot = {desk: PollRead[Overview](ttl=0) for desk in (False, True)}
 
 
-async def overview() -> Overview:
-    return await _snapshot.get(_build_overview)
+async def overview(desk: bool = False) -> Overview:
+    """`desk`: без дневных графиков и давно ушедших сессий, от них остаются только модели."""
+    return await _snapshot[desk].get(lambda: _build_overview(desk))
 
 
-async def _build_overview() -> Overview:
+async def _nothing(*_: Any) -> list[Any]:
+    return []
+
+
+async def _build_overview(desk: bool) -> Overview:
     now = utc_naive_now()
     day, week = now - WINDOW, now - timedelta(days=7)
     # Чтения не зависят друг от друга и идут одновременно, но не больше READ_CONCURRENCY
     # соединений разом: десять сразу забирали весь пул службы (3 + 7) у остальных запросов.
     gate = asyncio.Semaphore(READ_CONCURRENCY)
     (created, done, seen, kinds, registered, pairs, (book, busy), sessions, receipts,
-     (live, environments, assigned_rows, waiting)) = await asyncio.gather(
-        _read(gate, overview_repo.created_since, day), _read(gate, overview_repo.done_since, week),
+     (live, environments, assigned_rows, waiting), models) = await asyncio.gather(
+        _read(gate, _nothing if desk else overview_repo.created_since, day), _read(gate, overview_repo.done_since, week),
         _read(gate, overview_repo.last_seen, week),
         _read(gate, overview_repo.writer_kinds, now - KIND_WINDOW),
-        _registered(gate, now),
-        _read(gate, repo.created_and_first_claim, now - timedelta(days=SLA_DAYS)),
+        _registered(gate, now, desk),
+        _read(gate, _nothing if desk else repo.created_and_first_claim, now - timedelta(days=SLA_DAYS)),
         _read(gate, overview_name_data, now), _read(gate, overview_repo.current_sessions),
-        _read(gate, role_activity, now), _tasks(gate, now))
+        _read(gate, role_activity, now), _tasks(gate, now),
+        _read(gate, session_models if desk else _nothing, now))
     leases = [(actor(r.lease_holder, r.holder_session),
                ActiveTask(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),
                           brief=overview_repo.task_brief(r),
@@ -198,6 +204,7 @@ async def _build_overview() -> Overview:
         row.label = names.get(name_key(row.principal, row.session_name), row.label) if row.session_name else row.label
     await populate_timeline(registered, sessions, now)
     return Overview(
-        generated_at=now, flow=flow(created, [at for _, at in done if at >= day], now),
+        generated_at=now, models=models,
+        flow=[] if desk else flow(created, [at for _, at in done if at >= day], now),
         executors=people, registrations=registered, role_activity=receipts,
-        sla_days=sla_days(pairs, now))
+        sla_days=[] if desk else sla_days(pairs, now))

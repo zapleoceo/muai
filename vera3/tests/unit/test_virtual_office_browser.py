@@ -322,7 +322,7 @@ async def test_a_slow_inbox_holds_nobody_else(served, chromium):
         reads["agents"] += 1
         await route.continue_()
 
-    routes = {re.compile(r"/console/api/inbox(?:\?|$)"): inbox, "**/console/api/agents": agents}
+    routes = {re.compile(r"/console/api/inbox(?:\?|$)"): inbox, "**/console/api/agents*": agents}
     page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "scope_board": True, "routes": routes})
     try:
         office = page.locator("#launcher .vo-office")

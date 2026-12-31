@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 
 class HourFlow(BaseModel):
@@ -120,6 +120,14 @@ class RegisteredExecutor(BaseModel):
     verified_projects: list[str]
     quota_report: str | None
     passport: PassportView = PassportView()
+    on_desk: bool = Field(True, exclude=True)  # False: строка нужна только замерами лимитов общего аккаунта
+
+
+class SessionModel(BaseModel):
+    """Модель сессии, которой на столе уже нет: по ней журнал и Гант выбирают портрет."""
+    principal: str
+    session_name: str
+    model: str
 
 
 class SlaDay(BaseModel):
@@ -138,6 +146,7 @@ class RoleActivity(BaseModel):
 
 
 class Overview(BaseModel):
+    models: list[SessionModel] = []  # только в чтении стола
     role_activity: list[RoleActivity] = []
     generated_at: datetime
     flow: list[HourFlow]
