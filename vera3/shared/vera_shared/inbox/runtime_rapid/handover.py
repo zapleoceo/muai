@@ -16,40 +16,31 @@ from vera_shared.inbox.answer_intent import is_no_task_answer
 from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.read_policy import NAMES, Row, channel
 from vera_shared.inbox.routing import JIRA_ONLY as JIRA_ONLY
-from vera_shared.inbox.routing import PRIVATE_PROJECT as PRIVATE
-from vera_shared.inbox.runtime_rapid import context
-from vera_shared.inbox.runtime_rapid.alarm_context import describe_alarm, describe_urgent
+from vera_shared.inbox.runtime_rapid import context, handover_card, owner_question
+from vera_shared.inbox.runtime_rapid.alarm_context import (
+    describe_alarm,
+    describe_urgent,
+)
 from vera_shared.inbox.runtime_rapid.alarm_facts import alarm_facts
+from vera_shared.inbox.runtime_rapid.handover_card import ALARM as ALARM
+from vera_shared.inbox.runtime_rapid.handover_card import ALARM_REVIEW as ALARM_REVIEW
+from vera_shared.inbox.runtime_rapid.handover_card import NO_DEPARTMENT as NO_DEPARTMENT
+from vera_shared.inbox.runtime_rapid.handover_card import NOTE as NOTE
+from vera_shared.inbox.runtime_rapid.handover_card import OWNER as OWNER
+from vera_shared.inbox.runtime_rapid.handover_card import PRIVATE as PRIVATE
+from vera_shared.inbox.runtime_rapid.handover_card import VERIFY as VERIFY
+from vera_shared.inbox.runtime_rapid.handover_card import facts as facts
+from vera_shared.inbox.runtime_rapid.handover_card import marks as marks
+from vera_shared.inbox.runtime_rapid.handover_card import reason as reason
 from vera_shared.inbox.runtime_rapid.mark_read_gate import _PROVIDER_DONE, _receipt
 from vera_shared.ingest.envelope import parse_content
 from vera_shared.office import chat_answer
-from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
-from vera_shared.office.owner_task import keep_request
-from vera_shared.office.request_terms import kind_note
-from vera_shared.room import task_open
-from vera_shared.room.task_events import record_event
 from vera_shared.room.task_status import LIVE_STATUSES
 from vera_shared.timeutil import owner_local, utc_naive_now
 
-OWNER, ALARM, ALARM_REVIEW, NO_DEPARTMENT = "owner", "alarm", "alarm_review", "no_department"
-NOTE = "отдел не нашёлся"
 # Only DOT and Duet may take a card of this project (room.personal.private_recipient).
 ALARM_WINDOW = timedelta(days=1)
-VERIFY = "verify_answer"
-_TITLES = {VERIFY: "Проверка ответа", OWNER: "Нужно решение", ALARM: "Тревога", ALARM_REVIEW: "Проверка сигнала",
-           NO_DEPARTMENT: "Отдел не нашёлся"}
-_STEPS = {
-    VERIFY: chat_answer.REVIEW,
-    OWNER: "Решить, что делать. Если без владельца нельзя, задать ему один вопрос в этой карточке.",
-    ALARM: "Проверить тревогу. Владелец уже получил сообщение в Telegram. Записать, что это было.",
-    ALARM_REVIEW: "Проверить исходное сообщение. Модель заметила возможную угрозу, подтверждения нет. "
-                  "Владельца не уведомляли; при подтверждении реальной угрозы сообщить немедленно, "
-                  "иначе закрыть как ложное срабатывание.",
-    NO_DEPARTMENT: "Определить отдел. Рабочее передать отдельной карточкой с проектом, остальное решить самим. "
-                   "Если проект чата знает только владелец, спросить его здесь один раз. Его ответ "
-                   "«Всегда проект: название» закрепит чат, и новые сообщения оттуда придут уже с проектом.",
-}
 _NO_PROJECT = "rule:unknown_project"
 REPEAT = "Повтор открытого вопроса · добавлено в карточку"
 # Open cards «Нужно решение» looked at for a repeat: the newest of the last days.
@@ -178,6 +169,8 @@ async def outcome(db: AsyncSession, ticket: Row, row: Row, result: Row, route: s
         return None
     if result.get("_verify_answer") and chat_answer.target(row["source"], row.get("meta")):
         return VERIFY
+    if await owner_question.enqueue(db, row, result):
+        return None
     choice = row.get("_project_choice")
     unknown = (row.get("_unplaced") or (result.get("_dispatcher") or {}).get("by") == _NO_PROJECT
                or bool(choice) and choice.reason == "unknown_project")
@@ -196,7 +189,7 @@ async def open_repeat(db: AsyncSession, row: Row) -> Task | None:
     talk, own = _talk(row), f"vera-inbox-{row['id']}"
     cards = await db.scalars(select(Task).where(
         Task.room == office_room(), Task.task_id.startswith("vera-inbox-"), Task.task_id != own,
-        Task.status.in_(LIVE_STATUSES), Task.title.startswith(_TITLES[OWNER] + " · "),
+        Task.status.in_(LIVE_STATUSES), Task.title.startswith(handover_card._TITLES[OWNER] + " · "),
         Task.created_at >= utc_naive_now() - REPEAT_WINDOW).order_by(Task.created_at.desc()).limit(REPEAT_CARDS))
     for card in list(cards):
         ident = next((ref.get("ref") for ref in card.refs or [] if isinstance(ref, dict) and ref.get("kind") == "event"),
@@ -214,55 +207,13 @@ async def open_repeat(db: AsyncSession, row: Row) -> Task | None:
 
 
 async def open_card(db: AsyncSession, row: Row, result: Row, kind: str) -> str:
-    """The card, its reason in the event data and the caller's receipt commit together."""
-    ident, room = row["id"], office_room()
-    key = f"vera-inbox-{ident}"
-    project = result.get("project")
-    brief = context.brief(result.get("question") or "") or context.brief(result.get("brief") or "")
-    step = f"{_STEPS[kind]} [Источник](https://my.zapleo.com/#event:{ident})."
-    if project and project != PRIVATE:
-        step += f" Проект: {project}."
-    if row.get("owner_answer"):
-        step += (f" На вопрос ответил агент {by}, не владелец, ответ записан во входящем."
-                 if (by := row.get("answer_agent")) else " Владелец уже ответил, ответ записан во входящем.")
-    elif kind in (OWNER, NO_DEPARTMENT) and (matter := result.get("matter")):
-        step += f" {kind_note(matter)}"
-    step += context.remarks(row, result)
-    if brief and kind not in (ALARM, ALARM_REVIEW):
-        step += f" Суть: {brief}"
-    card, created = await task_open.open_in_session(
-        db, room=room, task_id=key, agent="office_dashboard",
-        title=f"{_TITLES[kind]} · {NAMES[channel(row['source'])]} · №{ident}", project=PRIVATE,
-        priority=1 if kind in (ALARM, ALARM_REVIEW) or is_urgent(row, result) or result["importance"] >= 70 else 2, auto_pickup=True,
-        responsible="DOT" if kind == VERIFY else SERVER_DISPATCHER, next_action=step,
-        refs=[{"kind": "event", "ref": str(ident)}])
-    if created:
-        await record_event(db, room=room, task_id=key, kind="metadata_updated", agent="office_dashboard",
-                           source_kind="service", text=_TITLES[kind], data=facts(kind))
-        await keep_request(db, room, key, ident)
-        if kind == VERIFY:
-            await chat_answer.note_preview(db, key, row["meta"])
-    elif not any(ref.get("kind") == "event" and ref.get("ref") == str(ident) for ref in card.get("refs") or []):
-        raise ValueError("inbox task id conflict")
-    return key
-
-
-def facts(kind: str) -> Row:
-    """Countable marks: the same ones go to the receipt and to the card event."""
-    return {"handover": kind, **({"department": NOTE} if kind == NO_DEPARTMENT else {})}
-
-
-def marks(kind: str) -> Row:
-    """Nothing waits for the owner any more. An alarm stays an alarm in the feed."""
-    return facts(kind) if kind == ALARM else {**facts(kind), "dispatcher_reaction": "assign"}
-
-
-def reason(kind: str) -> str:
-    return f"{_TITLES[kind]} · передано DOT и Claude Duet"
+    return await handover_card.open_card(db, row, result, kind, urgent=is_urgent(row, result))
 
 
 async def announce(db: AsyncSession, row: Row, result: Row, task: str | None) -> bool:
     """Queue the one Telegram notice. Old or repeated inputs never raise it again."""
+    if result.get("_owner_question_queued"):
+        return False
     alarm = is_alarm(result)
     if (not (alarm or is_urgent(row, result)) or public_news_alarm(row, result) or _photo_alarm_needs_review(row, result)
             or row["received_at"] < utc_naive_now() - ALARM_WINDOW):

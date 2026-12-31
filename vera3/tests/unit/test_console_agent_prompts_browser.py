@@ -4,7 +4,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 from dashboard.console import sniffer
-from playwright.async_api import expect
 from test_console_agent_prompts import row
 from test_console_browser import chromium, open_console, served, window  # noqa: F401
 from test_console_dispatcher_passport_browser import pick
@@ -14,6 +13,8 @@ from vera_shared.llm import agent_registry
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [375, 1280])
 async def test_registry_preserves_drafts_and_filters_in_existing_agent_cards(served, chromium, width, monkeypatch):
+    from playwright.async_api import expect
+
     current = row(name="Финансист")
     source = AsyncMock(return_value=[current, row(id="dispatcher"), row(id="otk", name="Проверка")])
     monkeypatch.setattr(agent_registry, "list_agents", source)

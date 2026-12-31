@@ -8,6 +8,8 @@ import { inboxEntries } from "./virtual-office-flow.js";
 const WAIT = 12_000, INBOX_WAIT = 15_000, BACKOFF = 15_000, REREAD = 60_000;
 // Чуть меньше двух шагов таймера: иначе полное чтение доски приходилось бы на третий.
 const BOARD_REREAD = 55_000;
+// Первое открытие: по этим ответам сцена уже полна, остальное читается следом, но ждёт не дольше предела.
+const FIRST = ["board", "agents", "overview"], FIRST_WAIT = 3_000;
 
 function withDeadline(promise,wait=WAIT) {
   let timer;
@@ -19,6 +21,11 @@ function withDeadline(promise,wait=WAIT) {
 /** Ответы, запросы в пути и отложенный повтор хранит `officeState`: по ним таймер сцены всё останавливает. */
 export function officeReads(s,{shown,draw,settle,talked}) {
   const {data,settled}=s;
+  function arrived(key) {
+    settled.add(key);
+    if (FIRST.every(name=>settled.has(name))) s.opened();
+  }
+  const afterFirst=read=>()=>s.first.then(read);
 
   function board(current) {
     if (current.denied) {
@@ -57,7 +64,8 @@ export function officeReads(s,{shown,draw,settle,talked}) {
     if(shown())draw();
   }
   async function refresh(force=false) {
-    if (!shown()) return;
+    if (!shown()) {s.opened();return;}
+    if(s.last<0)setTimeout(s.opened,FIRST_WAIT);
     if(!s.unsub)s.unsub=store.subscribe("tasks",board);
     if(!force && (s.busy || performance.now()-s.last<BACKOFF)){later();return;}
     const id=++s.requestRun, current=()=>id===s.requestRun;
@@ -69,9 +77,9 @@ export function officeReads(s,{shown,draw,settle,talked}) {
     const signal=AbortSignal.any([controller.signal, AbortSignal.timeout(WAIT)]);
     const reads=[
       ["agents",()=>api.agents(signal)],
-      ["overview",overviewData],["activity",()=>api.agentActivity(signal)],
-      ["finance",()=>api.financier(signal).then(r=>({available:r?.available,queue:r?.queue,alive:r?.alive,model:r?.model,daily:r?.last_daily_at,nightly:r?.last_nightly_at}))],
-      ["hub",()=>hubData().then(r=>({connected:r?.connected,ok:r?.ok}))],
+      ["overview",overviewData],["activity",afterFirst(()=>api.agentActivity(signal))],
+      ["finance",afterFirst(()=>api.financier(signal).then(r=>({available:r?.available,queue:r?.queue,alive:r?.alive,model:r?.model,daily:r?.last_daily_at,nightly:r?.last_nightly_at})))],
+      ["hub",afterFirst(()=>hubData().then(r=>({connected:r?.connected,ok:r?.ok})))],
     ].filter(([key])=>!["finance","hub"].includes(key) || force || Date.now()-(data[key]?.readAt??0)>REREAD);
     const publish=()=>{if(current()&&shown())draw();};
     try {
@@ -84,7 +92,7 @@ export function officeReads(s,{shown,draw,settle,talked}) {
         if (whole ? done===true : s.boardRead<0 && done.ready) s.boardRead=started;
       }).catch(()=>{
         if (current() && data.board) data.board.failed=true;
-      }).then(()=>{if(current())settled.add("board");publish();});
+      }).then(()=>{if(current())arrived("board");publish();});
       await Promise.all([readBoard,...reads.map(async ([key,read])=>{
         try {
           const value=await withDeadline(read());
@@ -97,7 +105,7 @@ export function officeReads(s,{shown,draw,settle,talked}) {
           else if(data[key])data[key].failed=true;
           if(key==="activity")talked.reset();
         }finally{
-          if(current())settled.add(key);
+          if(current())arrived(key);
         }
         publish();
       })]);

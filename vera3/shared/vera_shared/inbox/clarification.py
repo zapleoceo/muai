@@ -24,6 +24,8 @@ from vera_shared.timeutil import utc_naive_now
 KIND = "inbox_clarification"
 # The question did not reach the owner, so the coordinators must learn about it.
 UNASKED = "unasked"
+FAST_OWNER_ROUTE = "fast_owner_route"
+VERIFIED_OWNER_PROJECT = "verified_owner_project"
 GIST_CHARS = 1000
 _INBOX_CARD = re.compile(r"vera-inbox-([1-9][0-9]{0,18})")
 
@@ -70,7 +72,7 @@ async def telegram_allowed(db: AsyncSession, event: EventRow, question: str, pro
     if (re.search(r"@|://|[^\W_][.。｡][^\W\d_]|[<>\r\n]", normalized)
             or any(unicodedata.category(c) == "Cf" for c in normalized)):
         return False
-    if (not project or project in {"other", "unknown", "news"} | JIRA_ONLY
+    if (not project or project in {"other", "unknown", "news"} | JIRA_ONLY or event.project in JIRA_ONLY
             or event.source not in {"telegram", "whatsapp", "zalo", "gmail"}
             or event.triage_status != "done" or (event.importance or 0) < 70
             or (event.triage_metadata or {}).get("needs_action") is not True
@@ -100,6 +102,8 @@ async def request_clarification(db: AsyncSession, event_id: int, question: str,
                                 project: str | None = None, *, signal_group: str | None = None,
                                 owner_decision: bool = False, owner_context: str | None = None,
                                 manual_only: bool = False, required: bool = False,
+                                fast_owner_route: bool = False,
+                                verified_owner_project: bool = False,
                                 matter: str | None = None) -> bool:
     """Keep the backlog visible without sending historical questions.
 
@@ -142,6 +146,8 @@ async def request_clarification(db: AsyncSession, event_id: int, question: str,
         "at": now.isoformat(), "project": project, "question": prompt,
         **({"owner_decision": True} if owner_decision else {}), **({"matter": matter} if matter else {}),
         **({"owner_context": summary} if owner_decision and summary else {}),
+        **({FAST_OWNER_ROUTE: True} if eligible and fast_owner_route else {}),
+        **({VERIFIED_OWNER_PROJECT: True} if eligible and fast_owner_route and verified_owner_project else {}),
         "delivery": "pending" if eligible and not related else "manual",
         **({"signal_group": signal_group} if signal_group else {}),
         **({"grouped_with": related} if related else {}),

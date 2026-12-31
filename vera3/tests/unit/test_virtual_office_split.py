@@ -57,7 +57,7 @@ def test_mutable_state_is_declared_in_one_module():
     assert lets == {name: (["timer"] if name == "virtual-office-reads.js" else []) for name in PARTS}
     state = _text("virtual-office-state.js")
     for field in ("selected", "people", "data", "settled", "requestRun", "activeRequest", "inboxRequest", "unsub", "retry",
-                  "boardRead"):
+                  "boardRead", "first", "opened"):
         assert re.search(rf"\b{field}:", state), field
     assert "officeState()" in _text("virtual-office.js")
 
@@ -111,9 +111,9 @@ async def test_closed_office_stops_its_timer_and_keeps_its_face(served, chromium
             kinds: Object.values(office).map(v => typeof v === 'function' ? v.constructor.name : v.tagName),
             afterClose: String(await office.refresh())};
         }""", f"./static/{pages.STATIC_VERSION}/js/shell/virtual-office.js")
-        assert found == {"exports": ["virtualOffice"], "returned": ["root", "refresh", "presenceChanged", "arrivals"], "ticks": 1,
+        assert found == {"exports": ["virtualOffice"], "returned": ["root", "refresh", "presenceChanged", "arrivals", "first", "renamed"], "ticks": 1,
                          "stopped": True, "controls": ["События", "Обновить", "Свернуть", "Закрыть"],
-                         "kinds": ["SECTION", "AsyncFunction", "AsyncFunction", None], "afterClose": "undefined"}
+                         "kinds": ["SECTION", "AsyncFunction", "AsyncFunction", None, None, "Function"], "afterClose": "undefined"}
         assert not errors
     finally:
         await page.context.close()

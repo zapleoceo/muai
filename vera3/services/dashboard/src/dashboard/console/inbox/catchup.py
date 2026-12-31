@@ -9,6 +9,7 @@ from sqlalchemy import text
 from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox import jobs
 from vera_shared.inbox.read_policy import Row, linked_history, visible, work
+from vera_shared.inbox.runtime_rapid import owner_fallback
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 
@@ -120,6 +121,7 @@ async def loop() -> None:
             log.warning("pending inbox recovery unavailable: %s", type(exc).__name__)
         try:
             if _since(await st.find("inbox", "config")):
+                await owner_fallback.recover_pending(utc_naive_now())
                 await stuck_signal.check()
         except Exception as exc:
             log.warning("stuck inbox signal unavailable: %s", type(exc).__name__)

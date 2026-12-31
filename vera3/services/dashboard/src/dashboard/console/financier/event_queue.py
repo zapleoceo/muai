@@ -149,6 +149,8 @@ def _progress_bucket(item: dict, review: dict, visible: dict[str, str]) -> str:
             return "changed"
         return "media_pending" if decision == media_wait.WAITING else "done"
     question = item.get("progress_question", {})
+    if question.get("status") == "open" and not current:
+        return "changed"
     prompt = redact_view(str(review.get("reason") or "").strip())
     if review.get("waiting") is not True or not prompt or prompt != question.get("question"):
         return "question_mismatch"
