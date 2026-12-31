@@ -217,7 +217,8 @@ async def test_the_console_feed_shows_the_send_text(sqlite_db):
     task_id = await card()
     await outbound.record_direct(ROOM, task_id, MESSAGE, AUTHOR, "sent")
     async with sqlite_db() as db:
-        rows = [r async for r in activity_repo.task_events(db, ROOM, [task_id], [outbound_message.KIND])]
+        rows = [r async for page in activity_repo.event_pages(db, ROOM, [outbound_message.KIND]) for r in page
+                if r[3] == task_id]
     assert any("Отправлено: Иван" in (r[-1] or "") for r in rows)
 
 

@@ -196,10 +196,10 @@ async def _registration_starts(s: AsyncSession) -> dict[str, datetime]:
         select(Reg.executor_id, Reg.epoch).join(Instance, and_(
             Instance.instance_id == Reg.executor_id, Instance.epoch == Reg.epoch)))).all())
     starts: dict[str, datetime] = {}
-    for executor_id, at, data in (await s.execute(
-            select(Event.executor_id, Event.at, Event.data)
+    for executor_id, at, epoch in (await s.execute(
+            select(Event.executor_id, Event.at, Event.data["epoch"])
             .where(Event.kind.in_(("hello", "reconnect", "room_report"))).order_by(Event.id))).all():
-        if epochs.get(executor_id) is not None and (data or {}).get("epoch") == epochs[executor_id]:
+        if epochs.get(executor_id) is not None and epoch == epochs[executor_id]:
             starts.setdefault(executor_id, at)
     return starts
 

@@ -89,6 +89,10 @@ def _texts(values: Iterable[Any]) -> list[str]:
 
 
 def _mentions_work_host(text: str, rules: AreaRules) -> bool:
+    # Рабочее имя — часть адреса, а адрес — часть текста: без подстроки разбирать нечего.
+    low = text.casefold()
+    if not any(mark in low for mark in rules.hosts):
+        return False
     if any(rules.is_work_host(m.group(1)) for m in _HOST.finditer(text)):
         return True
     return any(rules.is_work_host(part) for part in _SEGMENT.split(text) if part)
