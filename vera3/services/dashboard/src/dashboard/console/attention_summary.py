@@ -23,7 +23,7 @@ from vera_shared.room.attention import (
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console import prompt_proposals
-from dashboard.console.finance import review_queue
+from dashboard.console.finance import bybit_setup, review_queue
 from dashboard.console.inbox import clarifications
 from dashboard.console.studio_team import state as studio_state
 from dashboard.console.waits import asks_owner
@@ -126,7 +126,9 @@ async def _vera_approvals() -> dict[str, Count]:
 @source("finance")
 async def _finance() -> dict[str, Count]:
     """Операции на разбор и вопросы Финансиста: то же, что числа в меню Финансов."""
-    numbers = await review_queue.counts()
+    # Под тем же подключением Bybit, что у меню Финансов: иначе отпечаток другой, и два читателя по очереди пересобирают разбор.
+    async with bybit_setup.active(optional=True):
+        numbers = await review_queue.counts()
     if numbers["questions"] is None:
         raise SourceUnavailable("finance")
     return {"finance": Count(questions=numbers["review"] + numbers["questions"])}

@@ -47,7 +47,10 @@ from dashboard.console.agents_contracts import (
 from dashboard.console.agents_dispatcher import dispatcher_card
 from dashboard.console.overview_contracts import RegisteredExecutor
 from dashboard.console.overview_repo import task_brief
-from dashboard.console.registrations import registration_reference, registrations
+from dashboard.console.registrations import (
+    current_registrations,
+    registration_reference,
+)
 
 log = logging.getLogger(__name__)
 STALE_AFTER_S = int(pm_presence.REPORT_INTERVAL.total_seconds())
@@ -192,16 +195,11 @@ def build_groups(rows: list[RegisteredExecutor], work: dict[str, Any],
 
 async def _registration_starts(s: AsyncSession) -> dict[str, datetime]:
     """Начало текущей регистрации: первое hello/reconnect с эпохой, равной эпохе реестра."""
-    epochs = dict((await s.execute(
-        select(Reg.executor_id, Reg.epoch).join(Instance, and_(
-            Instance.instance_id == Reg.executor_id, Instance.epoch == Reg.epoch)))).all())
-    starts: dict[str, datetime] = {}
-    for executor_id, at, epoch in (await s.execute(
-            select(Event.executor_id, Event.at, Event.data["epoch"])
-            .where(Event.kind.in_(("hello", "reconnect", "room_report"))).order_by(Event.id))).all():
-        if epochs.get(executor_id) is not None and epoch == epochs[executor_id]:
-            starts.setdefault(executor_id, at)
-    return starts
+    first = (select(func.min(Event.id)).join(Reg, Reg.executor_id == Event.executor_id)
+             .join(Instance, and_(Instance.instance_id == Reg.executor_id, Instance.epoch == Reg.epoch))
+             .where(Event.kind.in_(("hello", "reconnect", "room_report")),
+                    Event.data["epoch"].as_integer() == Reg.epoch).group_by(Event.executor_id))
+    return dict((await s.execute(select(Event.executor_id, Event.at).where(Event.id.in_(first)))).all())
 
 
 async def _self_reports(s: AsyncSession) -> tuple[dict[str, Any], dict[str, datetime], dict[str, RuntimeSettings]]:
@@ -299,8 +297,8 @@ def _managed() -> list[ManagedAgent]:
 
 async def agents_screen() -> AgentsScreen:
     now = utc_naive_now()
+    rows = await current_registrations(now)
     async with get_session() as s:
-        rows = await registrations(s, now)
         work, reported, settings = await _self_reports(s)
         leases, waiting = await _live_tasks(s, now)
         cards = await _unassigned(s, now)
