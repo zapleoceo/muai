@@ -33,6 +33,7 @@ async def opened(chromium, served, width=1280):
     page, errors = await browser.open_console(chromium, served, width, "#finance")
     await page.wait_for_load_state("networkidle")
     view = browser.window(page, "finance").locator(".fin-page")
+    await view.locator(".fin-history-detail > summary").click()
     await view.get_by_role("button", name="Изменение валют, %").click()
     accounts = view.get_by_role("button", name="По счетам")
     if await accounts.get_attribute("aria-expanded") == "true":

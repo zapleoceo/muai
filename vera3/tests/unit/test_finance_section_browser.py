@@ -96,6 +96,11 @@ async def test_balance_accounts_and_calendar(served, chromium, monkeypatch, hous
             "Остатки счетов", "История транзакций"]
         hero = view.get_by_role("region", name="Остатки счетов")
         assert await hero.locator(":scope > .fin-now:first-child").count() == 1
+        graph = hero.get_by_role("region", name="История и прогноз баланса")
+        await graph.get_by_role("slider", name="День графика").wait_for()
+        assert await graph.locator(".fin-centered-today").get_attribute("x1") == "500"
+        assert not await hero.locator(".fin-history-detail").evaluate("el => el.open")
+        await hero.locator(".fin-history-detail > summary").click()
         assert await hero.get_by_role("region", name="Все счета").count() == 1
         menu = await view.get_by_role("navigation", name="Разделы финансов").locator("button").evaluate_all(
             "nodes => nodes.map(n => n.firstChild.textContent)")
@@ -213,6 +218,9 @@ async def test_history_filters_never_hide_what_waits_for_review(served, chromium
     try:
         view = browser.window(page, "finance").locator(".fin-page")
         history = view.get_by_role("region", name="История транзакций")
+        graph = view.get_by_role("region", name="История и прогноз баланса").get_by_role("slider", name="День графика")
+        await graph.wait_for()
+        await graph.evaluate("el => el.dataset.balanceProbe = 'shared'")
         asked: list[str] = []
         page.on("request", lambda r: asked.append(r.url.split("/api/finance")[1].split("?")[0])
                 if "/api/finance" in r.url else None)
@@ -235,7 +243,8 @@ async def test_history_filters_never_hide_what_waits_for_review(served, chromium
         graph = view.get_by_role("region", name="История и прогноз баланса").get_by_role("slider", name="День графика")
         await view.get_by_role("region", name="Впереди").wait_for()
         await graph.wait_for()
-        assert sorted(asked) == sorted(calendar_reads)
+        assert asked == ["/calendar/month"]
+        assert await graph.get_attribute("data-balance-probe") == "shared"
 
         asked.clear()
         await view.get_by_role("button", name="Баланс", exact=True).click()
@@ -306,6 +315,52 @@ async def test_possible_repeat_of_a_debt_stands_apart_from_the_totals(served, ch
         assert "100" not in await tile.inner_text()
         await fits(view)
         await browser.shot(page, f"fin-doubt-{width}")
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+async def test_balance_centered_filters_keep_zero_with_plan_and_share_calendar(served, chromium, household):
+    rev = (await st.find(balances.STORE, "USD"))["rev"]
+    await balances.save(balances.Snapshot(month="2026-12", currency="USD", rev=rev,
+                                          account="Нулевой план", day=TODAY, balance="0"))
+    await journal("zero-plan", kind="bill", title="Проверочный план", amount="5",
+                  day=TODAY + timedelta(days=1), account="Нулевой план")
+    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        graph = view.get_by_role("region", name="История и прогноз баланса")
+        slider = graph.get_by_role("slider", name="День графика")
+        await slider.wait_for()
+        labels = await graph.locator('input[name="account"]').evaluate_all(
+            "nodes => nodes.map(n => n.parentElement.textContent)")
+        assert any("Нулевой план" in label for label in labels)
+        assert not any("Пустая карта" in label for label in labels)
+        await view.locator(".fin-history-detail > summary").click()
+        wallet = view.get_by_role("region", name="Все счета")
+        assert await wallet.get_by_role("button", name="Нулевой план", exact=False).is_visible()
+        assert await wallet.get_by_role("button", name="Пустая карта", exact=False).count() == 0
+        await view.locator(".fin-history-detail > summary").click()
+
+        await graph.locator('select[name="days"]').select_option("7")
+        await graph.get_by_text("Источники · все", exact=True).click()
+        await graph.get_by_role("checkbox", name="Mono", exact=True).check()
+        async with page.expect_response(lambda r: "/balance/centered?" in r.url and "source=Mono" in r.url):
+            await graph.get_by_role("button", name="Применить", exact=True).click()
+        await slider.wait_for()
+        assert await slider.get_attribute("max") == "14"
+        assert "из 1 счетов" in await graph.inner_text()
+        await slider.evaluate("el => el.dataset.balanceProbe = 'same-chart'")
+        asked = []
+        page.on("request", lambda r: asked.append(r.url) if "/balance/centered?" in r.url else None)
+        await view.get_by_role("button", name="Календарь", exact=True).click()
+        await slider.wait_for()
+        assert await slider.get_attribute("data-balance-probe") == "same-chart"
+        await view.get_by_role("button", name="Баланс", exact=True).click()
+        await slider.wait_for()
+        assert await graph.locator('select[name="days"]').input_value() == "7"
+        assert await graph.locator('input[name="source"][value="Mono"]').is_checked()
+        assert not asked
         assert not errors
     finally:
         await page.context.close()

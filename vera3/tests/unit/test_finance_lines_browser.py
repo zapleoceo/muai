@@ -16,11 +16,18 @@ def curve(n: int, start: float, peak: float, end: float) -> float:
     return start + (peak-start)*n/half if n <= half else peak + (end-peak)*(n-half)/(DAYS-1-half)
 
 
+async def open_history(view) -> None:
+    history = view.locator(".fin-history-detail")
+    if not await history.evaluate("el => el.open"):
+        await history.locator("summary").click()
+
+
 async def opened(chromium, served, width):
     """Открывает «Финансы» и ждёт, пока закончатся первые фоновые чтения: они перерисовывают график."""
     page, errors = await browser.open_console(chromium, served, width, "#finance")
     await page.wait_for_load_state("networkidle")
     view = browser.window(page, "finance").locator(".fin-page")
+    await open_history(view)
     await view.get_by_role("button", name="За год").click()
     accounts = view.get_by_role("button", name="По счетам")
     if await accounts.get_attribute("aria-expanded") != "true":
@@ -379,6 +386,7 @@ async def test_narrow_money_axis_keeps_ticks_distinct(served, chromium):
     try:
         await page.wait_for_load_state("networkidle")
         view = browser.window(page, "finance").locator(".fin-page")
+        await open_history(view)
         aggregate = view.get_by_role("figure", name="Общий баланс в USD")
         await aggregate.wait_for()
         await aggregate.locator(".fin-lines-plot").press("Home")
@@ -421,6 +429,7 @@ async def test_portfolio_overlays_preserve_total(served, chromium, width):
     try:
         await page.wait_for_load_state("networkidle")
         view = browser.window(page, "finance").locator(".fin-page")
+        await open_history(view)
         book = view.get_by_role("region", name="Все счета")
         total = view.locator(".fin-now-total")
         before = await total.inner_text()
