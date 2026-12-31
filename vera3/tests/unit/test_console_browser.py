@@ -1052,10 +1052,9 @@ async def test_desktop_window_minimizes_maximizes_moves_and_remembers(served, ch
     assert adjusted["x"] > moved["x"]
     assert adjusted["width"] == pytest.approx(moved["width"] - 20, abs=1)
     await page.reload()
-    await view(page, "tasks").wait_for()
+    await view(page, "tasks").locator(".board").wait_for()
     assert abs((await office.bounding_box())["x"] - adjusted["x"]) < 2
 
-    await page.wait_for_load_state("networkidle")  # чтения доски после перезагрузки
     await open_connectors(page)
     assert page.url.endswith("#connectors")
     await shot(page, "1280-desktop")
@@ -1070,7 +1069,6 @@ async def test_sign_out_after_slow_connectors_leaves_no_errors(served, chromium)
     # Выход до ответов «Коннекторов» здесь даёт 401 в каждом прогоне, а не изредка.
     page, problems = await open_console(chromium, served, 1280, "#tasks")
     await view(page, "tasks").locator(".board").wait_for()
-    await page.wait_for_load_state("networkidle")
     await open_connectors(page)
     await sign_out(page)
     await page.get_by_text("Войти через Telegram").wait_for()
@@ -2774,12 +2772,13 @@ async def test_lease_renewal_neither_rereads_nor_marks_the_card_lost(served, chr
     await page.locator("#bar [data-live-status][data-state='online']").wait_for()
     await go(page, "office", "tasks")
     board = view(page, "tasks")
+    # Доска должна получить захват через поток, иначе он может попасть в первый снимок и прийти в поток позже.
+    await board.locator(".board").wait_for()
     held = await tasks.claim(room="main", task_id="T-lease", agent="codex", lease_seconds=900,
                              title="Продлеваемая задача")
     card = board.locator("[data-task='T-lease']")
     await card.wait_for(timeout=15000)
     assert await card.get_attribute("title") == "в работе"
-    await page.wait_for_timeout(1000)
     reads: list[str] = []
     page.on("request", lambda r: reads.append(r.url) if "/api/queue" in r.url else None)
     for _ in range(3):

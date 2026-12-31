@@ -193,7 +193,12 @@ export function tasksView(root, ctx) {
   }
 
   return {
-    refresh: ({keepInput = false} = {}) => keepInput ? true : store.refresh("tasks"),
+    ready: store.current("tasks"),
+    refresh: ({keepInput = false, repaint = false} = {}) => {
+      if (!keepInput) return store.refresh("tasks");
+      if (repaint) draw(store.get("tasks"));
+      return true;
+    },
     aim: (params) => { if (params?.group) board.aim(params.group); },
     destroy: cleanup,
   };

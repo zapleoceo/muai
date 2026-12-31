@@ -77,7 +77,7 @@ async def test_link_replace_and_disconnect(served, chromium, monkeypatch, width)
     assert await panel.evaluate("el => el.scrollWidth <= el.clientWidth")
     await shot(page, f"{width}-zalo-personal-qr")
     await press(panel, "Отменить")
-    await panel.wait_for()
+    await panel.get_by_role("button", name="Подключить личный Zalo", exact=True).wait_for()
     assert calls[-1] == "cancel"
 
     await press(panel, "Подключить личный Zalo")
