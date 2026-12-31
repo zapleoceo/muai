@@ -226,7 +226,8 @@ async def test_unknown_operations_go_to_the_role_once_and_only_suggestion_tools(
     await sql(sqlite_db, "DELETE FROM financier_seen")
     on = await passes.daily_pass(CTX, Engine())
     assert (on["pending"], on["failed"], on["reviewed"], on["cursor"]) == (2, 0, 0, 0)
-    assert [(r["kind"], r["data"]["payload"]) for r in await store.rows()] == [
+    sent = sorted(await store.rows(), key=lambda r: r["data"]["payload"]["tx_id"])  # записаны в один момент
+    assert [(r["kind"], r["data"]["payload"]) for r in sent] == [
         ("transaction", {"tx_id": n, "backlog": False}) for n in (1, 2)]
     assert await gate.waiting(backlog=False) == {1, 2} and await gate.waiting(backlog=True) == set()
     await passes.daily_pass(CTX, Engine())  # тот же вход — второго события нет

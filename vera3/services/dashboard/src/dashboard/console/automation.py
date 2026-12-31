@@ -319,19 +319,17 @@ def _duty_of(event: Row) -> str | None:
 async def _last_runs() -> dict[str, Row]:
     """Последний запуск каждого правила: события отдела по обязанности и запуски Студии по процессу."""
     found: dict[str, Row] = {}
-    for event in await store.rows(500):
+    for event in await store.starts(500):
         duty = _duty_of(event)
         if duty and f"duty:{duty}" not in found:
-            found[f"duty:{duty}"] = {"at": event.get("started_at") or event["created"],
-                                              "state": event["state"], "trigger": event["source"]}
+            found[f"duty:{duty}"] = {"at": event["at"], "state": event["state"], "trigger": event["source"]}
     for run in await st.recent_runs():
         if f"plan:{run['plan']}" not in found:
             found[f"plan:{run['plan']}"] = {"at": run["at"], "state": run["state"], "trigger": run["trigger"]}
     return found
 
 
-async def registry() -> list[Row]:
-    team = await studio.directory()
+async def registry(team: Row) -> list[Row]:
     names = {a["agent_def_id"]: a["name"] for a in team["agents"]}
     hidden = team["templates"]
     last = await _last_runs()
@@ -352,8 +350,8 @@ def _counts(rules: list[Row]) -> Row:
 
 @router.get("")
 async def overview() -> Row:
-    rules = await registry()
     team = await studio.directory()
+    rules = await registry(team)
     members = [{"id": a["agent_def_id"], "name": a["name"], "active": a["active"]} for a in team["agents"]
                if a["agent_def_id"] not in team["templates"]["agents"]]
     return {"rules": rules, "counts": _counts(rules), "agents": members, "events": listener.events(),

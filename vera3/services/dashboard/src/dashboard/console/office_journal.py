@@ -363,10 +363,15 @@ async def timeline(
         rules = load_rules()
         async with get_session() as db:
             by_text = _by_action_or_agent(text, await known_names(db)) if text else true()
-            events = (_task_query((Event.at, Event.kind, _SEND_STEP), room, edges[0], now, agent, task, text, by_text)
-                      .options(load_only(*_CARD_FIELDS)))
-            async for at, kind, send, by_text, card in await db.stream(events.execution_options(yield_per=512)):
-                if by_text or _ref(card, area_of(card, rules) == PERSONAL):
+            fields = (Event.at, Event.kind, _SEND_STEP)
+            events = _task_query(fields, room, edges[0], now, agent, task, text, by_text)
+            if text:
+                events = events.options(load_only(*_CARD_FIELDS))
+                async for at, kind, send, by_text, card in await db.stream(events.execution_options(yield_per=512)):
+                    if by_text or _ref(card, area_of(card, rules) == PERSONAL):
+                        journal_timeline.add(buckets, edges, at, _task_status(kind, send))
+            else:  # без поиска видны все события, карточки читать незачем
+                for at, kind, send in await db.execute(events.with_only_columns(*fields)):
                     journal_timeline.add(buckets, edges, at, _task_status(kind, send))
             if agent in ("", "_"):
                 attempts = (_attempt_query((Attempt.at, Attempt.outcome, Attempt.error_kind), room, edges[0], now, task, text)

@@ -89,6 +89,16 @@ async def rows(limit: int | None = None, *, states: tuple[str, ...] = ()) -> lis
         return await _assemble(s, list((await s.execute(query.execution_options(populate_existing=True))).scalars()))
 
 
+async def starts(limit: int) -> list[Row]:
+    """When and how the latest events went, without their texts and journals."""
+    query = select(Run.duty, Run.source, Run.kind, Run.state, Run.created_at, Run.started_at,
+                   Run.data["payload"]["duty"].as_string().label("tested")
+                   ).order_by(Run.updated_at.desc(), Run.id.desc()).limit(limit)
+    async with st._use() as s:
+        return [{"duty": r.duty, "source": r.source, "kind": r.kind, "state": r.state,
+                 "data": {"payload": {"duty": r.tested}}, "at": _iso(r.started_at or r.created_at)} for r in await s.execute(query)]
+
+
 async def current(row: Row) -> Row | None:
     """The stored event while it is still the one the caller has read. Call inside `st.atomic()`."""
     other = await require(row["id"])

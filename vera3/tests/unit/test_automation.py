@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import pytest_asyncio
 from console_kit import client, console_app
-from dashboard.console import studio_broker
+from dashboard.console import automation, studio_broker
 from dashboard.console.department import routing, store, worker
 from dashboard.console.studio_team import plans, scheduler
 from dashboard.console.studio_team import state as st
@@ -290,6 +290,20 @@ async def test_manual_probe_leaves_one_receipt_and_is_idempotent(broker):
         data = (await c.get(BASE)).json()
         assert rule(data, "duty:blockers")["enabled"] is False
         assert (await c.post(f"{BASE}/rules/duty/missing/test", json={"request_id": request})).status_code == 404
+
+
+async def test_last_runs_read_no_texts_and_cover_probes(broker):
+    at = "2026-12-30T10:00:00+00:00"
+    base = {"kind": "daily", "agent": None, "state": "done", "priority": "batch", "digest": "d", "actions": [],
+            "created": at, "trace": [{"at": at, "stage": "done", "message": "m"}], "answer": "text"}
+    await store.save({**base, "id": "a", "source": "schedule", "external_id": "a", "duty": "tick", "data": {},
+                      "started_at": "2026-12-30T11:00:00+00:00", "at": at})
+    await store.save({**base, "id": "b", "source": "owner", "kind": "test", "external_id": "b", "duty": None,
+                      "data": {"payload": {"duty": "probe"}}, "at": at})
+    assert await automation._last_runs() == {
+        "duty:tick": {"at": "2026-12-30T11:00:00+00:00", "state": "done", "trigger": "schedule"},
+        "duty:probe": {"at": at, "state": "done", "trigger": "owner"}}
+    assert not {"trace", "answer"} & set((await store.starts(5))[0])
 
 
 async def test_plan_pause_resume_and_probe(broker):
