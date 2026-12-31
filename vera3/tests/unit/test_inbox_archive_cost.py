@@ -45,6 +45,30 @@ async def test_daily_summary_with_old_archive(sqlite_db, monkeypatch):
     assert result["counts"]["open"] == 40 and not result["restricted_work"]
 
 
+async def test_old_rows_stop_affecting_summary_only_after_all_signals(sqlite_db, monkeypatch):
+    monkeypatch.setattr(feed, "utc_naive_now", lambda: NOW)
+    day = timedelta(days=1)
+    await add(sqlite_db,
+              _card("SIN-7", "done", day * 6, updated_at=NOW),
+              _card("first", "done", day * 5, updated_at=NOW - timedelta(minutes=1)),
+              _card("later", "done", day * 2, updated_at=NOW - timedelta(minutes=2)),
+              *(_card(f"archive-{i}", "done", day * 4, updated_at=NOW - timedelta(hours=1)) for i in range(200)))
+    original = feed.area_of
+    calls = []
+
+    def counted(row, rules):
+        calls.append(row.task_id)
+        return original(row, rules)
+
+    monkeypatch.setattr(feed, "area_of", counted)
+    page, _ = await _compare(monkeypatch)
+    assert page["restricted_work"]
+    assert ("office", 0, (NOW - day * 2).isoformat() + "Z") in page["sources"]
+    # The comparison above runs both the summary and the original full archive path.
+    assert calls.count("archive-0") == 1
+    assert calls.count("later") == 2
+
+
 async def test_filters_and_archive_boundary(sqlite_db, monkeypatch):
     monkeypatch.setattr(feed, "utc_naive_now", lambda: NOW)
     day = timedelta(days=1)

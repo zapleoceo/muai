@@ -227,9 +227,16 @@ async def _undecided_tabs(now: datetime, scope: DisplayScope, rules: AreaRules, 
                 state = replace(attention(task, now), state=WAITING, label_ru=VOICE_STATUS_TEXT[phase])
                 deliveries.append(TaskItem(task, state, phase))
         items = await tasks_service._items(db, active, now)
+    cutoff = now - timedelta(days=1)
     for row in closed:
-        if (row.room, row.task_id) not in pending:
-            _count_card(row, now, rules, scope, count, last, cards)
+        if (row.room, row.task_id) in pending:
+            continue
+        # Closed rows here can affect only the restricted flag, daily counts and latest timestamp.
+        # Archive order is by update, not creation. A newer creation still needs classification.
+        if count["restricted"] and (row.task_id.startswith("vera-inbox-") or
+                                    (row.created_at < cutoff and row.created_at <= last.get("office", datetime.min))):
+            continue
+        _count_card(row, now, rules, scope, count, last, cards)
     return tasks_service.split_tabs(items + deliveries)
 
 
