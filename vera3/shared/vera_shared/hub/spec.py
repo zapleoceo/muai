@@ -5,8 +5,8 @@ import re
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-from vera_shared.hub.names import PROJECTS, SEARCH_CONSOLE, HubNameError, valid_category, valid_slug
-from vera_shared.hub.search_console import property_url
+from vera_shared.hub.google_connectors import google_access
+from vera_shared.hub.names import PROJECTS, HubNameError, valid_category, valid_slug
 
 TORRENT_SOURCES = ("releases.ubuntu.com", "cdimage.debian.org", "thepiratebay.org",
                    "uindex.org", "1337x.to")
@@ -57,10 +57,10 @@ class UpstreamSpec:
             if ((self.project, self.slug) != ("vera", "torrent")
                     or len(set(sources)) != len(sources) or set(sources) - set(TORRENT_SOURCES)):
                 raise HubNameError("invalid torrent source selection")
-        if f"{self.project}/{self.slug}" == SEARCH_CONSOLE:
+        if (google := google_access(self.project, self.slug)) is not None:
             if self.transport != "http" or self.auth_kind not in ("bearer", "oauth"):
-                raise HubNameError("Search Console needs HTTP with OAuth or a bearer token")
-            property_url(self.url)
+                raise HubNameError(f"{google.title} needs HTTP with OAuth or a bearer token")
+            google.check_url(self.url)
         self._check_catalog()
         if self.transport == "http":
             self._check_http()
