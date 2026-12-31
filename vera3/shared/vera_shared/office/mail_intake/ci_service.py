@@ -249,7 +249,8 @@ async def _record(event_id: int, key: str, v: Verified | None, reason: str | Non
             s, event_id, key, decision, reason, tasks, now,
         )
         await repo.set_cursor(s, CONSUMER, event_id, now)
-    eligible = decision in ci_decision.LINKED or reason in (ci_rules.SUCCEEDED, ci_rules.SUPERSEDED)
+    eligible = (decision in ci_decision.LINKED or reason in (ci_rules.SUCCEEDED, ci_rules.SUPERSEDED)
+                or decision == "ignored" and reason in ci_decision.NO_OWNER_ACTION)
     return "duplicate" if duplicate else decision, bool(bound and eligible)
 
 
