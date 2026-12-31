@@ -21,10 +21,9 @@ from vera_shared.office.batch_queue import BatchQueue
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.accept import ACCEPT_LEASE_S, _check_eligible
 from vera_shared.office.executors.broker_answers import run_answers
-from vera_shared.office.executors.broker_marks import open_mark
+from vera_shared.office.executors.broker_marks import CLAIMED_MODEL, open_mark
 from vera_shared.office.executors.broker_model import AstraUnavailable, ModelsBusy
 from vera_shared.office.executors.broker_model_gate import ModelGate
-from vera_shared.office.executors.broker_model_limits import CLAIMED_MODEL
 from vera_shared.office.executors.broker_open_prs import agents_pull
 from vera_shared.office.executors.broker_queue import (
     candidates,

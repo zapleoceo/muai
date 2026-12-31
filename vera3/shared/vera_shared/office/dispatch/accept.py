@@ -22,7 +22,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,8 +42,7 @@ from vera_shared.office.batch_claims import BATCH
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.canary import accepts_offers
 from vera_shared.office.dispatch.offer_batches import on_accept
-from vera_shared.office.executors.broker_marks import BROKER_PREFIX, unresolved
-from vera_shared.office.executors.broker_model_limits import CLAIMED_MODEL
+from vera_shared.office.executors.broker_marks import BROKER_PREFIX, CLAIMED_MODEL, unresolved
 from vera_shared.office.executors.broker_reservations import take_turn
 from vera_shared.office.executors.broker_return_state import AUTHOR_FIRST, SUBMITTED
 from vera_shared.office.executors.broker_returns import pickup_returns
@@ -72,10 +71,13 @@ from vera_shared.room.task_lease import apply_claim
 from vera_shared.room.task_store import _locked
 from vera_shared.timeutil import utc_naive_now
 
-if TYPE_CHECKING:
-    from vera_shared.office.executors.broker_model_gate import ModelGate
-
 ACCEPT_LEASE_S = 900
+
+
+class ModelGate(Protocol):
+    """Модель под карточку. Сам шлюз живёт у исполнителя брокера: диспетчеру его модули не нужны."""
+
+    async def reserve(self, s: AsyncSession, task: RoomTaskRow) -> str | None: ...
 
 
 async def office_accept(principal: str, instance: str, offer_id: str, offer_epoch: int, *,

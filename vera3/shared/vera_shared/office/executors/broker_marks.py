@@ -17,6 +17,8 @@ from sqlalchemy.orm import aliased
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 
 BROKER_PREFIX = "broker-"
+#: поле события `claimed` с моделью, под которую взята карточка
+CLAIMED_MODEL = "run_model"
 #: столько без единого ответа о событиях — прогон давно кончился по своему сроку (три часа,
 #: BrokerRunRequest.wall_timeout_s)
 UNREAD_MAX_S = 11_700
