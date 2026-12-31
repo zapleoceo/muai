@@ -88,9 +88,13 @@ def validate(saved: Row, documents: dict[int, Row], answer: Row, book: list[Row]
             return None
         # A receipt can contain two different payment numbers, each matching a bank notice.
         other = src.bank(row, own)
-        if other and src.same_money(saved, other[0]) and other[0]["card"] == bank["card"]:
-            if _shared_references(other[1], text) - {(other[0].get("bank_code") or "").casefold()}:
-                return None
+        if (
+            other
+            and src.same_money(saved, other[0])
+            and other[0]["card"] == bank["card"]
+            and _shared_references(other[1], text) - {(other[0].get("bank_code") or "").casefold()}
+        ):
+            return None
     peer = bank["id"]
     key = same_purchase.key(saved["id"], peer)
     existing = {r["id"]: r for r in book}
