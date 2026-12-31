@@ -103,6 +103,8 @@ class ActiveRun:
     lost_run: int | None = None  # прерванный прогон, работу которого продолжает этот
     followed_by: ActiveRun | None = None  # кто продолжает этот прерванный прогон
     updates: CardUpdates = field(default_factory=CardUpdates)
+    ready_sha: str | None = None
+    checkpoint_block: str | None = None
 
     @property
     def resumed(self) -> bool:
@@ -186,6 +188,7 @@ class ActiveRun:
             self.session = str(event.payload.get("session_id") or "") or self.session
         elif event.type == "workspace.ready":
             self.base_branch = str(event.payload.get("branch") or self.base_branch)
+            self.ready_sha = str(event.payload.get("head_sha") or "") if event.payload.get("branch") else None
             self.mismatch = self.mismatch or self._ready_problem(event.payload)
         elif event.type == "workspace.publishing":
             self.publishing = dict(event.payload)
@@ -213,6 +216,8 @@ def settled(run: ActiveRun, outcome: RunOutcome) -> tuple[str, str]:
     """Статус и заметка, с которыми карточка освобождается после конца прогона.
     Ветка, которая есть или может быть на GitHub, ждёт человека: повтор сделал бы вторую."""
     note = checkpoint_note(run.run_id, run.after_seq, outcome, result=run.updates.result)
+    if run.checkpoint_block:
+        return "blocked", with_publication(run, outcome.kind, run.checkpoint_block + ". " + note)
     status = "blocked" if run.may_have_branch else RELEASE_STATUS.get(outcome.kind, "open")
     if run.base_moved and outcome.kind == "completed":
         status = "open"

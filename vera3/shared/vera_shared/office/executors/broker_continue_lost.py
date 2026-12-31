@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from vera_shared.office.executors.broker_journal import journal
+from vera_shared.office.executors.broker_port import BrokerRunRequest
 from vera_shared.office.executors.broker_progress import RunOutcome
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
 
@@ -40,13 +41,19 @@ async def continue_lost(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome) -
     session = run.session or run.request.session_id
     request = replace(run.request, idempotency_key=key, session_id=session,
                       prompt=RESUME + run.request.prompt.removeprefix(RESUME))
+    await replace_run(who, run, request)
+    return True
+
+
+async def replace_run(who: LeaseHolder, run: ActiveRun, request: BrokerRunRequest) -> None:
+    """Finish the interrupted run and reserve the next idempotency key in one fenced transaction."""
+    key = request.idempotency_key
     following = ActiveRun(
         run.room, run.task_id, run.fencing, 0, run.project_key, key, run.repo, adopted=True,
         provider=run.provider, card=run.card, rework=run.rework, pick=run.pick,
         submitter=run.submitter, request=request, extended_at=run.extended_at, lost_run=run.run_id)
     await journal(who, following, "submitting", replaces=run.key)
     run.followed_by = following
-    return True
 
 
 async def without_session(who: LeaseHolder, run: ActiveRun) -> None:

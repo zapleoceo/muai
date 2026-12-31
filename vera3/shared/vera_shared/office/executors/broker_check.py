@@ -10,6 +10,7 @@ from dataclasses import replace
 from datetime import timedelta
 
 from vera_shared.office.executors.broker_continue_lost import without_session
+from vera_shared.office.executors.broker_guard import handover_problem
 from vera_shared.office.executors.broker_journal import journal
 from vera_shared.office.executors.broker_lease import release_run
 from vera_shared.office.executors.broker_marks import CHECKED, UNREAD_MAX_S
@@ -116,6 +117,11 @@ async def locate(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun) -> bool:
         return False
     if run.request is None:
         return await unclear(who, run, "submit: request not stored")
+    if run.request.checkpoint_target:
+        if run.stale or run.retaken or run.submitter not in (None, who.principal):
+            return await unclear(who, run, "checkpoint: assignment changed")
+        if problem := await handover_problem(who, run):
+            return await unclear(who, run, f"checkpoint: {problem}")
     if await unsafe_replay(run.room, run.task_id, run.request, run.card):
         # Do not close the key. A fresh admission checks the worker's grants and selects Astra.
         await release_run(who, run, "open", "checkpoint: повтор требует проверки Astra", "disabled")
