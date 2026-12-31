@@ -10,6 +10,7 @@ import pytest
 from console_kit import client, console_app
 from dashboard.console.finance import (
     balances,
+    bidv,
     budget_agent,
     fx_days,
     fx_sources,
@@ -287,6 +288,17 @@ def test_exact_merchant_reference_beats_nearby_amount_and_keeps_existing_decisio
         said(bank_note, receipt, same=None)])) == {bank_note["id"]: receipt["id"]}
     assert not same_purchase.attached_evidence([receipt], [incoming], same_purchase.Known([
         said(bank_note, receipt, same=False)]))
+    unverified = {**bank_note, "classification": "unverified"}
+    confirmed_account = {**receipt, "account_key": bank_note["account_key"]}
+    assert same_purchase.attached_evidence([confirmed_account], [unverified], same_purchase.Known()) == {
+        bank_note["id"]: receipt["id"]}
+    assert not same_purchase.attached_evidence([receipt], [unverified], same_purchase.Known())
+    assert not same_purchase.attached_evidence([confirmed_account], [unverified, {**unverified, "id": "evt-5-0"}],
+                                               same_purchase.Known())
+    assert not same_purchase.attached_evidence([confirmed_account], [{**unverified, "classification": "declined"}],
+                                               same_purchase.Known())
+    assert not same_purchase.attached_evidence([confirmed_account], [{**unverified, "account_owner": "other"}],
+                                               same_purchase.Known())
 
 
 @pytest.mark.asyncio
@@ -318,6 +330,45 @@ async def test_existing_receipt_absorbs_numbered_bank_evidence_without_second_ex
         assert queue.status_code == 200 and queue.json()["count"] == 0
         response = await c.post(f"{URL}/{bank_key}", json=entry(amount="25", day="2026-12-12", separate=True))
         assert response.status_code == 409
+    assert await st.rows(ledger.STORE) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("received", [datetime(2026, 12, 12, 4), datetime(2027, 1, 9, 4)])
+async def test_unposted_bank_evidence_replaces_weak_options_when_its_date_is_unverified(sqlite_db, monkeypatch, received):
+    monkeypatch.setattr(ledger, "today", lambda: date(2027, 1, 12))
+    async with get_session() as db:
+        receipt = EventRow(source="gmail", account="fixture", source_event_id="weak-options-seller", project="personal",
+                           occurred_at=datetime(2026, 12, 3, 4), triage_status="done",
+                           content_text=f"Total paid: 25.00 USD\nVisa · 2222\nMerchant reference: {NUMBER}",
+                           metadata_={"subject": "Payment receipt", "from": "receipts@example.test"})
+        db.add(receipt)
+        await db.flush()
+        saved = f"evt-{receipt.id}-0"
+    await post(saved, amount="25", day="2026-12-03")
+    stored = await st.require(ledger.STORE, saved)
+    await st.edit(ledger.STORE, saved, stored["rev"], {**stored, "account_key": bidv.fingerprint("fixture", "1111xx2222")})
+    for n in range(5):
+        await post(f"other-charge-{n}", amount="25", day=f"2026-12-0{4 + n % 3}")
+    before = await st.rows(ledger.STORE)
+    async with client(console_app()) as c:
+        queue = (await c.get(URL + "/queue", params={"month": "2026-12"})).json()
+        assert queue["count"] == 1
+        assert set(queue["items"][0]["pair_review"]["options"]) == {f"other-charge-{n}" for n in range(5)}
+        bank_id = await _letter("weak-options-bank",
+                                card("25.00 USD", at="01/11/2026 10:20:30") + f"\nMerchant Reference: {NUMBER}",
+                                CARD, received)
+        bank_key = f"evt-{bank_id}-0"
+        item = await letter_read.proposal(bank_key)
+        assert item["classification"] == "unverified" and item["needs_review"] is True
+        assert await st.find(ledger.STORE, bank_key) is None
+        queue = (await c.get(URL + "/queue", params={"month": "2026-12"})).json()
+        assert queue["count"] == 0 and queue["items"] == []
+        if received.month == 1:
+            january = (await c.get(URL + "/queue", params={"month": "2027-01"})).json()
+            assert january["count"] == 0 and january["items"] == []
+    page = await budget_agent.BudgetAgent.review("2026-12", size=None)
+    assert page["attached"][saved]["evidence"] == [saved, bank_key]
     assert await st.rows(ledger.STORE) == before
 
 
