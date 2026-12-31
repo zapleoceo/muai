@@ -124,6 +124,7 @@ export function widgets(ctx) {
   root.append(asks, load.root, officeMap.root, unified);
 
   let version = 0;
+  let feedData;
   let lastStats = 0;
   let statsTimer = null;
   let rosterVersion = 0;
@@ -201,10 +202,9 @@ export function widgets(ctx) {
     const nodes = executorGroups(entries, rosterData.generated_at, ctx.openExecutor, rosterData.executors);
     patchChildren(groups, nodes.length ? nodes : [h("p", {}, "Сейчас никто не на связи")], true);
   }
-  async function changed() {
+  async function changed({reloadFeed = true} = {}) {
     if (!visible()) return;
     officeMap.refresh();
-    const current = ++version;
     if (!home) {
       // Лента читает входящие сама, поэтому появляется вместе с первым показом стола.
       side.append(inboxFeedWidget(root));
@@ -212,7 +212,8 @@ export function widgets(ctx) {
     }
     else home.refresh({ keepInput: true });
     statsSoon();
-    return updateFeed(current);
+    if (reloadFeed) return updateFeed(++version);
+    if (feedData) paintFeed(feedData);
   }
   /** Первый раз сразу, дальше не чаще STATS_MS. Событие внутри паузы не теряется: чтение будет в её конце. */
   function statsSoon() {
@@ -249,19 +250,23 @@ export function widgets(ctx) {
       }
     }).catch(() => { if (lastStats === id) { inboxSla.fail(); devSla.fail(); } });
   }
+  function paintFeed({items, generated_at}) {
+    const rows = items.map(e => entry(e, ctx));
+    if (!rows.length) rows.push(h("li", { class: "no-activity" }, "Пока нет событий"));
+    const first = events.scrollTop > 4 && [...events.children].find(el =>
+      el.getBoundingClientRect().bottom > events.getBoundingClientRect().top);
+    const top = first && first.getBoundingClientRect().top;
+    patchChildren(events, rows, true);
+    if (first?.isConnected) events.scrollTop += first.getBoundingClientRect().top - top;
+    const note = "На " + clock.format(stamp(generated_at));
+    if (hint.textContent !== note) hint.textContent = note;
+  }
   async function updateFeed(current) {
     try {
-      const { items, generated_at } = await activityFeed(() => api("activity"));
+      const data = await activityFeed(() => api("activity"));
       if (current !== version) return;
-      const rows = items.map(e => entry(e, ctx));
-      if (!rows.length) rows.push(h("li", { class: "no-activity" }, "Пока нет событий"));
-      const first = events.scrollTop > 4 && [...events.children].find(el =>
-        el.getBoundingClientRect().bottom > events.getBoundingClientRect().top);
-      const top = first && first.getBoundingClientRect().top;
-      patchChildren(events, rows, true);
-      if (first?.isConnected) events.scrollTop += first.getBoundingClientRect().top - top;
-      const note = "На " + clock.format(stamp(generated_at));
-      if (hint.textContent !== note) hint.textContent = note;
+      feedData = data;
+      paintFeed(data);
     } catch {
       if (current === version) hint.textContent = "Не обновлено";
       return false;
@@ -281,7 +286,7 @@ export function widgets(ctx) {
   function renamed() {
     if (!visible()) return;
     schedule.refresh();
-    return changed();
+    return changed({reloadFeed: false});
   }
   return {show,changed,renamed,presenceChanged,refreshHub,inboxChanged:()=>officeMap.refresh()};
 }

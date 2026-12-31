@@ -2772,12 +2772,13 @@ async def test_lease_renewal_neither_rereads_nor_marks_the_card_lost(served, chr
     await page.locator("#bar [data-live-status][data-state='online']").wait_for()
     await go(page, "office", "tasks")
     board = view(page, "tasks")
+    # Доска должна получить захват через поток, иначе он может попасть в первый снимок и прийти в поток позже.
+    await board.locator(".board").wait_for()
     held = await tasks.claim(room="main", task_id="T-lease", agent="codex", lease_seconds=900,
                              title="Продлеваемая задача")
     card = board.locator("[data-task='T-lease']")
     await card.wait_for(timeout=15000)
     assert await card.get_attribute("title") == "в работе"
-    await page.wait_for_timeout(1000)
     reads: list[str] = []
     page.on("request", lambda r: reads.append(r.url) if "/api/queue" in r.url else None)
     for _ in range(3):
