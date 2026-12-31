@@ -105,7 +105,7 @@ async def test_connected_agent_keeps_registration_in_its_panel(served, chromium,
     page, problems = await open_console(chromium, served, width)
     page.set_default_timeout(6000)
     await page.route(re.compile(r"/api/agents$"), lambda route: route.fulfill(json=agents))
-    await page.route(re.compile(r"/api/overview$"), lambda route: route.fulfill(json=overview))
+    await page.route(re.compile(r"/api/overview(?:[?]|$)"), lambda route: route.fulfill(json=overview))
     await page.route("**/api/names", lambda route: route.fulfill(json={"claude/acer_office": "Acer_Office"}))
     await page.reload()
     directory = await open_directory(page, "Сверка плана")
@@ -147,7 +147,7 @@ async def test_archived_registrations_stay_findable(served, chromium):
     old = {"reference": "old", "label": "Давний", "principal": "claude", "account": None, "runtime": "CLI",
            "machine": "Asus", "status": "offline", "status_source": "report", "last_seen_at": "2026-11-01T10:00:00",
            "claimed_projects": [], "verified_projects": [], "quota_report": None}
-    await page.route(re.compile(r"/api/overview$"), lambda route: route.fulfill(json={
+    await page.route(re.compile(r"/api/overview(?:[?]|$)"), lambda route: route.fulfill(json={
         "generated_at": "2026-12-16T10:00:00", "flow": [], "sla_days": [], "executors": [], "registrations": [old]}))
     await page.reload()
     directory = await open_directory(page, "давний")
@@ -317,7 +317,7 @@ async def test_desktop_groups_registry_and_opens_passport(served, chromium):
     page, problems = await open_console(chromium, served, 375)
     page.set_default_timeout(5500)
     await page.route("**/api/names", lambda route: route.fulfill(json={"claude/acer_office": "Acer_Office"}))
-    await page.route(re.compile(r"/api/overview$"), lambda route: route.fulfill(json={
+    await page.route(re.compile(r"/api/overview(?:[?]|$)"), lambda route: route.fulfill(json={
         "executors": work, "registrations": records, "generated_at": at, "flow": [], "sla_days": [],
     }))
     await page.reload()
