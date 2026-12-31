@@ -9,7 +9,7 @@ const WAIT = 12_000, INBOX_WAIT = 15_000, BACKOFF = 15_000, REREAD = 60_000;
 // Чуть меньше двух шагов таймера: иначе полное чтение доски приходилось бы на третий.
 const BOARD_REREAD = 55_000;
 // Первое открытие: по этим ответам сцена уже полна, остальное читается следом, но ждёт не дольше предела.
-const FIRST = ["board", "agents", "overview", "inbox"], FIRST_WAIT = 3_000;
+const FIRST = ["board", "agents", "overview"], FIRST_WAIT = 3_000;
 
 function withDeadline(promise,wait=WAIT) {
   let timer;
@@ -60,7 +60,7 @@ export function officeReads(s,{shown,draw,settle,talked}) {
       else if([401,403].includes(error?.status))delete data.inbox;
       else if(data.inbox)data.inbox.failed=true;
     }
-    s.inboxRequest=null; arrived("inbox");
+    s.inboxRequest=null; settled.add("inbox");
     if(shown())draw();
   }
   async function refresh(force=false) {
