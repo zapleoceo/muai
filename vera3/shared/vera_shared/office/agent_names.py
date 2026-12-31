@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 from vera_shared.office.agent_topics import from_label, from_session
 
@@ -108,6 +109,7 @@ def _permanent(principal: str, session: str) -> str:
     return ""
 
 
+@lru_cache(maxsize=8192)  # чистое правило над строками: экраны спрашивают одни и те же имена на каждом чтении
 def agent_name(principal: str | None, session: str | None = None, label: str | None = None,
                *places: str | None) -> str:
     """Одно правило для экранов, уведомлений и истории. Коды, даты и номера сессий в имя не попадают."""

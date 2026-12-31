@@ -93,7 +93,7 @@ async def _unfinished(page: list, cutoff: str, *, historical: bool = False) -> l
         else:
             # A task can be archived or carry only the original key. Do not offer a duplicate.
             denied = await _linked_ids(db, {ident for ident, job, receipt in page if not job and not receipt})
-    inputs = {row["id"]: row for row in await repo.events(ids=[p[0] for p in page if p[0] not in denied])}
+    inputs = {row["id"]: row for row in await repo.events(ids=[p[0] for p in page if p[0] not in denied], text=False)}
     chats = await repo.work_chats()
     linked = await repo.existing(list(inputs))
     found = []

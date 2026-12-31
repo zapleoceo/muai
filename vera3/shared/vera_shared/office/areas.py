@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Literal
 
 from sqlalchemy import Row
@@ -73,8 +74,12 @@ class AreaRules:
 
 def load_rules() -> AreaRules:
     """Списки читаются при каждом запросе: смена env не требует перезапуска кода."""
-    projects = _listed(flags.text(WORK_PROJECTS_ENV), WORK_PROJECTS)
-    hosts = _listed(flags.text(WORK_HOSTS_ENV), WORK_HOSTS)
+    return _rules(flags.text(WORK_PROJECTS_ENV), flags.text(WORK_HOSTS_ENV))
+
+
+@lru_cache(maxsize=8)  # экран спрашивает правила на каждую строку, а меняются они только вместе с env
+def _rules(raw_projects: str, raw_hosts: str) -> AreaRules:
+    projects, hosts = _listed(raw_projects, WORK_PROJECTS), _listed(raw_hosts, WORK_HOSTS)
     return AreaRules(frozenset(_key(p) for p in projects), tuple(h.casefold() for h in hosts))
 
 

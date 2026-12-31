@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from dashboard.console import task_estimate as estimates
 from dashboard.console.queue_changes import queue_changes
 from dashboard.console.queue_view import board_view
-from dashboard.console.task_estimate import task_estimate
+from dashboard.console.task_estimate import task_estimate, with_forecasts
 from mcp.server.mcpserver.exceptions import ToolError
 from vera_mcp import short_task_update
 from vera_shared.db.models_console import ConsoleStudioItemRow
@@ -254,6 +256,27 @@ async def test_remaining_work_does_not_turn_a_wait_deadline_into_a_forecast(sqli
         event(900, "claimed", estimate_hours=1.0, previous_estimate_hours=None), *ran(900, 1),
         event(0, "waiting", until_seconds=7200))
     assert result.ready_at is None and result.remaining_seconds > 0
+
+
+@pytest.mark.parametrize(("extra", "build"), [
+    ({}, 1), ({"status": "blocked"}, 0), ({"waiting_until": NOW + timedelta(hours=1)}, 0),
+    ({"waiting_decision_owner": "owner"}, 0), ({"lease_until": ago(5)}, 0), ({"status": "done"}, 0)])
+async def test_the_forecast_equals_the_estimate_of_the_card_and_skips_cards_without_it(sqlite_db, monkeypatch, extra, build):
+    built = []
+    monkeypatch.setattr(estimates, "timeline", lambda *a, real=estimates.timeline: built.append(1) or real(*a))
+    row = card(lease_holder="dot", **{"lease_until": NOW + timedelta(hours=2), **extra})
+    expected = (await view(sqlite_db, row, event(900, "claimed", estimate_hours=1.0, previous_estimate_hours=None),
+                           *ran(890, 10))).ready_at
+    async with sqlite_db() as db:
+        db.add(RoomTaskRow(room="main", task_id="plain", created_by="dot", status="in_progress", estimate_hours=1.0,
+                           lease_holder="dot", lease_until=NOW + timedelta(hours=2)))
+    async with sqlite_db() as db:
+        rows = [await db.get(RoomTaskRow, ("main", key)) for key in ("est", "plain")]
+    items = [SimpleNamespace(board_stage="work", holder=True, forecast_at=None) for _ in rows]
+    built.clear()
+    await with_forecasts(items, rows, NOW)
+    assert [item.forecast_at for item in items] == [expected, None] and (expected is not None) == bool(build)
+    assert len(built) == build  # у карточки без записанной оценки отрезки не строятся
 
 
 async def test_forecast_is_shared_by_the_board_and_its_delta(sqlite_db):
