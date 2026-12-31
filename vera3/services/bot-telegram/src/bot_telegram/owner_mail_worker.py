@@ -10,7 +10,7 @@ from typing import Any
 
 from aiogram.client.session.middlewares.base import BaseRequestMiddleware
 from aiogram.exceptions import TelegramRetryAfter
-from aiogram.methods import SendMessage
+from aiogram.methods import EditMessageText, SendMessage
 from vera_shared.inbox import alarm
 from vera_shared.owner_mail import box
 from vera_shared.timeutil import utc_naive_now
@@ -29,7 +29,7 @@ class SharedPause(BaseRequestMiddleware):
 
     async def __call__(self, make_request: Any, bot: Any, method: Any) -> Any:
         left = (self.until - self.clock()).total_seconds()
-        if isinstance(method, SendMessage) and left > 0:
+        if isinstance(method, (SendMessage, EditMessageText)) and left > 0:
             raise TelegramRetryAfter(method=method, message="shared pause", retry_after=math.ceil(left))
         try:
             return await make_request(bot, method)
@@ -52,7 +52,10 @@ async def deliver_due(send: Send, now: datetime) -> int:
             break
         receipt, error = None, None
         try:
-            receipt = await send(mail.html, mail.plain, **({"reply_to": mail.reply_to} if mail.reply_to else {}))
+            options = {"reply_to": mail.reply_to} if mail.reply_to else {}
+            if mail.edit_id:
+                options["edit_id"] = mail.edit_id
+            receipt = await send(mail.html, mail.plain, **options)
             sent += 1
         except Exception as exc:
             error = exc

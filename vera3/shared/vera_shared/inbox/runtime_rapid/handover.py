@@ -22,6 +22,7 @@ from vera_shared.inbox.runtime_rapid.alarm_context import describe_alarm, descri
 from vera_shared.inbox.runtime_rapid.alarm_facts import alarm_facts
 from vera_shared.inbox.runtime_rapid.mark_read_gate import _PROVIDER_DONE, _receipt
 from vera_shared.ingest.envelope import parse_content
+from vera_shared.office import chat_answer
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.owner_task import keep_request
@@ -35,9 +36,11 @@ OWNER, ALARM, ALARM_REVIEW, NO_DEPARTMENT = "owner", "alarm", "alarm_review", "n
 NOTE = "отдел не нашёлся"
 # Only DOT and Duet may take a card of this project (room.personal.private_recipient).
 ALARM_WINDOW = timedelta(days=1)
-_TITLES = {OWNER: "Нужно решение", ALARM: "Тревога", ALARM_REVIEW: "Проверка сигнала",
+VERIFY = "verify_answer"
+_TITLES = {VERIFY: "Проверка ответа", OWNER: "Нужно решение", ALARM: "Тревога", ALARM_REVIEW: "Проверка сигнала",
            NO_DEPARTMENT: "Отдел не нашёлся"}
 _STEPS = {
+    VERIFY: chat_answer.REVIEW,
     OWNER: "Решить, что делать. Если без владельца нельзя, задать ему один вопрос в этой карточке.",
     ALARM: "Проверить тревогу. Владелец уже получил сообщение в Telegram. Записать, что это было.",
     ALARM_REVIEW: "Проверить исходное сообщение. Модель заметила возможную угрозу, подтверждения нет. "
@@ -173,6 +176,8 @@ async def outcome(db: AsyncSession, ticket: Row, row: Row, result: Row, route: s
     # An open question still waits for the owner. After an answer nobody asks the owner again.
     if route != "ask" or not row.get("owner_answer") and await db.get(Item, (QUESTION, str(row["id"]))):
         return None
+    if result.get("_verify_answer") and chat_answer.target(row["source"], row.get("meta")):
+        return VERIFY
     choice = row.get("_project_choice")
     unknown = (row.get("_unplaced") or (result.get("_dispatcher") or {}).get("by") == _NO_PROJECT
                or bool(choice) and choice.reason == "unknown_project")
@@ -214,7 +219,7 @@ async def open_card(db: AsyncSession, row: Row, result: Row, kind: str) -> str:
     key = f"vera-inbox-{ident}"
     project = result.get("project")
     brief = context.brief(result.get("question") or "") or context.brief(result.get("brief") or "")
-    step = f"{_STEPS[kind]} Источник: https://my.zapleo.com/#event:{ident}."
+    step = f"{_STEPS[kind]} [Источник](https://my.zapleo.com/#event:{ident})."
     if project and project != PRIVATE:
         step += f" Проект: {project}."
     if row.get("owner_answer"):
@@ -229,11 +234,14 @@ async def open_card(db: AsyncSession, row: Row, result: Row, kind: str) -> str:
         db, room=room, task_id=key, agent="office_dashboard",
         title=f"{_TITLES[kind]} · {NAMES[channel(row['source'])]} · №{ident}", project=PRIVATE,
         priority=1 if kind in (ALARM, ALARM_REVIEW) or is_urgent(row, result) or result["importance"] >= 70 else 2, auto_pickup=True,
-        responsible=SERVER_DISPATCHER, next_action=step, refs=[{"kind": "event", "ref": str(ident)}])
+        responsible="DOT" if kind == VERIFY else SERVER_DISPATCHER, next_action=step,
+        refs=[{"kind": "event", "ref": str(ident)}])
     if created:
         await record_event(db, room=room, task_id=key, kind="metadata_updated", agent="office_dashboard",
                            source_kind="service", text=_TITLES[kind], data=facts(kind))
         await keep_request(db, room, key, ident)
+        if kind == VERIFY:
+            await chat_answer.note_preview(db, key, row["meta"])
     elif not any(ref.get("kind") == "event" and ref.get("ref") == str(ident) for ref in card.get("refs") or []):
         raise ValueError("inbox task id conflict")
     return key
