@@ -24,7 +24,7 @@ from vera_shared.office.auto_release import (
     RETURN_AUTHOR,
 )
 from vera_shared.office.auto_release.config import Pull, Rule, rule_for
-from vera_shared.office.auto_release.pulls import pulls_of, submitted_pull
+from vera_shared.office.auto_release.pulls import deployed_pulls, pulls_of, submitted_pull
 from vera_shared.office.auto_release.words import (
     NEXT_STEP,
     RETURN,
@@ -161,12 +161,13 @@ async def _handed(s: AsyncSession, room: str, *only: Any) -> list[tuple[Task, Pu
     ended = select(func.max(end.id)).where(
         end.room == Task.room, end.task_id == Task.task_id, end.kind.in_(HAND_IN_ENDS)).correlate(Task).scalar_subquery()
     submitted = and_(Event.kind == "metadata_updated", Event.data["action"].as_string() == HAND_IN)
-    rows = await s.execute(select(Task, Event).join(
+    rows = (await s.execute(select(Task, Event).join(
         Event, and_(Event.room == Task.room, Event.task_id == Task.task_id)).where(
         Task.room == room, or_(Event.kind == "review", submitted), Event.id > func.coalesce(ended, 0),
         or_(and_(Task.status.in_(HELD_STATUSES), Task.lease_holder.is_not(None), Task.lease_holder != NAME),
             and_(Task.status == OPEN, Task.lease_holder.is_(None))),  # аренда кончилась, сдача осталась
-        *only).order_by(Event.id))
+        *only).order_by(Event.id))).all()
+    deployed = await deployed_pulls(s, room, {row.task_id for row, _ in rows})
     found: dict[str, tuple[Task, Pull, Event]] = {}
     before: dict[str, list[Pull]] = {}
     for row, event in rows:
@@ -175,7 +176,7 @@ async def _handed(s: AsyncSession, room: str, *only: Any) -> list[tuple[Task, Pu
             pull = next((p for p in pulls_of(row.refs)[-1:] if p not in before.get(row.task_id, ())), None)
         elif pull := submitted_pull(row, event.data):
             before[row.task_id] = pulls_of(event.data.get("refs"))
-        if pull and not is_personal(row):
+        if pull and (row.task_id, *pull) not in deployed and not is_personal(row):
             found[row.task_id] = row, pull, event
     return list(found.values())
 
