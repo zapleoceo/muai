@@ -84,7 +84,7 @@ async def vera_hub_login(body: LoginBody, request: Request) -> dict[str, str]:
     row = next((u for u in await list_upstreams() if u.id == body.id and u.auth_kind == "oauth"), None)
     if row is None:
         raise HTTPException(404, "Нет коннектора со входом через браузер")
-    meta = oauth.is_meta_ads(row.url)
+    meta = oauth.is_meta_ads_target(row.url)
     if body.meta_app_id and not meta:
         raise HTTPException(422, "Meta App ID доступен только для официального сервера Meta Ads")
     name, back = login_secret(row.id), redirect_uri()
@@ -197,7 +197,8 @@ async def vera_hub_login_return(request: Request) -> HTMLResponse:
         if error.reason == "search_console_property":
             return _page("Вход не выполнен", "Этот аккаунт не подтвердил доступ к выбранному свойству.", 422)
         return _page("Вход не выполнен", "Сервер входа не подтвердил доступ. Начните вход заново.", 502)
-    login_generation = generation + 1 if oauth.is_meta_ads(pending["url"]) else None
+    scoped_login = pending.get("google_search") or oauth.is_meta_ads_target(pending["url"])
+    login_generation = generation + 1 if scoped_login else None
     if not await save_grant(upstream_id, pending["url"], grant, login_generation=login_generation):
         return _page("Вход не выполнен", "Настройки коннектора изменились. Начните вход заново.", 409)
     return _done(server.scopes, grant)

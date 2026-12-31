@@ -391,3 +391,24 @@ async def test_registration_refusal_has_safe_stage_and_status(issuer, status, co
             await oauth.register_client(http, server, "https://vera.example/callback")
     assert (caught.value.reason, caught.value.stage, caught.value.status) == (reason, "registration", status)
     assert "SECRET-LEAK" not in str(caught.value)
+
+
+async def test_meta_target_query_still_rejects_an_old_overbroad_grant(fake):
+    url = oauth.META_ADS_URL + "?client=synthetic"
+    uid = await save_upstream(UpstreamSpec(**(SPEC | {"url": url})))
+    grant = fake.grant(resource=oauth.META_ADS_URL, scope="ads_management",
+                       renew_at=int(time.time()) + 3600)
+    assert await save_grant(uid, url, grant)
+
+    def unexpected_request(request: httpx.Request) -> httpx.Response:
+        pytest.fail("The invalid Meta grant must be rejected before any HTTP request")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(unexpected_request)) as http:
+        registry = Registry(http=http)
+        try:
+            with pytest.raises(UpstreamError, match="sign-in required"):
+                await _call(registry)
+            await check_all(registry, Catalog(registry))
+            assert connector_view(await _row())["state"] == "no_secret"
+        finally:
+            await registry.close()

@@ -12,7 +12,7 @@ from vera_shared.hub.names import PROJECTS
 from vera_shared.hub.repo_categories import list_categories
 from vera_shared.hub.repo_upstreams import list_upstreams
 from vera_shared.hub.spec import needs_secret
-from vera_shared.hub.upstream_oauth import is_meta_ads
+from vera_shared.hub.upstream_oauth import is_meta_ads_target
 
 OTHER = {"id": "other", "title": "Без категории"}
 NOT_CHECKED = "ещё не проверялся"
@@ -44,7 +44,8 @@ def connector_state(row: HubUpstreamRow) -> tuple[str, str]:
         if row.auth_kind == "oauth":
             return "no_secret", LOGIN_AGAIN if row.last_ok_at else LOGIN
         return "no_secret", ""
-    if row.auth_kind == "oauth" and is_meta_ads(row.url) and row.health_error == "down: sign-in required":
+    if (row.auth_kind == "oauth" and is_meta_ads_target(row.url)
+            and row.health_error == "down: sign-in required"):
         return "no_secret", LOGIN_AGAIN
     if (row.transport == "stdio" and not row.command) or (
             row.transport == "http" and not row.url and row.auth_kind != "url"):

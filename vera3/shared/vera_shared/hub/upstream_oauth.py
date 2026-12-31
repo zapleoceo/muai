@@ -92,7 +92,8 @@ def _covers(resource: str, url: str) -> bool:
 
 async def discover(http: httpx.AsyncClient, url: str, *, meta_public: bool = False) -> AuthServer:
     """Сервер входа для адреса MCP: сначала метаданные ресурса, без них — сам сервер MCP."""
-    if meta_public and not is_meta_ads(url):
+    meta_ads = is_meta_ads_target(url)
+    if meta_public and not meta_ads:
         raise OAuthError("unsupported", stage="discovery")
     parts = urlsplit(_https(url))
     origin, path = f"{parts.scheme}://{parts.netloc}", parts.path.rstrip("/")
@@ -102,7 +103,6 @@ async def discover(http: httpx.AsyncClient, url: str, *, meta_public: bool = Fal
     if resource and not (isinstance(resource, str) and _covers(resource, url)):
         raise OAuthError("issuer")
     issuer = _https(next(iter(_strings(protected.get("authorization_servers"))), origin))
-    meta_ads = parts.hostname == "mcp.facebook.com" and path == "/ads"
     if meta_ads and (issuer.rstrip("/") != META_ADS_ISSUER or resource.rstrip("/") != META_ADS_URL):
         raise OAuthError("issuer")
     base = urlsplit(issuer)
@@ -141,7 +141,18 @@ async def discover(http: httpx.AsyncClient, url: str, *, meta_public: bool = Fal
         iss_required=meta.get("authorization_response_iss_parameter_supported") is True)
 
 
+def is_meta_ads_target(url: str) -> bool:
+    """Classify the configured endpoint with the same host and path as discovery."""
+    try:
+        parts = urlsplit(url)
+        return (parts.scheme == "https" and parts.hostname == "mcp.facebook.com"
+                and parts.path.rstrip("/") == "/ads")
+    except ValueError:
+        return False
+
+
 def is_meta_ads(url: str) -> bool:
+    """The granted resource must match the canonical Meta Ads audience."""
     return url in (META_ADS_URL, META_ADS_URL + "/")
 
 

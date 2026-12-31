@@ -6,8 +6,10 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_hub import HubUpstreamRow
 from vera_shared.hub.names import SEARCH_CONSOLE, HubNameError
+from vera_shared.hub.repo_oauth import discard_pending_login
 from vera_shared.hub.secrets import seal
 from vera_shared.hub.spec import UpstreamSpec, takes_key
+from vera_shared.hub.upstream_oauth import is_meta_ads_target
 from vera_shared.timeutil import utc_naive_now
 
 
@@ -61,6 +63,10 @@ async def forget_secret(upstream_id: int) -> None:
         row = await session.get(HubUpstreamRow, upstream_id, with_for_update=True)
         if row is None:
             raise LookupError(f"upstream {upstream_id} not found")
+        if row.auth_kind == "oauth" and (
+            f"{row.project}/{row.slug}" == SEARCH_CONSOLE or is_meta_ads_target(row.url)
+        ):
+            await discard_pending_login(session, row.id)
         row.secret_enc, row.updated_at = None, utc_naive_now()
 
 

@@ -1,6 +1,7 @@
 """The separate Google grant is stored only after consent and a matching property read."""
 from __future__ import annotations
 
+import asyncio
 from urllib.parse import parse_qs
 
 import httpx
@@ -121,6 +122,33 @@ async def test_missing_registered_client_does_not_attempt_discovery(google, monk
     async with client(console_app()) as owner:
         result = await owner.post(START, json={"id": 1})
     assert result.status_code == 422 and google.calls == []
+
+
+async def test_new_search_console_consent_fences_an_older_exchanged_callback(google, monkeypatch):
+    exchanged, finish = asyncio.Event(), asyncio.Event()
+    verify = hub_login.hub_google_search.verify_property
+
+    async def pause_first(http, url, grant):
+        await verify(http, url, grant)
+        if grant["refresh"] == "fake-refresh":
+            exchanged.set()
+            await finish.wait()
+
+    monkeypatch.setattr(hub_login.hub_google_search, "verify_property", pause_first)
+    async with client(console_app()) as owner:
+        first = await _begin(owner)
+        delayed = asyncio.create_task(owner.get(BACK, params={"state": first["state"], "code": "first"}))
+        try:
+            await asyncio.wait_for(exchanged.wait(), timeout=5)
+            google.refresh = "new-refresh"
+            second = await _begin(owner)
+            assert (await owner.get(BACK, params={"state": second["state"], "code": "second"})).status_code == 200
+            saved = await _grant()
+            assert saved is not None and open_grant(saved)["refresh"] == "new-refresh"
+        finally:
+            finish.set()
+            old = await delayed
+        assert old.status_code == 409 and await _grant() == saved
 
 
 async def test_refresh_rejects_a_wider_grant_and_ignores_retargeted_property(google):

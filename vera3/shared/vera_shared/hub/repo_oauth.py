@@ -5,14 +5,16 @@ import json
 from typing import Any
 
 import httpx
+from cryptography.fernet import InvalidToken
 from sqlalchemy import update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import allow_longer, get_session
 from vera_shared.db.models_console import ConsoleSecretRow
 from vera_shared.db.models_hub import HubUpstreamRow
 from vera_shared.hub.names import SEARCH_CONSOLE
 from vera_shared.hub.search_console import validate_google_search_grant
-from vera_shared.hub.secrets import seal, unseal
+from vera_shared.hub.secrets import HubKeyMissing, seal, unseal
 from vera_shared.hub.upstream_oauth import OAuthError, refresh_grant
 from vera_shared.timeutil import utc_naive_now
 
@@ -31,6 +33,27 @@ def login_secret(upstream_id: int) -> str:
 
 def open_grant(stored: str) -> dict[str, Any]:
     return json.loads(unseal(stored))
+
+
+async def discard_pending_login(session: AsyncSession, upstream_id: int) -> None:
+    """Revoke a pending or already exchanged login while holding the upstream lock."""
+    login = await session.get(ConsoleSecretRow, login_secret(upstream_id), with_for_update=True)
+    if login is None:
+        return
+    login.generation += 1
+    login.updated_at = utc_naive_now()
+    if not login.value_enc:
+        return
+    try:
+        stored = open_grant(login.value_enc)
+        if not isinstance(stored, dict):
+            raise ValueError("Invalid OAuth login state")
+        if "pending" in stored:
+            del stored["pending"]
+            login.value_enc = seal(json.dumps(stored))
+    except (InvalidToken, HubKeyMissing, ValueError):
+        login.value_enc = None
+        login.verified_at = None
 
 
 async def save_grant(upstream_id: int, url: str, grant: dict[str, Any], *,

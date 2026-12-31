@@ -10,7 +10,12 @@ import httpx
 from cryptography.fernet import InvalidToken
 from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.hub.repo_oauth import LoginRequired, renew_grant
-from vera_shared.hub.upstream_oauth import OAuthError, is_meta_ads, meta_read_scope
+from vera_shared.hub.upstream_oauth import (
+    OAuthError,
+    is_meta_ads,
+    is_meta_ads_target,
+    meta_read_scope,
+)
 
 from vera_hub.errors import UpstreamError
 
@@ -26,7 +31,7 @@ class OAuthToken:
                  expected_url: str | None = None, url: str = "") -> None:
         self._id, self._grant, self._http = upstream_id, grant, http
         self._expected_url = expected_url
-        self._meta_ads = is_meta_ads(url)
+        self._meta_ads = is_meta_ads_target(url)
         self._task: asyncio.Task[str] | None = None
         self._retry_at = 0.0
 

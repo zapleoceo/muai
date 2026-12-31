@@ -144,6 +144,49 @@ async def test_meta_registration_refusal_explains_required_setup(fake, monkeypat
     assert len(await list_upstreams()) == 1
 
 
+async def test_forget_fences_pending_and_already_exchanged_meta_callbacks(fake, monkeypatch):
+    exchanged, finish = asyncio.Event(), asyncio.Event()
+    await save_upstream(UpstreamSpec(**(SPEC | {"url": oauth.META_ADS_URL})), 1)
+    server = oauth.AuthServer(oauth.META_ADS_ISSUER, "https://www.facebook.com/v27.0/dialog/oauth",
+                              "https://graph.facebook.com/v27.0/oauth/access_token", "", "none",
+                              oauth.META_ADS_READ_SCOPES, oauth.META_ADS_URL)
+    fake.issuer = server.issuer
+
+    async def discover(http, url, *, meta_public):
+        assert url == oauth.META_ADS_URL and meta_public
+        return server
+
+    async def exchange(http, auth_server, registered, code, verifier):
+        assert auth_server.resource == oauth.META_ADS_URL and registered["method"] == "none"
+        grant = fake.grant(resource=auth_server.resource, scope=" ".join(auth_server.scopes), client=registered)
+        if code == "delayed":
+            exchanged.set()
+            await finish.wait()
+        return grant
+
+    monkeypatch.setattr(oauth, "discover", discover)
+    monkeypatch.setattr(oauth, "exchange_code", exchange)
+
+    async with client(console_app()) as owner:
+        started = await owner.post(START, json={"id": 1, "meta_app_id": "12345"})
+        assert started.status_code == 200
+        assert (await owner.get(BACK, params=fake.approve(started.json()["url"]))).status_code == 200
+        pending = fake.approve(await _begin(owner))
+        assert await _secret() is not None
+        assert (await owner.post(f"{PREFIX}/hub/upstream/forget", json={"id": 1})).status_code == 200
+        assert (await owner.get(BACK, params=pending)).status_code == 403
+
+        # Forget retains the public App ID. A fresh attempt still must not survive a second revoke.
+        back = fake.approve(await _begin(owner)) | {"code": "delayed"}
+        delayed = asyncio.create_task(owner.get(BACK, params=back))
+        try:
+            await asyncio.wait_for(exchanged.wait(), timeout=5)
+            assert (await owner.post(f"{PREFIX}/hub/upstream/forget", json={"id": 1})).status_code == 200
+        finally:
+            finish.set()
+            old = await delayed
+        assert old.status_code == 409 and await _secret() is None
+
 
 async def test_meta_app_id_reconnect_skips_registration_and_fences_previous_callback(fake, monkeypatch):
     first_exchange, finish_first = asyncio.Event(), asyncio.Event()
