@@ -2570,3 +2570,14 @@ DISTINCT авторов Telegram-групп и суточный расход. П
 Browser-only tests must import Playwright inside the test or browser fixture, so
 unit collection remains available on runners without the browser dependency.
 The names-late console test follows the same import boundary as stats-pause.
+
+### Подготовка exact reuse при ready
+
+Проверка метаданных source proof подготовлена отдельно от включения reuse.
+Она требует собственный PR того же workflow, успешные завершённые run и его
+текущий attempt, совпадение независимо полученных merge/base/head/tree и два
+однозначных непросроченных artifact receipt, привязанных к source run.
+Поздний красный или отменённый run, новый attempt и сдвиг master запрещают reuse.
+Эта проверка ещё не подключена к workflow и сама не разрешает пропуск заданий:
+потребителям предстоит проверить содержимое receipts, все обязательные jobs и
+повторно получить source proof перед выпуском. Ready пока выполняет штатный CI.
