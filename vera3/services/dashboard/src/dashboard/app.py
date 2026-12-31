@@ -36,6 +36,7 @@ from dashboard.room_oauth_routes import router as room_oauth_router
 from dashboard.session_check import SessionCheck
 from dashboard.slack_connect import router as slack_connect_router
 from dashboard.source_actions import router as source_actions_router
+from dashboard.stepan_demo import router as stepan_demo_router
 from dashboard.tasks_owner_routes import router as tasks_owner_router
 from dashboard.telegram_login import router as telegram_login_router
 from dashboard.voice_command_routes import router as voice_command_router
@@ -74,7 +75,7 @@ for router in (
     auth_router, assets_router, entities_router, gmail_oauth_router,
     telegram_login_router, slack_connect_router, source_actions_router,
     room_oauth_router, tasks_owner_router, office_hourly_router, office_files_router,
-    office_guards_router, office_agents_router, voice_command_router,
+    office_guards_router, office_agents_router, voice_command_router, stepan_demo_router,
 ):
     app.include_router(router)
 
