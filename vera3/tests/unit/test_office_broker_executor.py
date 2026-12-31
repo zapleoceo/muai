@@ -141,6 +141,22 @@ def test_old_broker_cannot_admit_kimi_even_with_capacity() -> None:
     assert seen.free == 0
 
 
+@pytest.mark.parametrize(("mode", "kimi_enabled"), [("off", False), ("shadow", True), ("on", True)])
+async def test_runner_requires_a_resource_gate_for_kimi(sqlite_db, monkeypatch, mode, kimi_enabled) -> None:
+    from vera_shared.office.executors import broker_runner
+    from vera_shared.office.executors.broker_scale import ScaleBoard
+    from vera_shared.office.executors.broker_scale_settings import ScaleSettings
+
+    monkeypatch.setenv("OFFICE_BROKER_EXECUTORS",
+                       "broker-codex=codex:gpt-6.1-sol@owner/5,"
+                       "broker-opencode-kimi=opencode:kimi-k3.1-pro@owner/1")
+    monkeypatch.setattr(broker_runner, "configured_access", lambda: SyntheticAccess())
+    runner = broker_runner.BrokerExecutors(FakeBroker, board=ScaleBoard(ScaleSettings(mode=mode)))
+    executors = await runner.reconcile()
+    assert ("broker-opencode-kimi" in executors) is kimi_enabled
+    assert executors["broker-codex"].worker.max_parallel == 5
+
+
 async def test_sixteen_slots_are_available_to_both_worker_kinds() -> None:
     workers = parse_workers(
         "broker-codex=codex:gpt-6.1-sol@one/5,broker-capped=codex:gpt-6.1-sol@two/9,"
