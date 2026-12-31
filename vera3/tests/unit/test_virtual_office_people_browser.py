@@ -113,10 +113,10 @@ def _routes(count=len(NAMES), down=(), moves=None, twin=False):
     async def failed(route):
         await route.fulfill(status=503, json={"detail": "Синтетический сбой"})
 
-    answers = {"**/console/api/names": names, "**/console/api/agents": agents, "**/console/api/overview": overview,
+    answers = {"**/console/api/names": names, "**/console/api/agents*": agents, "**/console/api/overview*": overview,
                "**/console/api/agents/activity": activity, "**/console/api/queue/board": board,
                "**/console/api/queue/changes*": no_changes}
-    return {pattern: failed if pattern.rsplit("/", 1)[1] in down else answer for pattern, answer in answers.items()}
+    return {pattern: failed if pattern.rsplit("/", 1)[1].rstrip("*") in down else answer for pattern, answer in answers.items()}
 
 
 OVERLAPS = """office => {
@@ -228,7 +228,7 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
 async def test_passport_opens_while_other_parts_are_silent(served, chromium):
     """Паспорт ждёт только ту часть, где лежит запись: сессия в Офисе, должность в списке должностей."""
     routes, silent, roles = _routes(), asyncio.Event(), asyncio.Event()
-    base = routes["**/console/api/agents"]
+    base = routes["**/console/api/agents*"]
 
     async def agents(route):
         async def answer(json):
@@ -242,7 +242,7 @@ async def test_passport_opens_while_other_parts_are_silent(served, chromium):
                 await route.continue_()
         return handler
 
-    routes |= {"**/console/api/agents": agents, "**/console/api/agents/roles": held(roles)}
+    routes |= {"**/console/api/agents*": agents, "**/console/api/agents/roles": held(roles)}
     routes |= {re.compile(rf"/console/api/{part}(\?|$)"): held(silent)
                for part in ("finance/financier", "sniffer/chain", "vera/hub/admin")}
     page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": routes})
@@ -350,7 +350,7 @@ async def test_free_needs_fresh_sessions_and_an_empty_office_says_so(served, chr
 async def test_only_the_live_signal_names_a_state_and_silence_shows_the_last_trace(served, chromium):
     """Карточка в работе не доказывает, что исполнитель работает. Без сигнала видны последнее действие и время."""
     routes, silent = _routes(), {4: "unknown", 7: "offline"}
-    base = routes["**/console/api/overview"]
+    base = routes["**/console/api/overview*"]
 
     async def overview(route):
         async def answer(json):
@@ -359,7 +359,7 @@ async def test_only_the_live_signal_names_a_state_and_silence_shows_the_last_tra
             await route.fulfill(json=json)
         await base(type("Relay", (), {"fulfill": staticmethod(answer)}))
 
-    routes["**/console/api/overview"] = overview
+    routes["**/console/api/overview*"] = overview
     page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": routes})
     try:
         office = page.locator("#launcher .vo-office")
@@ -397,7 +397,7 @@ async def test_only_the_live_signal_names_a_state_and_silence_shows_the_last_tra
 async def test_quiet_office_still_shows_who_works_with_whom_and_whose_limit_is_out(served, chromium):
     """Линия стоит на месте и в тихое время. С исчерпанным лимитом исполнитель не «свободен»."""
     routes = _routes()
-    base = routes["**/console/api/agents"]
+    base = routes["**/console/api/agents*"]
 
     async def agents(route):
         async def answer(json):
@@ -421,7 +421,7 @@ async def test_quiet_office_still_shows_who_works_with_whom_and_whose_limit_is_o
             move(2, "T-8", lead, {"agent": "codex", "session": "Codex-A"}),
             move(3, "T-1", duet, lead)]})
 
-    routes |= {"**/console/api/agents": agents, "**/console/api/agents/activity": activity}
+    routes |= {"**/console/api/agents*": agents, "**/console/api/agents/activity": activity}
     page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": routes})
     try:
         office = page.locator("#launcher .vo-office")
@@ -565,8 +565,8 @@ async def test_board_moves_a_card_while_the_overview_is_still_old(served, chromi
             await route.fulfill(json=json)
         await base(type("Relay", (), {"fulfill": staticmethod(answer)}))
 
-    base = routes["**/console/api/overview"]
-    routes |= {"**/console/api/queue/board": board, "**/console/api/overview": overview}
+    base = routes["**/console/api/overview*"]
+    routes |= {"**/console/api/queue/board": board, "**/console/api/overview*": overview}
     page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": routes})
     try:
         people = page.locator("#launcher .vo-office .vo-hall .vo-person")
@@ -622,7 +622,7 @@ async def test_unknown_is_never_shown_as_confirmed(served, chromium, fault):
             await answer(type("Relay", (), {"fulfill": staticmethod(fulfill), "request": route.request}))
         return handler
 
-    routes = {pattern: spoiled("inbox" if answer is inbox else pattern.split("/api/")[1], answer)
+    routes = {pattern: spoiled("inbox" if answer is inbox else pattern.split("/api/")[1].rstrip("*"), answer)
               for pattern, answer in routes.items()}
 
     async def no_delta(route):
@@ -706,7 +706,7 @@ async def test_unknown_is_never_shown_as_confirmed(served, chromium, fault):
 
 async def test_open_panel_follows_the_holder_when_the_registry_answers(served, chromium):
     routes, answered = _routes(), asyncio.Event()
-    late = routes["**/console/api/overview"]
+    late = routes["**/console/api/overview*"]
 
     async def overview(route):
         if answered.is_set():
@@ -714,7 +714,7 @@ async def test_open_panel_follows_the_holder_when_the_registry_answers(served, c
         else:
             await route.fulfill(status=503, json={"detail": "Синтетический сбой"})
 
-    routes["**/console/api/overview"] = overview
+    routes["**/console/api/overview*"] = overview
     page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": routes})
     try:
         office = page.locator("#launcher .vo-office")
@@ -815,7 +815,7 @@ async def test_role_portraits_require_actual_receipts(served, chromium, kind, mo
         activity = [role("secretary", model), role("translator", model)] if kind else []
         await route.fulfill(json={"executors": [], "registrations": [], "role_activity": activity})
 
-    routes = {**_routes(count=0), "**/console/api/agents": agents, "**/console/api/overview": overview}
+    routes = {**_routes(count=0), "**/console/api/agents*": agents, "**/console/api/overview*": overview}
     page, errors = await _open(chromium, served, width, {"inbox_error": False, "routes": routes})
     try:
         office = page.locator("#launcher .vo-office")

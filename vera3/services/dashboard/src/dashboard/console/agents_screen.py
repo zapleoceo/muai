@@ -12,7 +12,7 @@ from typing import Any
 from urllib.parse import quote
 
 from pydantic import ValidationError
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorEventRow as Event
@@ -49,6 +49,7 @@ from dashboard.console.overview_contracts import RegisteredExecutor
 from dashboard.console.overview_repo import task_brief
 from dashboard.console.registrations import (
     current_registrations,
+    on_desk,
     registration_reference,
 )
 
@@ -193,26 +194,27 @@ def build_groups(rows: list[RegisteredExecutor], work: dict[str, Any],
                                          g.broker_account or ""))
 
 
-async def _registration_starts(s: AsyncSession) -> dict[str, datetime]:
+async def _registration_starts(s: AsyncSession, wanted: Any) -> dict[str, datetime]:
     """Начало текущей регистрации: первое hello/reconnect с эпохой, равной эпохе реестра."""
     first = (select(func.min(Event.id)).join(Reg, Reg.executor_id == Event.executor_id)
              .join(Instance, and_(Instance.instance_id == Reg.executor_id, Instance.epoch == Reg.epoch))
              .where(Event.kind.in_(("hello", "reconnect", "room_report")),
-                    Event.data["epoch"].as_integer() == Reg.epoch).group_by(Event.executor_id))
+                    Event.data["epoch"].as_integer() == Reg.epoch, wanted).group_by(Event.executor_id))
     return dict((await s.execute(select(Event.executor_id, Event.at).where(Event.id.in_(first)))).all())
 
 
-async def _self_reports(s: AsyncSession) -> tuple[dict[str, Any], dict[str, datetime], dict[str, RuntimeSettings]]:
+async def _self_reports(s: AsyncSession, wanted: Any = true()) -> tuple[dict[str, Any], dict[str, datetime], dict[str, RuntimeSettings]]:
     """work и время последнего самоотчёта по ссылке экземпляра (хэш id и эпохи, как в реестре).
 
     Считаются только отчёты не раньше начала текущей регистрации. Нет надёжной привязки
     (события регистрации нет) или после неё отчёта не было — «нет данных»: ни время, ни work
     прежнего подключения не наследуются."""
-    starts = await _registration_starts(s)
+    starts = await _registration_starts(s, wanted)
     latest = (select(Report.id).where(Report.executor_id == Reg.executor_id)
               .order_by(Report.at.desc(), Report.id.desc()).limit(1).correlate(Reg).scalar_subquery())
     query = (select(Reg.executor_id, Reg.epoch, Reg.work, Report.at, Report.body["runtime_settings"])
-             .join(Report, Report.id == latest))
+             .join(Report, Report.id == latest)
+             .join(Instance, Instance.instance_id == Reg.executor_id).where(wanted))
     work: dict[str, Any] = {}
     reported: dict[str, datetime] = {}
     settings: dict[str, RuntimeSettings] = {}
@@ -295,15 +297,20 @@ def _managed() -> list[ManagedAgent]:
     ]
 
 
-async def agents_screen() -> AgentsScreen:
+async def agents_screen(desk: bool = False) -> AgentsScreen:
+    """`desk`: лимиты по всем замерам аккаунта, а сессии только нужные столу (`on_desk`)."""
     now = utc_naive_now()
-    rows = await current_registrations(now)
+    rows = await current_registrations(now, desk)
     async with get_session() as s:
-        work, reported, settings = await _self_reports(s)
+        work, reported, settings = await _self_reports(s, on_desk(now) if desk else true())
         leases, waiting = await _live_tasks(s, now)
         cards = await _unassigned(s, now)
         dispatcher = await _dispatcher(s, now)
     groups = build_groups(rows, work, reported, now, leases, settings, waiting)
+    if desk:
+        wanted = {r.reference for r in rows if r.on_desk}
+        groups = [g.model_copy(update={"sessions": kept}) for g in groups
+                  if (kept := [x for x in g.sessions if x.reference in wanted])]
     sessions = [x for g in groups for x in g.sessions]
     counters = AgentCounters(
         total=len(sessions), alive=sum(x.alive for x in sessions),
