@@ -4,14 +4,14 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-import test_console_browser as browser
 from test_console_live_store_browser import chromium, new_page, served  # noqa: F401
 
-expect = browser.playwright.expect
 pytestmark = pytest.mark.asyncio
 
 
 async def test_the_desk_shows_before_the_names_and_then_takes_them(served, chromium):  # noqa: F811
+    from playwright.async_api import expect
+
     context, page, problems = await new_page(chromium, served, 1280)
     release = asyncio.Event()
     reads: list[str] = []

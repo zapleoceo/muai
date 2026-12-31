@@ -22,6 +22,10 @@ async def test_single_plan_room_growth_links_and_visible_states(served, chromium
         await expect(office.locator(".vo-sla")).to_contain_text("SLA")
         await expect(office.locator("[data-vo-card='FIXTURE-SAME']")).to_have_count(1)
         await expect(office.locator("[data-vo-card='FIXTURE-DUET']")).to_have_count(0)
+        await expect(office.locator("[data-vo-station=dispatch] .vo-furniture")).to_be_visible()
+        assert await office.locator(".vo-scene").evaluate(
+            "el => getComputedStyle(el).gridTemplateAreas.includes('bus')"
+        )
         await expect(office.locator(".vo-hall .vo-current").first).to_be_visible()
         assert await office_fixture.browser.no_sideways_scroll(page)
         await office.locator("[data-vo-card='FIXTURE-SAME']").click()

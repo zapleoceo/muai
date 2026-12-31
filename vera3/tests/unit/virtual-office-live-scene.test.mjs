@@ -88,3 +88,19 @@ test("reduced motion marks the real destination without creating a flight",()=>{
   assert.equal(air.layer.children.length,0);
   assert.equal(to.dataset.arrived,"");
 });
+
+
+test("owner waiting counts and shared projections keep the same stages with distinct disclosure",async()=>{
+  const {flowCards}=await import(root+"virtual-office-flow.js");
+  const {routeGroups}=await import(root+"office-route-data.js");
+  const visible=Array.from({length:5},(_,i)=>({room:"main",task_id:"WAIT-"+i,title:"WAIT-"+i,
+    board_stage:i===0?"me":"waiting",state:"waiting",public_route:{room:"main",task_id:"WAIT-"+i}}));
+  const hidden={...visible[1],task_id:"PRIVATE",title:"PRIVATE",public_route:null};
+  const other=["paused","check","release","stuck"].map(stage=>({...visible[1],task_id:stage,board_stage:stage}));
+  const board={items:[...visible,hidden,...other]},owner=flowCards(board,"wait"),shared=routeGroups(board).waiting;
+  assert.equal(owner.length,6); assert.equal(shared.length,6);
+  assert.deepEqual(owner.map(c=>c.id),[...visible.map(c=>c.task_id),"PRIVATE"]);
+  assert.deepEqual(shared.filter(c=>c.public_route).map(c=>c.task_id),visible.map(c=>c.task_id));
+  const numbers=cardNumbers(owner,()=>{},visible.map(c=>c.public_route));
+  assert.doesNotMatch(numbers.textContent,/PRIVATE/);
+});

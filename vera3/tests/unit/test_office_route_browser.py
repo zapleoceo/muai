@@ -25,6 +25,7 @@ async def test_office_feed_and_agent_directory(served, chromium, width):
     })
     try:
         office = page.locator("#launcher .vo-office")
+        await expect(office.locator(".or-live")).to_have_count(0)
         await expect(office).to_have_count(1)
         entry = office.locator("[data-vo-station=in]")
         await expect(entry.locator(".vo-plaque strong")).to_have_text("3")
@@ -205,6 +206,7 @@ async def test_waiting_count_includes_hidden_card_but_public_list_does_not(serve
                                                        "routes": {"**/console/api/queue/board": board}})
     try:
         office = page.locator("#launcher .vo-office")
+        await expect(office.locator(".or-live")).to_have_count(0)
         waiting = office.locator("[data-vo-metric=wait]")
         await expect(waiting.locator("strong")).to_have_text("6")
         await expect(office.locator("[data-vo-metric=problems] strong")).to_have_text("2")
@@ -261,6 +263,7 @@ async def test_shared_route_uses_privacy_mark_in_server_projection(served, chrom
         projected = {"room": "main", "task_id": public, "title": "PUBLIC_ROUTE_SENTINEL"}
         assert cards[public]["public_route"] == projected == transfers[public]["public_route"]
         office = page.locator("#launcher .vo-office")
+        await expect(office.locator(".or-live")).to_have_count(0)
         public_link = office.locator(f'[data-vo-card="{public}"]')
         await expect(public_link).to_have_attribute("aria-label", re.compile("PUBLIC_ROUTE_SENTINEL"))
         await expect(office.locator(f'[data-vo-card="{private}"]')).to_have_count(0)

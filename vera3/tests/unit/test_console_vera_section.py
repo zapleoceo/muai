@@ -140,6 +140,22 @@ async def test_no_secrets_in_hub_admin_list_and_token_is_shown_once(hub_key, sql
         assert sum(row.tool == "token" for row in await access_log.recent(20)) == 3  # повтор не записан
 
 
+async def test_meta_ads_form_reports_invalid_slug_before_discovery(hub_key, sqlite_db):
+    from vera_shared.hub.repo_upstreams import list_upstreams
+
+    body = {"project": "personal", "slug": "meta_ads", "url": "https://mcp.facebook.com/ads",
+            "auth_kind": "oauth"}
+    async with client(console_app()) as owner:
+        refused = await owner.post(f"{PREFIX}/hub/upstream", json=body)
+        assert refused.status_code == 422 and "Короткое имя" in refused.json()["detail"]
+        assert not await list_upstreams()
+        saved = await owner.post(f"{PREFIX}/hub/upstream", json={**body, "slug": "metaads"})
+        assert saved.status_code == 200
+    [upstream] = await list_upstreams()
+    assert upstream.slug == "metaads" and upstream.auth_kind == "oauth"
+    assert not upstream.secret_enc
+
+
 async def test_new_key_always_wins_and_only_forget_erases_it(hub_key, sqlite_db):
     from vera_shared.hub.repo_upstreams import list_upstreams
     from vera_shared.hub.secrets import unseal
