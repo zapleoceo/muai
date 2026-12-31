@@ -17,6 +17,7 @@ from dashboard.console.finance import (
     ledger,
     letter_post,
     letter_read,
+    merchant_evidence,
     merchant_payment,
     own_accounts,
     same_purchase,
@@ -564,3 +565,100 @@ def test_rows_far_apart_are_not_compared(monkeypatch):
     monkeypatch.setattr(statement_twins, "equal", lambda one, two: apart.append(abs(same_purchase.days_apart(one, two))) or real(one, two))
     assert statement_twins.find(groups, DAYS)
     assert apart and max(apart) <= same_purchase.NEAR
+
+
+# Deliberately invented payment/card values; the only real shapes are the issuer formats.
+META_SENDER = "Meta for Business <fixture@business-updates.facebook.com>"
+META_SUBJECT = "Сведения об оплате"
+META_REF = "SYNTH9REF42"
+META_TEXT = ("Это не счет на оплату\nСведения об оплате\nTOTAL: 2,20 $ (USD)\n"
+             "Способ оплаты: MasterCard\u00a0····\u00a01234\nКонтрольный номер: " + META_REF)
+
+
+def _facebook_bank(reference=META_REF, code="765432"):
+    return card("2.20 USD", at="05/12/2026 10:20:30", code=code, number="9876xx1234").replace(
+        "Test Shop", f"FACEBK *{reference}")
+
+
+@pytest.mark.parametrize("meta_text", [META_TEXT, META_TEXT.replace("\n", " ")])
+def test_localized_meta_and_official_bidv_have_the_same_exact_reference(meta_text):
+    arrived = datetime(2026, 12, 5, 5)
+    meta = parse(meta_text, META_SUBJECT, META_SENDER, at=arrived)
+    bank_note = parse(_facebook_bank(), CARD, at=arrived)
+    assert (meta["kind"], meta["classification"], meta["currency"], Decimal(meta["amount"])) == (
+        "expense", "receipt", "USD", Decimal("2.20"))
+    assert meta["card"] == bank_note["card"] == "1234"
+    assert meta["merchant_ref"] == bank_note["merchant_ref"]
+    assert meta["merchant_side"] == "receipt" and bank_note["merchant_side"] == "bank"
+    assert bank_note["bank_code"] == "765432"
+    assert parse(_facebook_bank(code="654321"), CARD, at=arrived)["merchant_ref"] == meta["merchant_ref"]
+    assert parse(_facebook_bank("SYNTH8REF43"), CARD, at=arrived)["merchant_ref"] != meta["merchant_ref"]
+
+
+@pytest.mark.parametrize("changed", [
+    META_TEXT.replace("Это не счет на оплату", "Это счет на оплату"),
+    META_TEXT.replace("Сведения об оплате", "Предложение"),
+    META_TEXT.replace("Контрольный номер:", "Номер заказа:"),
+    META_TEXT + "\nКонтрольный номер: SYNTH8REF43",
+])
+def test_localized_control_reference_requires_the_paid_form_and_is_unique(changed):
+    assert not merchant_payment.from_letter(changed, None, True,
+                                            meta_paid=merchant_payment.meta_paid_form(changed, META_SENDER.split("<")[1][:-1])).get("merchant_ref")
+
+
+def test_scoped_labels_do_not_turn_approval_codes_or_unrelated_sources_into_references():
+    arrived = datetime(2026, 12, 5, 5)
+    assert not merchant_payment.meta_paid_form(META_TEXT, "fixture@business-updates.facebook.com.example")
+    assert not merchant_payment.extract(META_TEXT, merchant_payment.RECEIPT)
+    assert not merchant_payment.extract(_facebook_bank(), merchant_payment.BANK, "1234")
+    assert not parse(card("2.20 USD", at="05/12/2026 10:20:30", number="9876xx1234"),
+                     CARD, at=arrived).get("merchant_ref")
+    assert not parse(_facebook_bank(), CARD, "care@bidv.com.vn.example", at=arrived).get("merchant_ref")
+    assert not parse(_facebook_bank(), CARD.replace("THÀNH CÔNG", "KHÔNG THÀNH CÔNG"),
+                     at=arrived).get("merchant_ref")
+
+
+@pytest.mark.asyncio
+async def test_localized_historical_receipt_absorbs_exact_bank_evidence_before_five_weak_options(sqlite_db):
+    async with get_session() as db:
+        event = EventRow(source="gmail", account="fixture", source_event_id="synthetic-meta",
+                         project="personal", occurred_at=datetime(2026, 12, 5, 4), triage_status="done",
+                         content_text=META_TEXT, metadata_={"subject": META_SUBJECT, "from": META_SENDER})
+        db.add(event)
+        await db.flush()
+        saved = f"evt-{event.id}-0"
+    await post(saved, amount="2.20", day="2026-12-05")
+    for n in range(5):
+        await post(f"equal-synthetic-{n}", amount="2.20", day="2026-12-05")
+    before = await st.rows(ledger.STORE)
+    async with client(console_app()) as c:
+        queue = (await c.get(URL + "/queue", params={"month": "2026-12"})).json()
+        assert queue["count"] == 1
+        assert set(queue["items"][0]["pair_review"]["options"]) == {f"equal-synthetic-{n}" for n in range(5)}
+        bank_id = await _letter("synthetic-facebook-bank", _facebook_bank(), CARD, datetime(2026, 12, 5, 5))
+        bank_key = f"evt-{bank_id}-0"
+        evidence = await letter_read.proposal(bank_key)
+        assert evidence["merchant_ref"] == (await letter_read.proposal(saved))["merchant_ref"]
+        assert evidence["classification"] == "receipt" and evidence["card"] == "1234"
+        queue = (await c.get(URL + "/queue", params={"month": "2026-12"})).json()
+        assert queue["count"] == 0 and queue["items"] == []
+        page = await budget_agent.BudgetAgent.review("2026-12", size=None)
+        assert page["attached"][saved]["evidence"] == [saved, bank_key]
+        assert await letter_post._write([evidence], own_accounts.read(before), datetime(2026, 12, 1)) == 0
+    assert await st.rows(ledger.STORE) == before
+    # The exact reference does not relax owner decisions or account identity.
+    proof = await merchant_evidence.fields(before)
+    attached = same_purchase.Known(evidence=proof)
+    confirmed = {**evidence, "classification": "unverified"}
+    assert not same_purchase.attached_evidence(before, [confirmed], attached)
+    exact_saved = next(r for r in before if r["id"] == saved)
+    assert same_purchase.attached_evidence([{**exact_saved, "account_key": evidence["account_key"]}],
+                                           [confirmed], attached) == {bank_key: saved}
+    assert not same_purchase.attached_evidence(before, [{**evidence, "payer": "other"}], attached)
+    assert not same_purchase.attached_evidence(before, [{**evidence, "card": "5678"}], attached)
+    assert not same_purchase.attached_evidence(before, [{**evidence, "amount": "2.21"}], attached)
+    assert not same_purchase.attached_evidence(before, [{**evidence, "currency": "EUR"}], attached)
+    assert not same_purchase.attached_evidence([{**exact_saved, "account_key": "different-account"}],
+                                               [evidence], attached)
+    assert not same_purchase.attached_evidence(before, [evidence], same_purchase.Known(
+        [said(evidence, exact_saved, same=False)], evidence=proof))
