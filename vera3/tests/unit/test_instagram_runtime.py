@@ -25,7 +25,7 @@ async def test_runtime_uses_private_stdin_and_discards_provider_stderr(monkeypat
     process.communicate.return_value = (json.dumps(reply).encode(), None)
     start = AsyncMock(return_value=process)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
-    result = await service.run("login", {"password": "private-password"})
+    result = await service.run("login", {"sessionid": "private-password"})
     assert result == reply["result"]
     assert store.load() == private
     assert start.call_args.kwargs["env"] == {"PYTHONUTF8": "1"}
@@ -34,7 +34,7 @@ async def test_runtime_uses_private_stdin_and_discards_provider_stderr(monkeypat
     assert "private-password" not in str(start.call_args)
     assert start.call_args.kwargs["stderr"] == asyncio.subprocess.DEVNULL
     assert (
-        json.loads(process.communicate.call_args.args[0])["args"]["password"]
+        json.loads(process.communicate.call_args.args[0])["args"]["sessionid"]
         == "private-password"
     )
     process.communicate.return_value = (b'{"result":{"state":"connected"},"session":null}', None)
@@ -116,18 +116,39 @@ def test_factory_restores_device_and_never_automatically_resolves_challenge(
 
 
 @pytest.mark.asyncio
-async def test_two_factor_resumes_same_device_but_switching_account_does_not(request):
+async def test_same_account_keeps_its_device_and_another_gets_a_new_one(request):
     fake = request.getfixturevalue("provider")
-    two_factor = type("TwoFactorRequired", (Exception,), {})
-    fake.login.side_effect = [two_factor("private-password"), True, True]
-    credentials = {"username": "owner", "password": "private-password"}
-    assert (await service.run("login", credentials))["state"] == "two_factor"
-    assert (await service.run("login", {**credentials, "code": "123456"}))["linked"]
+    await connected()
+    await connected()
     assert client.build.call_args.args[0]["authorization_data"]["ds_user_id"] == "42"
-    assert fake.login.call_args.kwargs["verification_code"] == "123456"
-    await service.run("login", {**credentials, "username": "another"})
+    await service.run("login", {"sessionid": "421%3Aprivate-session-value%3A7"})
     assert client.build.call_args.args[0] is None
-    assert "123456" not in json.dumps(store.load())
+    assert fake.login_by_sessionid.call_count == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", ["login_by_sessionid", "user_medias_v1"])
+@pytest.mark.parametrize(("error", "state"), [("LoginRequired", "refused"), ("ChallengeRequired", "challenge")])
+async def test_refused_cookies_are_named_and_keep_a_working_login(request, caplog, step, error, state):
+    fake = request.getfixturevalue("provider")
+    broken = type(error, (Exception,), {})("private-session")
+    getattr(fake, step).side_effect = broken
+    result = await service.run("login", {"sessionid": "42%3Aprivate-session-value%3A7"})
+    assert result["state"] == state and not result["linked"] and "reason" not in result
+    assert store.load()["state"] == state
+    assert error in caplog.text and "private-" not in caplog.text + json.dumps(result)
+    getattr(fake, step).side_effect = None
+    await connected()
+    getattr(fake, step).side_effect = broken
+    assert (await service.run("login", {"sessionid": "42%3Aprivate-session-value%3A7"}))["state"] == state
+    assert store.load()["state"] == "connected"
+
+
+@pytest.mark.asyncio
+async def test_state_of_the_former_password_login_reads_as_not_connected(request):
+    request.getfixturevalue("provider")
+    store.save({"state": "two_factor", "settings": {}, "username": "owner"})
+    assert await service.run("status") == {"state": "new", "linked": False, "hint": ""}
 
 
 @pytest.mark.asyncio
