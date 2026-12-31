@@ -1,11 +1,16 @@
 """Personal and family cards go to Duet and DOT, whichever account DOT works under."""
+from datetime import timedelta
+
 import pytest
+from sqlalchemy import select
+from test_dot_subscription import subscribe
 from test_inbox_delivery_recovery import task
 from test_inbox_dispatch import add
 from test_open_pool import _grant, _join, _offer
 from test_pool_rules import _claim, _step
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
+from vera_shared.db.models_room_events import RoomEventOutboxRow
 from vera_shared.inbox import jobs
 from vera_shared.office import pm_lease_refusal
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
@@ -45,6 +50,34 @@ async def test_name_in_the_request_does_not_make_a_session_dot(sqlite_db):
         row = await db.get(RoomTaskRow, ("main", KEY))
         for identity in (None, await resolve_instance(db, "dot", dev["instance"])):
             assert await pm_lease_refusal.refusal(db, row, utc_naive_now(), "dot", "DOT", identity)
+
+
+@pytest.mark.parametrize(("account", "session"), [("dot", "DOT"), ("claude-duet", "Duet")])
+async def test_private_dot_webhook_wakes_account_without_making_it_ready(sqlite_db, account, session):
+    now = utc_naive_now()
+    await subscribe("dot-wake-fixture", now + timedelta(days=1))
+    dev = await _join(sqlite_db, "dot", "Dev")
+    assert await _offer(sqlite_db, KEY, "personal") == (SERVER_DISPATCHER, "waiting_executor")
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", KEY))
+        assert not row.lease_holder
+        message, = await db.scalars(select(RoomMessageRow))
+        wake, = await db.scalars(select(RoomEventOutboxRow))
+        assert (message.to_agent, message.task_id, wake.task_id) == ("dot", None, "")
+        assert KEY not in wake.body and message.body not in wake.body
+        assert "нет на связи" not in (await db.get(Item, (jobs.DELIVERY, KEY))).body["reason"]
+        wake.status = "delivered"  # A webhook receipt still does not prove a current Room listener.
+
+    assert await _step(sqlite_db, now + timedelta(seconds=30), KEY) == (SERVER_DISPATCHER, "waiting_executor")
+    assert await _next(dev, "dot", "Dev") is None
+    assert await _step(sqlite_db, now + timedelta(seconds=90), KEY) == (SERVER_DISPATCHER, "waiting_executor")
+    async with sqlite_db() as db:
+        assert len(list(await db.scalars(select(RoomEventOutboxRow)))) == 1
+        assert "нет на связи" in (await db.get(Item, (jobs.DELIVERY, KEY))).body["reason"]
+
+    keeper = await _join(sqlite_db, account, session)
+    assert await _step(sqlite_db, now + timedelta(seconds=91), KEY) == (session, "sent")
+    assert (await _next(keeper, account, session))["task_id"] == KEY
 
 
 async def test_handoff_of_a_private_card_reaches_only_dot(sqlite_db):

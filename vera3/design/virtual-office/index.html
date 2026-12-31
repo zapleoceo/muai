@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Виртуальный офис — макет маршрута v1</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#e6e9e9;color:#233536;font:15px/1.5 system-ui}header{padding:24px;max-width:1280px;margin:auto}h1{font-size:26px;margin:0}p{max-width:80ch}nav{display:flex;gap:8px;flex-wrap:wrap}button{font:inherit;padding:8px 16px;border:1px solid #728484;border-radius:20px;background:white;cursor:pointer}button[aria-pressed=true]{background:#214d4b;color:white}main{margin:0 auto 30px;padding:12px;max-width:1320px}.viewport{position:relative;margin:auto;overflow:hidden;border:1px solid #aebcbc;border-radius:16px;background:#f4f3ee}iframe{border:0;transform-origin:top left;display:block}small{color:#405a59}
+</style>
+<header><small>muai / визуальная приёмка / v1</small><h1>Один маршрут, весь офис</h1>
+<p>Макет композиции. Состав и состояния ниже — иллюстрации для проверки размещения, без подключения к данным и без имитации передач. Номера карточек появятся только из канонического источника при реализации.</p>
+<nav aria-label="Ширина макета"><button data-width="375" aria-pressed="true">375 · телефон</button><button data-width="768" aria-pressed="false">768 · планшет</button><button data-width="1280" aria-pressed="false">1280 · компьютер</button></nav>
+<p><small>На узком экране большой макет масштабируется целиком. Для проверки реальной читаемости откройте <a href="floor.html">план офиса в натуральном размере</a>.</small></p></header>
+<main><div class="viewport"><iframe title="Макет плана офиса" src="floor.html"></iframe></div></main>
+<script>
+let width=375;const frame=document.querySelector('iframe'),box=document.querySelector('.viewport');
+function fit(){const scale=Math.min(1,(document.querySelector('main').clientWidth-24)/width);frame.style.width=width+'px';frame.style.transform=`scale(${scale})`;box.style.width=(width*scale)+'px';const height=frame.contentDocument?.body.scrollHeight||950;frame.style.height=height+'px';box.style.height=(height*scale)+'px';}
+for(const button of document.querySelectorAll('button'))button.onclick=()=>{width=Number(button.dataset.width);for(const b of document.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b===button));fit();requestAnimationFrame(fit);};
+frame.onload=()=>{new ResizeObserver(fit).observe(frame.contentDocument.body);fit();};window.addEventListener('resize',fit);
+</script>
+</html>

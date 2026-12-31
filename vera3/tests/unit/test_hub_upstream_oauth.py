@@ -258,3 +258,24 @@ async def test_discovery_and_the_full_scope_request(fake):
         fake.resource = {"resource": "https://other.example/mcp"}
         with pytest.raises(oauth.OAuthError, match="issuer"):
             await oauth.discover(http, URL)
+
+
+@pytest.mark.parametrize("issuer,status,code,reason", [
+    (oauth.META_ADS_ISSUER, 400, "invalid_client_metadata", "registration_required"),
+    (oauth.META_ADS_ISSUER, 400, "invalid_redirect_uri", "client"),
+    ("https://other.example", 400, "invalid_client_metadata", "client"),
+    (oauth.META_ADS_ISSUER, 503, "invalid_client_metadata", "unavailable"),
+    (oauth.META_ADS_ISSUER, 429, "invalid_client_metadata", "unavailable"),
+])
+async def test_registration_refusal_has_safe_stage_and_status(issuer, status, code, reason):
+    server = oauth.AuthServer(issuer, "https://auth.example/authorize",
+                              "https://auth.example/token", "https://auth.example/register", "none")
+
+    def respond(request):
+        return httpx.Response(status, json={"error": code, "error_description": "SECRET-LEAK"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        with pytest.raises(oauth.OAuthError) as caught:
+            await oauth.register_client(http, server, "https://vera.example/callback")
+    assert (caught.value.reason, caught.value.stage, caught.value.status) == (reason, "registration", status)
+    assert "SECRET-LEAK" not in str(caught.value)
