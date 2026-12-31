@@ -26,14 +26,6 @@ JOB = """async () => {
   const ctx = studioContext({focus: () => 'broker', windows: new Map([['broker', {section: 'usage'}]])}, {task() {}});
   await ctx.job('1', 1);
 }"""
-CREATE = """async () => {
-  const {connectedAgents} = await import('./static/js/views/agent-management.js');
-  const registry = {controls: () => null, visible: () => false, entries: () => [], editor: () => null};
-  const section = connectedAgents({managed: [], profiles: [], hubs: []}, {studio: {}},
-    () => {}, () => {}, new Map(), null, registry);
-  section.dataset.probe = '';
-  document.body.append(section);
-}"""
 
 
 def failing(name: str, message: str):
@@ -55,10 +47,20 @@ async def another_build(page) -> None:
 
 
 async def create_agent(page, before=None) -> None:
-    await page.evaluate(CREATE)
+    # Подключаем только меню. В полном окне Брокер может уже держать редактор в кеше модулей.
+    await page.evaluate("""async () => {
+        const {createActions} = await import('./static/js/views/agent-management.js');
+        const actions = createActions({profiles: [], hubs: []}, {studio: {}}, () => {});
+        actions.dataset.probe = '';
+        document.body.prepend(actions);
+    }""")
+    actions = page.locator(".ag-create[data-probe]")
+    await actions.locator("summary").dispatch_event("click")
+    create = actions.get_by_role("button", name="Создать агента", exact=True)
+    await expect(create).to_be_visible()
     if before:
         await before(page)
-    await page.locator("[data-probe]").get_by_role("button", name="Создать агента").dispatch_event("click")
+    await create.dispatch_event("click")
 
 
 async def test_job_card_on_stale_tab_offers_reload(served, chromium):
