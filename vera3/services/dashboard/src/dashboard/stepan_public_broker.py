@@ -11,11 +11,10 @@ from vera_shared.llm.broker_errors import BrokerCallFailed
 from vera_shared.llm.broker_jobs import poll_job
 
 
-async def reply(messages: list[dict[str, str]]) -> str:
+async def reply(messages: list[dict[str, str]], model: str) -> str:
     """Return plain text or raise a generic error without exposing the conversation."""
     base = os.getenv("BROKER_URL", "").strip().rstrip("/")
     key = os.getenv("STEPAN_PUBLIC_BROKER_PROJECT_KEY", "").strip()
-    model = os.getenv("STEPAN_PUBLIC_BROKER_MODEL", "").strip()
     private = {os.getenv("BROKER_PROJECT_KEY", "").strip(), broker_conn.BROKER_PROJECT_KEY.strip()}
     if (not base or not key or key in private
             or not re.fullmatch(r"codex-sub/[a-zA-Z0-9][a-zA-Z0-9_.-]*", model)):

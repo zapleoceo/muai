@@ -4,6 +4,11 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from dashboard import stepan_demo as demo
+
+
+@pytest.fixture(autouse=True)
+def studio(monkeypatch):
+    monkeypatch.setattr(demo, "public_role", AsyncMock(return_value=("public", "codex-sub/demo")))
 from fastapi import FastAPI
 
 
@@ -62,7 +67,7 @@ async def test_parallel_and_retry(monkeypatch):
     chat = demo.Demo()
     gate = asyncio.Event()
 
-    async def wait(messages):
+    async def wait(messages, model):
         await gate.wait()
         return "ok"
 

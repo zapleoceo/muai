@@ -11,7 +11,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from dashboard import stepan_public_broker
-from dashboard.stepan_public_role import PUBLIC_PROMPT
+from dashboard.stepan_public_role import public_role
 
 router = APIRouter()
 _BUSY = "Сейчас много обращений. Попробуйте ещё раз через минуту."
@@ -56,8 +56,9 @@ class Demo:
         self.active += 1
         try:
             user = {"role": "user", "content": message[:2000]}
-            messages = [{"role": "system", "content": PUBLIC_PROMPT}, *session.turns, user]
-            text = await stepan_public_broker.reply(messages)
+            prompt, model = await public_role()
+            messages = [{"role": "system", "content": prompt}, *session.turns, user]
+            text = await stepan_public_broker.reply(messages, model)
             if not text.strip():
                 return _response(_RETRY, 503, token)
             session.turns.extend([user, {"role": "assistant", "content": text[:2000]}])

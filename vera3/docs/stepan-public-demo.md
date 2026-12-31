@@ -12,9 +12,13 @@ subscription only, no paid fallback, no tools, no personal connectors, a pinned
 codex-sub model and a resource limit. Do not reuse a Vera key. Configure only
 the dashboard through a protected /etc/vera3/stepan-public.env file on Contabo
 (Compose with optional env_file support). Use STEPAN_PUBLIC_BROKER_PROJECT_KEY,
-STEPAN_PUBLIC_BROKER_MODEL and an independent random STEPAN_DEMO_INGRESS_KEY
+and an independent random STEPAN_DEMO_INGRESS_KEY
 of at least 32 characters. BROKER_URL comes from the normal deployment.
-Keep these values out of logs and source control.
+Keep these values out of logs and source control. Studio owns the instructions
+and model of staff-stepan. Enable only after isolation is verified. No sources,
+connectors, peers or lead are allowed. The public adapter reads this definition
+and rules each turn and submits to the dedicated Broker project only.
+Broker job retention applies separately to the in-process session lifetime.
 
 Only proxy the exact POST /demo/chat from the HTTPS stepan2.zapleo.com virtual
 host to the loopback dashboard. Overwrite X-Stepan-Ingress from a protected

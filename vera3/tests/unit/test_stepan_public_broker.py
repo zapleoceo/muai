@@ -15,7 +15,6 @@ def fake(monkeypatch):
     monkeypatch.setenv("BROKER_URL", "https://broker.invalid/")
     monkeypatch.setenv("BROKER_PROJECT_KEY", "private")
     monkeypatch.setenv("STEPAN_PUBLIC_BROKER_PROJECT_KEY", "public")
-    monkeypatch.setenv("STEPAN_PUBLIC_BROKER_MODEL", MODEL)
     requests = []
     result = {"job_id": 17, "status": "done", "text": " answer ", "provider": "codex-sub",
               "billing_type": "subscription", "model": MODEL}
@@ -34,7 +33,7 @@ def fake(monkeypatch):
 
 async def test_isolated_subscription(fake):
     requests, _ = fake
-    assert await broker.reply(MESSAGES) == "answer"
+    assert await broker.reply(MESSAGES, MODEL) == "answer"
     submit, poll = requests
     assert submit.url.params == httpx.QueryParams(capability="chat:fast")
     assert json.loads(submit.content) == {"messages": MESSAGES, "workflow": "stepan.public",
@@ -45,19 +44,25 @@ async def test_isolated_subscription(fake):
 
 @pytest.mark.parametrize(("name", "value"), [
     ("BROKER_URL", ""), ("STEPAN_PUBLIC_BROKER_PROJECT_KEY", ""),
-    ("STEPAN_PUBLIC_BROKER_PROJECT_KEY", " private "), ("STEPAN_PUBLIC_BROKER_MODEL", ""),
-    ("STEPAN_PUBLIC_BROKER_MODEL", "openai/paid"),
+    ("STEPAN_PUBLIC_BROKER_PROJECT_KEY", " private "),
 ])
 async def test_invalid_configuration_never_submits(fake, monkeypatch, name, value):
     monkeypatch.setenv(name, value)
     with pytest.raises(RuntimeError):
-        await broker.reply(MESSAGES)
+        await broker.reply(MESSAGES, MODEL)
+    assert not fake[0]
+
+
+@pytest.mark.parametrize("model", ["", "openai/paid"])
+async def test_reject_model(fake, model):
+    with pytest.raises(RuntimeError):
+        await broker.reply(MESSAGES, model)
     assert not fake[0]
 
 
 async def test_no_tool_history(fake):
     with pytest.raises(RuntimeError):
-        await broker.reply([MESSAGES[0], {"role": "tool", "content": "x"}, MESSAGES[1]])
+        await broker.reply([MESSAGES[0], {"role": "tool", "content": "x"}, MESSAGES[1]], MODEL)
     assert not fake[0]
 
 
@@ -70,7 +75,7 @@ async def test_unsafe_result_never_resubmits_or_logs(fake, change, caplog):
     requests, result = fake
     result.update(change)
     with pytest.raises(RuntimeError, match="^Stepan broker unavailable$") as caught:
-        await broker.reply(MESSAGES)
+        await broker.reply(MESSAGES, MODEL)
     assert caught.value.__context__ is None
     assert "synthetic prompt" not in caplog.text
     assert [r.method for r in requests] == ["POST", "GET"]
