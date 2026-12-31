@@ -1,4 +1,4 @@
-/** Графики пульта: столбцы и горизонтальные полосы в SVG, подсказка при наведении,
+/** Графики пульта: столбцы, горизонтальные полосы и линии по времени в SVG, подсказка при наведении,
  * скрытая таблица для чтения с экрана. Подписи — только textContent. */
 import { h } from "./dom.js";
 
@@ -179,4 +179,107 @@ export function bars({ items, caption }) {
   const wrap = h("div", {}, host, table(caption, ["", "задач"], items.map((i) => [i.label, i.value])));
   wrap.renderKey = JSON.stringify([caption, items]);
   return wrap;
+}
+
+/** Непрерывные отрезки ряда: пропуск в данных разрывает линию, а не соединяется. */
+function segments(values) {
+  const out = [];
+  values.forEach((v, i) => {
+    if (v === null) return;
+    if (i && values[i - 1] !== null) out.at(-1).push(i);
+    else out.push([i]);
+  });
+  return out;
+}
+
+/**
+ * Линии по времени. Узел постоянный: `set(spec)` перерисовывает его, не теряя фокус.
+ * spec: {start, step (с), series: [{label, color, values: (number|null)[]}], max, axis: (v) => string,
+ *        format: (v) => string, tick: (ms) => string, head: (ms) => string, height?}
+ */
+export function lines(caption) {
+  const host = h("div", { class: "chart chart-lines", role: "slider", tabIndex: 0, "aria-label": caption });
+  let spec = null; let width = 0; let cursor = null; let marker; let x;
+
+  function draw() {
+    if (!spec || !width) return;
+    const { series, max, start, step } = spec;
+    const n = series[0].values.length;
+    const height = spec.height ?? 120; const top = 8; const bottom = 20;
+    const ticks = [max, max / 2, 0];
+    const left = 8 + 6.2 * Math.max(...ticks.map((v) => spec.axis(v).length));
+    const plotH = height - top - bottom;
+    x = (i) => left + (i / (n - 1)) * (width - left);
+    const y = (v) => top + plotH * (1 - Math.min(v, max) / max);
+    const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, height, "aria-hidden": "true" });
+    for (const v of ticks) {
+      svg.append(el("line", { class: v ? "grid" : "axis", x1: left, x2: width, y1: y(v), y2: y(v) }),
+        el("text", { class: "tick", x: left - 6, y: y(v) + 4, "text-anchor": "end" }, spec.axis(v)));
+    }
+    const count = width < 260 ? 2 : 4;
+    for (let k = 0; k <= count; k++) {
+      const i = Math.round((k * (n - 1)) / count);
+      svg.append(el("text", { class: "tick", x: x(i), y: height - 4,
+        "text-anchor": k === 0 ? "start" : k === count ? "end" : "middle" }, spec.tick((start + i * step) * 1000)));
+    }
+    marker = el("line", { class: "cursor", y1: top, y2: top + plotH, visibility: "hidden" });
+    svg.append(marker);
+    for (const s of series) {
+      for (const part of segments(s.values)) {
+        const d = "M" + part.map((i) => `${x(i).toFixed(1)},${y(s.values[i]).toFixed(1)}`).join("L");
+        const area = el("path", { class: "area", d: `${d}V${top + plotH}H${x(part[0]).toFixed(1)}Z` });
+        const line = el("path", { class: "line", d: part.length > 1 ? d : `${d}h.1` });
+        area.style.fill = line.style.stroke = s.color;
+        svg.append(area, line);
+      }
+    }
+    host.replaceChildren(svg);
+    host.setAttribute("aria-valuemin", 0);
+    host.setAttribute("aria-valuemax", n - 1);
+    describe(cursor ?? n - 1);
+    if (cursor !== null) hide();
+  }
+
+  const rows = (i) => spec.series.map((s) => [s.color, s.label, s.values[i] === null ? "нет данных" : spec.format(s.values[i])]);
+  const head = (i) => spec.head((spec.start + i * spec.step) * 1000);
+  function describe(i) {
+    host.setAttribute("aria-valuenow", i);
+    host.setAttribute("aria-valuetext", [head(i), ...rows(i).map(([, label, value]) => `${label} ${value}`)].join(", "));
+  }
+  function show(i, clientX, clientY) {
+    cursor = Math.max(0, Math.min(spec.series[0].values.length - 1, i));
+    marker.setAttribute("x1", x(cursor));
+    marker.setAttribute("x2", x(cursor));
+    marker.setAttribute("visibility", "visible");
+    describe(cursor);
+    const box = host.getBoundingClientRect();
+    showTip({ clientX: clientX ?? box.left + x(cursor), clientY: clientY ?? box.top }, head(cursor), rows(cursor));
+  }
+  function hide() {
+    cursor = null;
+    marker?.setAttribute("visibility", "hidden");
+    hideTip();
+  }
+  const pointed = (event) => {
+    if (!marker) return;
+    const at = event.clientX - host.getBoundingClientRect().left;
+    show(Math.round((at - x(0)) / (x(1) - x(0))), event.clientX, event.clientY);
+  };
+  host.addEventListener("pointermove", pointed);
+  host.addEventListener("pointerdown", pointed);
+  for (const out of ["pointerleave", "pointercancel", "blur"]) host.addEventListener(out, hide);
+  host.addEventListener("focus", () => { if (marker && cursor === null) show(Infinity); });
+  host.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && cursor !== null) {
+      event.stopPropagation();
+      return hide();
+    }
+    const at = cursor ?? spec?.series[0].values.length;
+    const next = { ArrowRight: at + 1, ArrowUp: at + 1, ArrowLeft: at - 1, ArrowDown: at - 1, Home: 0, End: Infinity }[event.key];
+    if (next === undefined || !marker) return;
+    event.preventDefault();
+    show(next);
+  });
+  responsive(host, (w) => { width = w; draw(); });
+  return { root: host, set: (next) => { spec = next; draw(); } };
 }
