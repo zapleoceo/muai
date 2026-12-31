@@ -73,7 +73,7 @@ async def test_role_directory_and_assignment(served, chromium, width):
         await panel.locator(".am-system").get_by_role("button", name="Диспетчер").click()
         await expect(panel.get_by_label("Промпт агента")).to_be_visible()
         await expect(panel.locator(".ag-access")).to_have_count(2)
-        await choose("Редактор")
+        await choose("Адвокат")
         editor = panel.locator('[data-key="prompt:editor:outgoing-editor"]')
         style = editor.get_by_label("Промпт агента")
         await expect(style).to_be_editable()
