@@ -215,9 +215,9 @@ CLI печатает и число разных проектов в очеред
 `broker_config.py`: `configured_access`. Значения:
 
 - `none` (по умолчанию, и пустое значение) — `NoVerifiedAccess`: accept отвечает
-  `not_allowed`, прогон не ставится. Так в проде.
+  `not_allowed`, прогон не ставится.
 - `attested` — `PgProjectAccess(ACCESS_ROOM)` (`ACCESS_ROOM = "main"`,
-  [office-workspace-access.md](./office-workspace-access.md)) и проверки `WorkspaceChecks`.
+  [office-workspace-access.md](./office-workspace-access.md)) и проверки `WorkspaceChecks`. Так в проде.
   Статического импорта нет: класс грузится лениво через `importlib`
   (`ACCESS_MODULE` = `vera_shared.office.registry.pg_project_access`, `ACCESS_CLASS` =
   `PgProjectAccess`). В сборке без этого модуля `configured_access` бросает
