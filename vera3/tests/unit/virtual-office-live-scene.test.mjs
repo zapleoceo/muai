@@ -9,7 +9,9 @@ class Element {
   get textContent() { return this.children.map(c=>c instanceof Element?c.textContent:String(c)).join(""); }
 }
 globalThis.document={documentElement:{dataset:{controls:"installed"}},
-  createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag)};
+  createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag),addEventListener(){}};
+// Visibility belongs to the browser; the renderer only imports it.
+globalThis.IntersectionObserver=globalThis.MutationObserver=class { observe(){} unobserve(){} };
 const root="../../services/dashboard/src/dashboard/console/static/js/shell/";
 const {cardNumbers,desk}=await import(root+"virtual-office-details.js");
 const {sceneView}=await import(root+"virtual-office-scene.js");
