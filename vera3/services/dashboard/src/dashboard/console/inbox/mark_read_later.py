@@ -1,4 +1,4 @@
-"""Ask again about checked CI letters: their cards may be taken or done by now."""
+"""Ask again about checked CI letters: a temporary refusal or an owner's wait may have passed."""
 from __future__ import annotations
 
 from collections import Counter
@@ -13,16 +13,15 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox.runtime_rapid.mark_read import ask_again, enabled, in_flight
 from vera_shared.inbox.runtime_rapid.mark_read_ci import (
+    INFORMATION,
     LINKED,
     NOTHING_TO_DO,
-    incident_dependency,
-    taken,
 )
 from vera_shared.inbox.runtime_rapid.mark_read_timing import WINDOW
 from vera_shared.ingest import gmail_mark_read
 from vera_shared.ingest.gmail_ids import event_key
 from vera_shared.office.mail_intake.repository import ROOM
-from vera_shared.office.pm_ci_provenance import source_holds
+from vera_shared.room.owner_block import owner_wait
 from vera_shared.timeutil import utc_naive_now
 
 LETTERS, ASKED, TRIES = 500, 50, 3
@@ -43,7 +42,7 @@ async def _unanswered() -> dict[int, Signal]:
             .join(Signal, Signal.key == Item.body["ci_key"].as_string())
             .where(exact, E.source == "gmail", E.occurred_at >= since, E.received_at >= since,
                    E.triage_status == "done",
-                   or_(Signal.decision.in_(LINKED), Signal.reason.in_(NOTHING_TO_DO)))
+                   or_(Signal.decision.in_(LINKED), Signal.reason.in_((*NOTHING_TO_DO, *INFORMATION))))
             .order_by(E.id.desc()).limit(LETTERS))).all())
         answers = await s.execute(select(Audit.target_id, Audit.args).where(
             Audit.target_kind == gmail_mark_read.AUDIT_KIND, Audit.target_id.in_(letters)))
@@ -55,23 +54,17 @@ async def _unanswered() -> dict[int, Signal]:
 
 
 async def _ready(letters: dict[int, Signal]) -> list[int]:
-    """One query for all cards. The whole rule is applied to each of these letters afterwards."""
-    keys = {key for item in letters.values() for key in item.task_ids}
+    """One query for all cards. The whole rule is applied to each of these letters afterwards.
+
+    A letter whose card is missing, cancelled or waits for the owner is left out here, so that
+    such letters do not take the places of the pass from the ones that can be marked.
+    """
+    keys = {key for item in letters.values() if item.decision in LINKED for key in item.task_ids}
     async with get_session() as s:
-        cards = list(await s.scalars(select(Task).where(Task.room == ROOM, Task.task_id.in_(keys))))
-        held = {card.task_id for card in cards if taken(card)}
-        # The exact attempt and source PR are checked again by admitted; do not starve
-        # a handled incident simply because its administrative card has no lease.
-        dependencies = {card.task_id: dep for card in cards
-                        if card.task_id not in held and (dep := incident_dependency(card))}
-        dependencies.update({key: source for key, (source, _) in (await source_holds(s, cards)).items()})
-        if dependencies:
-            source_cards = await s.scalars(select(Task).where(
-                Task.room == ROOM, Task.task_id.in_(set(dependencies.values()))))
-            assigned = {source.task_id for source in source_cards if taken(source)}
-            held.update(ident for ident, dep in dependencies.items() if dep in assigned)
+        cards = await s.scalars(select(Task).where(Task.room == ROOM, Task.task_id.in_(keys)))
+        free = {card.task_id for card in cards if card.status != "cancelled" and not owner_wait(card)}
     return [ident for ident, item in letters.items()
-            if item.reason in NOTHING_TO_DO or held.issuperset(item.task_ids)]
+            if item.decision not in LINKED or free.issuperset(item.task_ids)]
 
 
 async def ask_later() -> None:

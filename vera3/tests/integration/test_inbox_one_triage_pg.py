@@ -157,9 +157,11 @@ async def test_mark_read_permit_after_a_checked_ci_failure(one_triage, monkeypat
     assert await refusal() == "not_admitted"  # still pending
     await ci_service.run_once(github.transport(), on_bound=bound.append)
     assert bound == [ident] and (await marks.marks([ident]))[ident]["reaction"] == "assign"
-    assert await refusal() == "not_admitted"  # the card is open, nobody has it
+    assert await refusal() is None  # the card is open and nobody has it: the failure is in the Office
     assert set(await mark_read_later._unanswered()) == {ident}
-    await one_triage.execute("UPDATE room_tasks SET lease_holder='dot', lease_until=now() AT TIME ZONE 'UTC' + interval '1 hour'")
+    await one_triage.execute("UPDATE room_tasks SET waiting_decision_owner='owner'")
+    assert await refusal() == "not_admitted"  # the owner has to decide on the card
+    await one_triage.execute("UPDATE room_tasks SET waiting_decision_owner=NULL")
     assert await refusal() is None
     await one_triage.execute("""INSERT INTO mcp_audit (client, tool, target_kind, target_id, status, args)
         VALUES ('t', 'mark_read', 'gmail_mark_read', $1::bigint, 'applied', '{"result": "would_mark"}')""", ident)

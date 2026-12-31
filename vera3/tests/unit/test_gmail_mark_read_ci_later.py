@@ -1,15 +1,13 @@
-"""A CI letter whose card nobody has yet: asked again when that changes, and never too late or twice."""
+"""A checked CI letter is read without a holder; one whose card waits for the owner is asked again later."""
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
 
 import pytest
 from ci_mail_kit import HELD, KEY, RUN, arrive, ci_env
 from ci_path_kit import change, pr_card, settle, world
 from dashboard.console.inbox import mark_read_later
 from dashboard.console.studio_team import state as st
-from dashboard.pm_supervision import reconcile_office
 from fastapi import HTTPException
 from gmail_mark_read_kit import audit
 from ingestor_gmail import hub_http
@@ -24,6 +22,7 @@ from vera_shared.inbox.runtime_rapid import mark_read as caller
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
+DECIDED = {"waiting_decision_owner": None}
 
 
 @pytest.fixture(autouse=True)
@@ -40,6 +39,7 @@ async def results():
 
 
 async def unheld(monkeypatch, mode="dry_run"):
+    """The failure is recorded on a card that nobody holds."""
     found = await world(monkeypatch, mode)
     await pr_card(held=False)
     await arrive()
@@ -47,29 +47,48 @@ async def unheld(monkeypatch, mode="dry_run"):
     return found
 
 
-@pytest.mark.parametrize("taken", [
-    {"status": "done"}, HELD])
-async def test_asked_once_when_the_card_is_taken(sqlite_db, monkeypatch, taken):
-    _, _, calls = await unheld(monkeypatch)
+async def waiting(monkeypatch, mode="dry_run"):
+    """The card of the failure waits for the owner's decision: the letter stays his."""
+    found = await world(monkeypatch, mode)
+    await pr_card(held=False)
+    await change_card(waiting_decision_owner="owner")
+    await arrive()
+    await settle()
+    return found
+
+
+async def test_failure_in_the_office_is_read_without_a_holder(sqlite_db, monkeypatch):
+    """Read means read: the letter waits neither for a lease nor for the card to be done."""
+    google, _, calls = await unheld(monkeypatch, "on")
+    assert await results() == ["marked"] and len(calls) == len(google.writes) == 1
+    assert "UNREAD" not in google.labels
+    for _ in range(3):
+        await settle()
+    assert len(calls) == 1 and await results() == ["marked"]
+
+
+async def test_working_branch_failure_without_a_card_is_only_information(sqlite_db, monkeypatch):
+    google, _, calls = await world(monkeypatch, "on")
+    await arrive()
+    await settle()
+    receipt = await st.find(repo.RECEIPT, "1")
+    assert (receipt["decision"], receipt["ci_reason"], receipt["task_ids"]) == (
+        "memory", "branch_without_card", [])
+    assert await results() == ["marked"] and len(calls) == 1 and "UNREAD" not in google.labels
+
+
+async def test_asked_once_when_the_owner_has_decided(sqlite_db, monkeypatch):
+    _, _, calls = await waiting(monkeypatch)
     await settle()
     assert not calls and not await results()  # nothing changed: no request, no audit row
-    await change_card(**taken)
+    await change_card(**DECIDED)
     for _ in range(3):
         await settle()
     assert await results() == ["would_mark"] and len(calls) == 1
 
 
-async def test_name_written_by_the_supervision_is_not_a_holder(sqlite_db, monkeypatch):
-    _, _, calls = await unheld(monkeypatch)
-    assert await reconcile_office(utc_naive_now() + timedelta(minutes=4)) == ["active-pr"]
-    async with get_session() as db:
-        assert (await db.get(RoomTaskRow, ("main", "active-pr"))).responsible == "PM"
-    await settle()
-    assert not calls
-
-
-async def test_green_rerun_does_not_replace_a_taken_card(sqlite_db, monkeypatch):
-    _, github, calls = await unheld(monkeypatch)
+async def test_green_rerun_does_not_replace_the_owners_decision(sqlite_db, monkeypatch):
+    _, github, calls = await waiting(monkeypatch)
     seen = github.calls
     github.runs[RUN] = run_body(RUN, "success", attempt=2)
     await settle()
@@ -97,25 +116,23 @@ async def test_settled_letter_does_not_hide_a_later_failure(sqlite_db, monkeypat
     await settle()
     new = await st.find(repo.RECEIPT, "2")
     assert (new["decision"], new["ci_key"]) == ("action", f"ci:zapleoceo/muai:{run}:{attempt}:{SHA}")
-    task_id, = new["task_ids"]
-    assert len(calls) == 1  # its card is nobody's yet
-    await change(RoomTaskRow, ("main", task_id), **HELD)
-    await settle()
+    assert len(new["task_ids"]) == 1
+    # Its card is nobody's yet, and that is enough: the failure is the Office's work now.
     assert len(calls) == 2 and {row.target_id for row in await audit()} == {1, 2}
 
 
 @pytest.mark.parametrize("field", ["occurred_at", "received_at"])
 async def test_too_late_stays_unread(sqlite_db, monkeypatch, field):
-    _, _, calls = await unheld(monkeypatch)
+    _, _, calls = await waiting(monkeypatch)
     await change(EventRow, 1, **{field: utc_naive_now() - mark_read_later.WINDOW})
-    await change_card(**HELD)
+    await change_card(**DECIDED)
     assert not await mark_read_later._unanswered()
     await settle()
     assert not calls
 
 
-async def test_newer_untaken_letters_do_not_hide_a_taken_one(sqlite_db, monkeypatch):
-    await unheld(monkeypatch)
+async def test_newer_letters_without_a_card_do_not_hide_a_ready_one(sqlite_db, monkeypatch):
+    await waiting(monkeypatch)
     monkeypatch.setattr(mark_read_later, "ASKED", 1)
     other = KEY.replace(":19:", ":20:")
     async with get_session() as db:
@@ -123,15 +140,15 @@ async def test_newer_untaken_letters_do_not_hide_a_taken_one(sqlite_db, monkeypa
     for ident in range(2, 6):
         await arrive(ident, f"def45{ident}")
         await st.put(repo.RECEIPT, str(ident), {"decision": "action", "ci_key": other, "task_id": "nobody"})
-    await change_card(**HELD)
+    await change_card(**DECIDED)
     await settle()
     row, = await audit()
     assert (row.args["event_id"], row.args["result"]) == (1, "would_mark")
 
 
 async def test_request_that_ends_during_the_read_is_not_doubled(sqlite_db, monkeypatch):
-    _, _, calls = await unheld(monkeypatch)
-    await change_card(**HELD)
+    _, _, calls = await waiting(monkeypatch)
+    await change_card(**DECIDED)
     read = mark_read_later._unanswered
 
     async def slow_read():
@@ -147,8 +164,8 @@ async def test_request_that_ends_during_the_read_is_not_doubled(sqlite_db, monke
 
 
 async def test_two_dashboards_leave_one_audit_row(sqlite_db, monkeypatch):
-    await unheld(monkeypatch)
-    await change_card(**HELD)
+    await waiting(monkeypatch)
+    await change_card(**DECIDED)
     scalar = AsyncSession.scalar
 
     async def slow_scalar(*args, **kwargs):
@@ -165,8 +182,8 @@ async def test_two_dashboards_leave_one_audit_row(sqlite_db, monkeypatch):
 @pytest.mark.parametrize("answer,asked", [
     ("google_unavailable", 3), ("permit_unavailable", 3), ("google_http_503", 3), ("google_http_429", 3), ("google_http_403", 1)])
 async def test_temporary_trouble_is_asked_three_times(sqlite_db, monkeypatch, answer, asked):
-    _, _, calls = await unheld(monkeypatch)
-    await change_card(**HELD)
+    _, _, calls = await waiting(monkeypatch)
+    await change_card(**DECIDED)
 
     async def broken(*args, **kwargs):
         raise HTTPException(502, answer)
@@ -179,8 +196,8 @@ async def test_temporary_trouble_is_asked_three_times(sqlite_db, monkeypatch, an
 
 
 async def test_temporary_trouble_that_passes(sqlite_db, monkeypatch):
-    await unheld(monkeypatch)
-    await change_card(**HELD)
+    await waiting(monkeypatch)
+    await change_card(**DECIDED)
     read = hub_http._get
 
     async def broken(*args, **kwargs):
@@ -196,7 +213,7 @@ async def test_temporary_trouble_that_passes(sqlite_db, monkeypatch):
 
 @pytest.mark.parametrize("late", [
     {"waiting_decision_owner": "owner"}, {"waiting_decision_owner": "dima"}, {"status": "cancelled"},
-    {"lease_holder": None}, {"personal": True}])
+    {"personal": True}])
 async def test_card_changed_right_before_the_write(sqlite_db, monkeypatch, late):
     """The first permit was given; the card changed while Gmail was returning the letter."""
     google, _, _ = await world(monkeypatch, "on")
@@ -218,3 +235,19 @@ async def test_card_changed_right_before_the_write(sqlite_db, monkeypatch, late)
                       **HELD)
     await settle()
     assert await results() == ["not_admitted", "marked"] and len(google.writes) == 1
+
+
+async def test_lost_lease_right_before_the_write_does_not_stop_the_mark(sqlite_db, monkeypatch):
+    google, _, _ = await world(monkeypatch, "on")
+    await pr_card()
+    await arrive()
+    read = hub_http._get
+
+    async def slow_read(*args, **kwargs):
+        message = await read(*args, **kwargs)
+        await change_card(lease_holder=None, lease_until=None)
+        return message
+
+    monkeypatch.setattr(hub_http, "_get", slow_read)
+    await settle()
+    assert await results() == ["marked"] and len(google.writes) == 1

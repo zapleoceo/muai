@@ -1,14 +1,11 @@
-"""GitHub "run failed" letters: read only after the failure was checked. Any doubt means no."""
+"""GitHub "run failed" letters: read once the owner has nothing to do. Any doubt means no."""
 from __future__ import annotations
 
-import re
-
-from sqlalchemy import BigInteger, Select, cast, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_mail import OfficeMailItemRow as Signal
-from vera_shared.db.models_room import RoomTaskEventRow as TaskEvent
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.read_policy import Row, visible, work
 from vera_shared.inbox.runtime_rapid.ci import ci_notice
@@ -21,31 +18,19 @@ from vera_shared.inbox.runtime_rapid.mark_read_gate import (
 from vera_shared.inbox.runtime_rapid.owner_names import OWNER_NAMES
 from vera_shared.office.mail_intake import ci_decision, ci_mark_proof, trust
 from vera_shared.office.mail_intake.ci_mail import failure_repo, run_links
-from vera_shared.office.mail_intake.ci_rules import (
-    SUCCEEDED,
-    SUPERSEDED,
-    live_holder,
-    parse_key,
-    refers_to,
-    verified_targets,
-)
-from vera_shared.office.mail_intake.repository import (
-    AGENT,
-    ROOM,
-    current_qa,
-    development_project_matches,
-    qa_pull_matches,
-)
-from vera_shared.office.pm_ci_provenance import matching_source_hold, source_holds
-from vera_shared.room.owner_block import BY_HOLDER, owner_block, pause_state, snooze_until
+from vera_shared.office.mail_intake.ci_rules import SUCCEEDED, SUPERSEDED, parse_key
+from vera_shared.office.mail_intake.repository import ROOM
+from vera_shared.room.owner_block import owner_block
 from vera_shared.room.personal import is_personal
-from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_status import LIVE_STATUSES
-from vera_shared.room.wait_link import awaited_cards
-from vera_shared.timeutil import utc_naive_now
 
-# A checked run needs nobody if it was green at the check; cancelled or stale are not here.
+# A checked run needs nobody if it was green at the check.
 NOTHING_TO_DO = (SUCCEEDED, SUPERSEDED)
+# Checked attempts that are only information for the owner, see `ci_decision.NO_OWNER_ACTION`.
+INFORMATION = ci_decision.NO_OWNER_ACTION
+# Conclusions of `not_failure` that ask nothing of anybody. `action_required` waits for the
+# owner of the repository and keeps the letter unread.
+_HARMLESS = ("cancelled", "stale", "neutral", "skipped")
 _HOLDERS = ("responsible", "lease_holder", "owner", "waiting_decision_owner", "pending_handoff_to")
 LINKED = ("notified", "card_opened")
 
@@ -79,96 +64,33 @@ def _owners(card: Task) -> bool:
     return is_personal(card) or bool(names & OWNER_NAMES)
 
 
-def taken(card: Task) -> bool:
-    """Done or a live lease. A name in `responsible` proves nothing."""
-    return (card.status == "done"
-            or live_holder(card.lease_holder, card.lease_until, utc_naive_now()) is not None)
-
-
-def incident_dependency(card: Task) -> str | None:
-    """A generated incident that waits on one explicit source card, not an arbitrary open task."""
-    deps = card.depends_on or []
-    if (card.created_by != AGENT or card.status != "open" or card.lease_holder
-            or not isinstance(deps, list) or len(deps) != 1
-            or not isinstance(deps[0], str) or not deps[0] or deps[0] == card.task_id
-            or card.waiting_decision_owner
-            or (card.waiting_reason or card.waiting_until) and awaited_cards(card) != set(deps)):
-        return None
-    return deps[0]
-
-
 async def _safe_card(s: AsyncSession, card: Task) -> bool:
     return (card.status in (*LIVE_STATUSES, "done")
             and not _owners(card) and not (await owner_block(s, card)).active)
 
 
-def _incident(task_id: str, key: str) -> Select[tuple[TaskEvent]]:
-    """The recorded failure of this very attempt. A run number of GitHub does not fit an INTEGER."""
-    parts = parse_key(key)
-    assert parts is not None
-    repo, run, attempt, sha = parts
-    query = select(TaskEvent).where(
-        TaskEvent.room == ROOM, TaskEvent.task_id == task_id,
-        TaskEvent.kind == "ci_failed", TaskEvent.agent == AGENT, TaskEvent.source_kind == SERVICE,
-        TaskEvent.data["repo"].as_string() == repo,
-        cast(TaskEvent.data["run_id"].as_string(), BigInteger) == run,
-        TaskEvent.data["run_attempt"].as_integer() == attempt,
-    )
-    if sha is not None:
-        query = query.where(TaskEvent.data["head_sha"].as_string() == sha)
-    return query.order_by(TaskEvent.id.desc()).limit(1)
+async def _in_office(keys: list[str]) -> bool:
+    """The failure is the Office's work: every linked card exists and none waits for the owner.
 
-
-async def _handled_incident(s: AsyncSession, card: Task, key: str, pm_hold: tuple[str, int] | None) -> bool:
-    """A verified attempt handed to its actual source PR is being handled despite the wait."""
-    dependency = pm_hold[0] if pm_hold else incident_dependency(card)
-    if dependency is None or (await pause_state(s, ROOM, card.task_id))[BY_HOLDER]:
-        return False
-    parts = parse_key(key)
-    assert parts is not None
-    repo, run, attempt, _ = parts
-    event = await s.scalar(_incident(card.task_id, key))
-    if event is None or not isinstance(event.data, dict):
-        return False
-    prs, sha = event.data.get("prs"), event.data.get("head_sha")
-    if (not isinstance(prs, list) or any(type(pr) is not int or pr <= 0 for pr in prs)
-            or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha)):
-        return False
-    targets = verified_targets(repo, run, attempt, sha, prs)
-    source = await s.get(Task, (ROOM, dependency))
-    if (source is None or source.created_by == AGENT
-            or source.status not in ("open", "in_progress", "done")
-            or not taken(source) or not refers_to(card.refs, targets)
-            or not await _safe_card(s, source) or (await pause_state(s, ROOM, source.task_id))[BY_HOLDER]):
-        return False
-    if not pm_hold:
-        return refers_to(source.refs, targets)
-    if (pm_hold[1] != event.id or not await matching_source_hold(s, card, dependency, event)
-            or source.pending_handoff_to or not development_project_matches(source, repo)):
-        return False
-    now = utc_naive_now()
-    for watched in (card, source):
-        if (until := await snooze_until(s, ROOM, watched.task_id)) and until > now:
-            return False
-    if refers_to(source.refs, targets):
-        return True
-    # The failed SHA is bound by the exact hold. The same PR may already have a newer native QA revision.
-    revisions = await current_qa(s, [source.task_id])
-    return qa_pull_matches(source, repo, prs, revisions.get(source.task_id))
-
-
-async def _with_developer(keys: list[str], key: str) -> bool:
-    """Every linked card is done, taken or a proven incident routed to a taken source card."""
+    Nobody has to hold the card yet, and the card does not have to be done: the letter is read
+    as soon as the failure is recorded there.
+    """
     async with get_session() as s:
         cards = list(await s.scalars(select(Task).where(Task.room == ROOM, Task.task_id.in_(keys))))
         if len(cards) != len(set(keys)):
             return False
-        holds = await source_holds(s, cards)
         for card in cards:
-            if (not await _safe_card(s, card)
-                    or not taken(card) and not await _handled_incident(s, card, key, holds.get(card.task_id))):
+            if not await _safe_card(s, card):
                 return False
     return True
+
+
+def _information(item: Signal) -> bool:
+    """A checked attempt without a failure to hand over: the letter only informs."""
+    if item.reason != "not_failure":
+        return item.reason in INFORMATION
+    facts = item.data.get(ci_decision.FACTS) if isinstance(item.data, dict) else None
+    return isinstance(facts, dict) and facts.get("conclusion") in _HARMLESS
 
 
 async def _settled(row: Row, receipt: Row, *, exact: bool = False) -> bool:
@@ -181,17 +103,20 @@ async def _settled(row: Row, receipt: Row, *, exact: bool = False) -> bool:
         return False
     decision, tasks = receipt.get("decision"), receipt.get("task_ids")
     if item.decision == "ignored":
-        parts = parse_key(key)
-        assert parts is not None
         bound = item.task_ids or []
-        return (item.reason in NOTHING_TO_DO and decision == "memory"
-                and (tasks or []) == bound and receipt.get("task_id") == (bound[0] if bound else None)
-                and (not exact and parts[3] is None or ci_mark_proof.valid(item.data, key, item.reason)))
+        if (decision != "memory" or (tasks or []) != bound
+                or receipt.get("task_id") != (bound[0] if bound else None)):
+            return False
+        if item.reason in NOTHING_TO_DO:
+            parts = parse_key(key)
+            assert parts is not None
+            return not exact and parts[3] is None or ci_mark_proof.valid(item.data, key, item.reason)
+        return not exact and _information(item)  # the exact pilot takes a proven green run only
     if exact:
-        return False  # a card taken by a developer is not a harmless processed failure
+        return False  # a failure in the Office's work is not a harmless processed failure
     return (item.decision in LINKED and decision == "action" and bool(tasks)
             and tasks == item.task_ids and receipt.get("task_id") == tasks[0]
-            and await _with_developer(tasks, key))
+            and await _in_office(tasks))
 
 
 async def admitted(row: Row, receipt: Row | None, *, exact: bool = False) -> bool:

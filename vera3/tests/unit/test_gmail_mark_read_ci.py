@@ -31,11 +31,36 @@ async def test_failure_with_a_card_is_admitted(sqlite_db, decision, status):
 
 
 @pytest.mark.parametrize("reason,expected", [
-    ("succeeded", True), ("not_failure", False), ("superseded_by_green", True),
-    ("pending", False), ("run_unavailable", False), ("jira_only", False), (None, False)])
-async def test_only_a_checked_harmless_run_needs_no_card(sqlite_db, reason, expected):
+    ("succeeded", True), ("superseded_by_green", True),
+    ("pending", True), ("already_resolved", True), ("branch_without_card", True),
+    ("not_failure", False),  # without the stored conclusion nobody knows what the run gave
+    ("run_unavailable", False), ("jira_only", False), ("legacy_attempt_unproven", False), (None, False)])
+async def test_only_a_checked_run_without_work_for_the_owner_needs_no_card(sqlite_db, reason, expected):
     await journal("ignored", reason, ())
     assert await admitted(*ci_letter(**QUIET)) is expected
+
+
+@pytest.mark.parametrize("conclusion,expected", [
+    ("cancelled", True), ("stale", True), ("neutral", True), ("skipped", True),
+    ("action_required", False), ("failure", False), (None, False)])
+async def test_run_without_a_failure_is_information_unless_it_waits_for_the_owner(
+        sqlite_db, conclusion, expected):
+    await journal("ignored", "not_failure", (), data={"ci_facts": {"conclusion": conclusion}})
+    assert await admitted(*ci_letter(**QUIET)) is expected
+
+
+@pytest.mark.parametrize("reason", ["pending", "already_resolved", "branch_without_card", "not_failure"])
+async def test_information_is_not_the_proof_of_the_exact_pilot(sqlite_db, reason):
+    await journal("ignored", reason, (), data={"ci_facts": {"conclusion": "cancelled"}})
+    assert await admitted(*ci_letter(**QUIET))
+    assert not await admitted(*ci_letter(**QUIET), exact=True)
+
+
+async def test_resolved_failure_keeps_the_cards_it_named(sqlite_db):
+    await journal("ignored", "already_resolved")
+    assert await admitted(*ci_letter(receipt__decision="memory"))
+    assert not await admitted(*ci_letter(receipt__decision="memory", receipt__task_ids=["another"]))
+    assert not await admitted(*ci_letter())  # an assignment is not what the journal says
 
 
 @pytest.mark.parametrize("changes", [
@@ -132,12 +157,14 @@ async def test_every_linked_card_is_checked(sqlite_db):
 
 
 @pytest.mark.parametrize("status", ["open", "in_progress", "blocked"])
-@pytest.mark.parametrize("held,expected", [
-    ({}, False), ({"responsible": "PM_Astra_Acer"}, False), ({"responsible": "author"}, False),
-    ({"lease_holder": "dot", "lease_until": utc_naive_now() + timedelta(hours=1)}, True),
-    ({"lease_holder": "dot", "lease_until": utc_naive_now() - timedelta(minutes=1)}, False),
-    ({"lease_holder": "dot", "lease_until": None}, False)])
-async def test_unfinished_card_needs_somebody(sqlite_db, status, held, expected):
+@pytest.mark.parametrize("held", [
+    {}, {"responsible": "PM_Astra_Acer"}, {"responsible": "author"},
+    {"lease_holder": "dot", "lease_until": utc_naive_now() + timedelta(hours=1)},
+    {"lease_holder": "dot", "lease_until": utc_naive_now() - timedelta(minutes=1)},
+    {"lease_holder": "dot", "lease_until": None}])
+async def test_failure_in_the_office_needs_no_holder(sqlite_db, status, held):
+    """The owner's rule of 01.01.2027: read means read, the letter does not wait for the card."""
     await card(**{"status": status, "lease_holder": None, **held})
     await journal()
-    assert await admitted(*ci_letter()) is expected
+    assert await admitted(*ci_letter())
+    assert not await admitted(*ci_letter(), exact=True)

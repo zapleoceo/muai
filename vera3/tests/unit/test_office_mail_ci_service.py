@@ -156,12 +156,13 @@ async def test_coverage_includes_hidden_failed_jobs_and_rejects_incomplete_pages
         count = {"skipped_hidden_job": 51, "incomplete_count": 52, "second_page_timeout": 101}[case]
         return httpx.Response(200, json={"total_count": count, "jobs": jobs})
 
-    await add_mail(sqlite_db, 13, "wide-old-failure")
+    event_id = await add_mail(sqlite_db, 13, "wide-old-failure")
     callbacks = []
     assert (await ci_service.run_once(httpx.MockTransport(handle), on_bound=callbacks.append))["ignored"] == 1
     item, = await rows(sqlite_db, OfficeMailItemRow)
     assert item.reason == "branch_without_card" and len(item.data["ci_facts"]["jobs"]) == 50
-    assert "mark_read_proof" not in item.data and callbacks == []
+    # No green proof, yet the letter only informs: its mark is asked about at once.
+    assert "mark_read_proof" not in item.data and callbacks == [event_id]
 
 
 @pytest.mark.parametrize("decision", ["notified", "card_opened"])
