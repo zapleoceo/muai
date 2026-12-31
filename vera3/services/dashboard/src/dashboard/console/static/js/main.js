@@ -2,20 +2,18 @@
 import { studioContext } from "./views/context.js";
 import { newTask } from "./views/office.js";
 import { back, modal, toast } from "./kit.js";
-import { APPS, appOf, parseRoute } from "./apps.js";
-import { startLive } from "./live.js";
+import { APPS, appOf, parseRoute, sectionAssets } from "./apps.js";
 import { closeRouted } from "./controls/sheet.js";
 import { topBar } from "./shell/bar.js";
-import { widgets } from "./shell/desktop.js";
 import { desktop } from "./shell/desk.js";
 import { api } from "./api.js";
 import { createLayout } from "./shell/layout.js";
+import { preloadCode } from "./shell/preload.js";
+import { deskLive } from "./shell/desk-live.js";
 import { arrange, reloadArrangement } from "./shell/arrange.js";
 import { watchSignOut } from "./signout.js";
-import { refreshNames } from "./names.js";
-import { invalidate, invalidateNonTaskReads, invalidateTask, store } from "./store.js";
+import { invalidateTask, store } from "./store.js";
 import { eventView } from "./views/inbox-message.js";
-import { PRESENCE_EVENT } from "./views/agent-presence.js";
 import { taskView } from "./views/task.js";
 import { returnCard } from "./return-card.js";
 
@@ -36,6 +34,10 @@ function routeKey() {
 
 function mark() {
   const key = routeKey();
+  if (key !== lastRoute) {
+    lastRoute = key;
+    scheduleBackground();
+  }
   history.replaceState(null, "", key ? `#${key}` : location.pathname + location.search);
 }
 
@@ -48,7 +50,7 @@ function officeOpen(id, params = {}) {
 
 // Only direct links need a new host. Keep the source list, its filters and drafts mounted.
 function detail(key, section, title, mount, task = null) {
-  if (!desk.focus()) desk.open("office", section);
+  if (!desk.focus()) desk.open("office", section, undefined, {shellOnly: true});
   const panel = desk.windows.get(desk.focus()).panel;
   if (shownCard(panel)?.key === key) return;
   const previous = panel.trail?.at(-1)?.nodes.at(-1);
@@ -74,7 +76,10 @@ function openEvent(id) {
 }
 
 async function refreshCard() {
-  const visible = [...desk.windows.values()].filter(w => !w.el.hidden);
+  const front = desk.windows.get(desk.focus());
+  const covered = front?.max || matchMedia("(max-width: 850px)").matches;
+  const visible = [front, ...[...desk.windows.values()].filter(w => !covered && w !== front)]
+    .filter(w => w && !w.el.hidden);
   const opened = visible.map(w => shownCard(w.panel)).filter(Boolean);
   // The stream carries no card key. Read displayed cards now, not after a
   // potentially slow queue response; other cached cards remain untouched.
@@ -82,8 +87,9 @@ async function refreshCard() {
   for (const card of opened) {
     if (card.task) invalidateTask(card.task.room, card.task.taskId);
   }
-  const results = await Promise.all(opened.map(card => card.view.refresh({ keepInput: true })));
-  return !results.includes(false);
+  let ok = true;
+  for (const card of opened) if ((await card.view.refresh({ keepInput: true })) === false) ok = false;
+  return ok;
 }
 
 /** `#tasks`, `#connectors`, `#broker`, `#task:main:T-1`; старые ссылки на рабочий стол. */
@@ -109,7 +115,7 @@ function attention(state) {
   if (state.ready && state.meta) desk.setAttention(state.meta);
 }
 
-/** Положение окон — на сервере. Не прочиталось за 2 с — стол встаёт по умолчанию, без ошибок. */
+/** Стол открывается с настройками по умолчанию; раскладка приходит отдельно. */
 const layout = createLayout({
   read: api.prefs,
   write: (value) => api.setPref("windows", value, { keepalive: true }),
@@ -118,23 +124,63 @@ const layout = createLayout({
   fail: toast,
 });
 addEventListener("pagehide", () => { layout.flush(); });
-const named = refreshNames();
-await Promise.race([layout.load(), new Promise((resolve) => setTimeout(resolve, 2000))]);
+const positioned = layout.load();
 
 const desk = desktop({
   layout,
-  render: (id, section) => APPS[id].render(ctx, section),
+  render: (id, section, visible) => APPS[id].render(ctx, section, visible),
   mount: (section, view, root, params) => view(root, { params, open: officeOpen, teamData: ctx.teamData, studio: ctx }),
   onChange: mark,
 });
+void positioned.then(() => desk.applyLayout());
 const ctx = studioContext(desk, { task: openTask });
 topBar(ctx);
 const dock = document.getElementById("dock");
+const launcher = document.getElementById("launcher");
+const deskVisible = () => !document.hidden && !launcher.hasAttribute("data-covered");
 arrange({ name: "dock", container: dock, items: () => [...dock.querySelectorAll(":scope > button[data-id]")],
   key: (el) => el.dataset.id, fail: toast });
-const board = widgets(ctx);
-reloadArrangement();
-desk.onReveal = board.show;
+let board, desktopModule, firstScreen = 0, lastRoute, foreground = false, started = false;
+const live = deskLive({desk, layout, refreshCard, visibleBoard: () => deskVisible() ? board : null});
+const preloader = preloadCode(button => button
+  ? sectionAssets(button.dataset.id ?? button.closest("[data-win]")?.dataset.win,
+    button.dataset.section ?? button.dataset.tab ?? desk.windows.get(button.dataset.id)?.section)
+  : []);
+function showDesktop() {
+  if (foreground || !deskVisible()) return;
+  if (board) { board.show(); return; }
+  desktopModule ??= import("./shell/desktop.js").then(({widgets}) => {
+    if (!launcher.isConnected) return;
+    board = widgets(ctx);
+    if (!foreground && deskVisible()) board.show();
+    void reloadArrangement();
+  }, () => { desktopModule = undefined; });
+}
+desk.onReveal = () => { if (lastRoute === "") showDesktop(); };
+new MutationObserver(showDesktop).observe(launcher, {attributeFilter: ["data-covered"]});
+
+function scheduleBackground() {
+  preloader.pause();
+  live.pause();
+  foreground = true;
+  const current = ++firstScreen;
+  const front = desk.windows.get(desk.focus());
+  const ready = shownCard(front?.panel)?.view.ready ?? front?.ready;
+  const start = () => requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (current !== firstScreen || !dock.isConnected) return;
+    foreground = false;
+    if (!started) {
+      started = true;
+      void reloadArrangement();
+      store.subscribe("attention", attention);
+      setInterval(() => { if (!document.hidden && !foreground) store.reread("attention"); }, ATTENTION_POLL_MS);
+    }
+    if (!board || !desk.focus()) showDesktop();
+    preloader.enable();
+    live.resume();
+  }));
+  void Promise.resolve(ready).then(start, start);
+}
 const loginDestination = returnCard();
 if (!route(location.hash || loginDestination)) desk.reveal();
 addEventListener("hashchange", () => {
@@ -142,47 +188,4 @@ addEventListener("hashchange", () => {
   closeRouted();
   if (!hash || !route(hash)) desk.reveal();
 });
-store.subscribe("attention", attention);
-setInterval(() => { if (!document.hidden) store.reread("attention"); }, ATTENTION_POLL_MS);
 watchSignOut();
-/** Стол книгу имён не ждёт: пришли имена, которых не хватало, — те же данные рисуются заново. */
-const repaint = (learned) => { if (learned) void Promise.all([desk.refreshVisible({ all: true }), refreshCard(), board.renamed()]); };
-void named.then(repaint);
-/** Тема `tasks` (или все темы) — ещё и экраны вне хранилища: сводка, SLA, открытая карточка. */
-startLive(async (topics) => {
-  if (topics === null || topics.has("tasks")) void refreshNames().then(repaint);
-  // Queue and displayed cards read in parallel: a slow board must not delay a question or inspector.
-  const tasksChanged = topics?.has("tasks");
-  const taskUpdate = tasksChanged ? store.topic("tasks", topics.get("tasks")) : null;
-  const jobs = topics === null ? [store.topic("*")] : [...topics].filter(([topic]) => topic !== "tasks")
-    .map(([topic, cursor]) => store.topic(topic, cursor));
-  if (topics === null || topics.has("prefs")) jobs.push(layout.remote(), reloadArrangement());
-  if (topics === null || topics.has("hub")) {
-    invalidate();
-    jobs.push(board.refreshHub());
-    for (const panel of document.querySelectorAll("[data-hub-live]")) panel.dispatchEvent(new Event("hubchange"));
-  }
-  if (topics?.has("inbox") && !topics.has("tasks")) jobs.push(board.inboxChanged());
-  if (topics === null || topics.has("tasks")) {
-    // Full/resync retains the broad fallback. For a task topic, refresh only
-    // visible details immediately; the queue delta invalidates other named keys
-    // when it arrives. No screen waits for the queue.
-    if (topics === null) invalidate();
-    else {
-      invalidateNonTaskReads();
-      jobs.push(taskUpdate.then(loaded => {
-        if (!loaded) invalidate();
-        return loaded;
-      }));
-    }
-    jobs.push(desk.refreshVisible(), refreshCard(), board.changed());
-  }
-  if (topics?.has("presence")) {
-    invalidate();
-    jobs.push(board.presenceChanged());
-    dispatchEvent(new Event(PRESENCE_EVENT));
-  }
-  return Promise.all(jobs).then((results) => !results.includes(false));
-}, (cursors) => {
-  for (const [topic, cursor] of cursors) store.topic(topic, cursor, { initial: true });
-});
