@@ -1,7 +1,9 @@
 """Кто за карточкой: понятное имя и модель из паспорта исполнителя. Только показ, одним запросом."""
 from __future__ import annotations
 
-from sqlalchemy import and_, func, or_, select
+from functools import cache
+
+from sqlalchemy import Row, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
@@ -18,7 +20,7 @@ from vera_shared.room.personal import is_personal
 from vera_shared.room.task_status import BLOCKED, IN_PROGRESS
 
 from dashboard.console.contracts import ExecutorView, QueueItem
-from dashboard.console.passport_view import passport_view
+from dashboard.console.passport_view import named_by
 from dashboard.console.registrations import display_text
 from dashboard.console.revision_view import enrich
 from dashboard.tasks_service import TaskItem
@@ -53,11 +55,11 @@ async def _asked(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[tuple[str, st
             if (room, task) in keys and ((room, task) not in taken or at >= taken[room, task])}
 
 
-def _view(principal: str, label: str | None, session: str | None, info: dict, reg: Reg | None) -> ExecutorView:
-    passport = passport_view(reg)
-    model = shown_model(passport.declared_model, display_text(info.get("executor_model")))
-    return ExecutorView(name=agent_name(principal, session, display_text(label), display_text(passport.hardware.get("name")),
-                                        display_text(reg.machine) if reg else None),
+def _view(entry: Row) -> ExecutorView:
+    declared, computer = named_by(entry.model, entry.hardware)
+    model = shown_model(declared, display_text(entry.stated))
+    return ExecutorView(name=agent_name(entry.principal, entry.session, display_text(entry.label), display_text(computer),
+                                        display_text(entry.machine)),
                         model=model_title(model) if model else None)
 
 
@@ -98,36 +100,44 @@ async def with_passports(items: list[QueueItem], raws: list[TaskItem]) -> list[Q
     if not idents and not names and not any(row.status == BLOCKED for row in unheld):
         return items
     session = Instance.client_info[SESSION_KEY].as_string()
-    query = (select(Instance.instance_id, Instance.principal, Instance.label, session, Instance.client_info, Reg)
+    query = (select(Instance.instance_id, Instance.principal, Instance.label, session.label("session"),
+                    Instance.client_info["executor_model"].as_string().label("stated"),
+                    Reg.model, Reg.hardware, Reg.machine)
              .outerjoin(Reg, (Reg.executor_id == Instance.instance_id) & (Reg.epoch == Instance.epoch)
                         & (Reg.principal == Instance.principal))
              .where(or_(Instance.instance_id.in_(idents), func.lower(session).in_(names),
                         and_(session.is_(None), func.lower(Instance.principal).in_(names))))
              .order_by(Instance.last_seen_at))
-    exact: dict[str, ExecutorView] = {}
-    ids: dict[str, str] = {}
-    named: dict[str, dict[str, ExecutorView]] = {}
+    # Под одной учёткой сотни прошлых входов, а карточек десяток: имя собирается только для входа, который показан.
+    entries: dict[str, Row] = {}
+    named: dict[str, dict[str, Row]] = {}
     async with get_session() as s:
-        for ident, principal, label, own, info, reg in await s.execute(query):
-            view = exact[ident] = _view(principal, label, own, info or {}, reg)
-            named.setdefault(_low(own or principal), {})[principal] = view  # последний вход важнее
-            ids[ident] = own or principal
+        for entry in await s.execute(query):
+            entries[entry.instance_id] = entry
+            named.setdefault(_low(entry.session or entry.principal), {})[entry.principal] = entry  # последний вход важнее
         launched = await _launched(s, held)
         reasons = await _pm_reasons(s, raws)
         asked = await _asked(s, unheld)
+
+    @cache
+    def shown(ident: str) -> ExecutorView:
+        return _view(entries[ident])
+
     for item, raw in zip(items, raws, strict=True):
         row, sessions = raw.row, named.get(_low(raw.row.responsible), {})
         item.assignment_reason = reasons.get((row.room, row.task_id))
-        item.assignee = next(iter(sessions.values())) if row.responsible and len(sessions) == 1 else None
+        item.assignee = shown(next(iter(sessions.values())).instance_id) if row.responsible and len(sessions) == 1 else None
         if (row.room, row.task_id) in continues:
-            last = row.holder_session or ids.get(row.holder_instance or "")
+            entry = entries.get(row.holder_instance or "")
+            last = row.holder_session or (entry and (entry.session or entry.principal))
             if name := display_text(last):
-                item.responsible, item.assignee = name, exact.get(row.holder_instance or "")
+                item.responsible, item.assignee = name, shown(entry.instance_id) if entry else None
         if not item.holder and (next_one := display_text(asked.get((row.room, row.task_id)))):
             item.responsible, item.assignee = next_one, None
         if item.holder:
-            view = (exact.get(row.holder_instance or "")
-                    or named.get(_low(row.holder_session or row.lease_holder), {}).get(row.lease_holder))
+            entry = (entries.get(row.holder_instance or "")
+                     or named.get(_low(row.holder_session or row.lease_holder), {}).get(row.lease_holder))
+            view = shown(entry.instance_id) if entry else None
             if model := launched.get((row.room, row.task_id)):
                 view = (view or ExecutorView(name=agent_name(row.lease_holder))).model_copy(update={"model": model})
             item.holder.passport = view

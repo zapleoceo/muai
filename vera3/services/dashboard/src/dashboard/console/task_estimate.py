@@ -35,15 +35,19 @@ def _union(spans: list) -> timedelta:
     return total
 
 
+def _stands(row: Any, now: datetime) -> bool:
+    """The row alone says that no time of readiness can be named, whatever the journal holds."""
+    if row.status == "blocked" or row.lease_until is None or row.lease_until <= now:
+        return True
+    # контроль внешнего условия не назначает время начала работы
+    return bool(row.waiting_decision_owner) or (row.waiting_until is not None and row.waiting_until > now)
+
+
 def _ready_at(row: Any, segments: list, holds: list, left: timedelta,
               now: datetime) -> datetime | None:
-    if row.status == "blocked" or any(a <= now <= b for a, b in holds):
+    if _stands(row, now) or any(a <= now <= b for a, b in holds):
         return None
-    if row.waiting_decision_owner or (row.waiting_until is not None and row.waiting_until > now):
-        return None  # контроль внешнего условия не назначает время начала работы
-    live = row.lease_until is not None and row.lease_until > now
-    working = any(s.holding and s.end == now for s in segments)
-    return now + left if live and working else None
+    return now + left if any(s.holding and s.end == now for s in segments) else None
 
 
 def _spent(segments: list, holds: list, since: datetime | None) -> tuple[timedelta | None, timedelta]:
@@ -55,12 +59,30 @@ def _spent(segments: list, holds: list, since: datetime | None) -> tuple[timedel
     return sum(work, timedelta()) if work else None, sum(other, timedelta())
 
 
+def _estimates(events: list) -> list:
+    # A handoff offer is only a proposal: it counts after the recipient accepts it.
+    return [e for e in events if e.estimate_hours is not None and e.kind != "handoff_offer"]
+
+
+def _outlook(row: Any, estimates: list, segments: list, holds: list,
+             now: datetime) -> tuple[timedelta | None, timedelta, datetime | None]:
+    """What is left of an open card, the time nobody knows about and when the card is ready."""
+    since = estimates[-1].at if estimates else None
+    spent, unmarked = _spent(segments, holds, since)
+    left = ready = None
+    # The rule of `card_coverage`: what is not marked is unknown, so without a finished run nothing is compared.
+    covered = since is not None and unmarked <= MARK_GAP
+    if spent is not None or covered:
+        left = max(timedelta(hours=row.estimate_hours) - (spent or timedelta()), timedelta())
+    if left and covered:
+        ready = _ready_at(row, segments, holds, left, now)
+    return left, unmarked, ready
+
+
 async def task_estimate(db: AsyncSession, row: Any, now: datetime, events: list | None = None) -> EstimateView:
     events = list(await load_events(db, row.room, row.task_id, now)) if events is None else events
     segments, holds = timeline(events, row.lease_until, now)
-    # A handoff offer is only a proposal: it counts after the recipient accepts it.
-    estimates = [e for e in events
-                 if e.estimate_hours is not None and e.kind != "handoff_offer"]
+    estimates = _estimates(events)
     history = [
         EstimatePoint(at=e.at, agent=e.agent, hours=e.estimate_hours, previous=e.previous_hours,
                       reason=redact_view(e.estimate_reason) if e.estimate_reason else None)
@@ -72,14 +94,7 @@ async def task_estimate(db: AsyncSession, row: Any, now: datetime, events: list 
     closed = row.status in CLOSED
     left = ready = unmarked = None
     if not closed and row.estimate_hours is not None:
-        since = estimates[-1].at if estimates else None
-        spent, unmarked = _spent(segments, holds, since)
-        # The rule of `card_coverage`: what is not marked is unknown, so without a finished run nothing is compared.
-        covered = since is not None and unmarked <= MARK_GAP
-        if spent is not None or covered:
-            left = max(timedelta(hours=row.estimate_hours) - (spent or timedelta()), timedelta())
-        if left and covered:
-            ready = _ready_at(row, segments, holds, left, now)
+        left, unmarked, ready = _outlook(row, estimates, segments, holds, now)
     waits = [WaitTime(kind=kind, seconds=int(total.total_seconds()))
              for kind in WAIT_KINDS
              if (total := _union([s for s in segments if s.kind == kind]))]
@@ -91,10 +106,13 @@ async def task_estimate(db: AsyncSession, row: Any, now: datetime, events: list 
 
 async def with_forecasts(items: list[QueueItem], rows: list[RoomTaskRow], now: datetime) -> list[QueueItem]:
     eligible = {(row.room, row.task_id): (item, row) for item, row in zip(items, rows, strict=True)
-                if item.board_stage == "work" and item.holder and row.estimate_hours is not None}
+                if item.board_stage == "work" and item.holder and row.estimate_hours is not None
+                and row.status not in CLOSED and not _stands(row, now)}
     if eligible:
         async with get_session() as db:
             events = await load_event_groups(db, set(eligible), now)
             for key, (item, row) in eligible.items():
-                item.forecast_at = (await task_estimate(db, row, now, events.get(key, []))).ready_at
+                journal = events.get(key, [])
+                if estimates := _estimates(journal):  # без записанной оценки срока нет, отрезки не нужны
+                    item.forecast_at = _outlook(row, estimates, *timeline(journal, row.lease_until, now), now)[2]
     return items

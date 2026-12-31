@@ -5,13 +5,14 @@ from contextlib import aclosing
 from datetime import UTC, datetime
 
 from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_engine import stand_in
 from vera_shared.redact_view import redact_view
 
 from dashboard.console import activity_repo
-from dashboard.console.areas import PERSONAL, area_of, load_rules
+from dashboard.console.areas import PERSONAL, AreaRules, area_of, load_rules
 
 LIMIT = 35
 LABELS = {
@@ -90,22 +91,29 @@ def _label(kind: str, agent: str | None) -> str:
     return f"{instead} ответил" if instead else LABELS[kind]
 
 
+async def _personal(db: AsyncSession, room: str, task_ids: set[str], rules: AreaRules) -> dict[str, str]:
+    """Личные карточки из названных и их заголовки. Удалённых и рабочих в ответе нет."""
+    return {card.task_id: _preview(_clean(card.title)) or card.task_id
+            for card in await activity_repo.cards(db, room, task_ids)
+            if area_of(card, rules) == PERSONAL
+            # Не подменяем идентификатор в ссылке на другую задачу после маскировки.
+            and redact_view(card.task_id) == card.task_id}
+
+
 async def activity_view() -> ActivityView:
     rules, room = load_rules(), office_room()
-    # Не читаем переписку, учётные записи и payload. Область считаем один раз на карточку
-    # и читаем журнал только личных: рабочих событий большинство, раньше каждое из них
-    # проходило через соединение с карточкой и проверку области.
+    # Не читаем переписку, учётные записи и payload. Идём от свежих событий: лента набирается из
+    # десятка карточек, поэтому область считаем только у них и один раз, а не у всей комнаты.
     items: list[ActivityItem] = []
     latest = {}
-    async with get_session() as db:
-        tasks = {task.task_id: task for task in await activity_repo.room_tasks(db, room)
-                 if area_of(task, rules) == PERSONAL
-                 # Не подменяем идентификатор в ссылке на другую задачу после маскировки.
-                 and redact_view(task.task_id) == task.task_id}
-        if not tasks:
-            return ActivityView(generated_at=datetime.now(UTC), items=[])
-        async with aclosing(activity_repo.task_events(db, room, tasks, LABELS)) as events:
-            async for ident, at, kind, task_id, agent, session, body in events:
+    titles: dict[str, str | None] = {}
+    async with get_session() as db, aclosing(activity_repo.event_pages(db, room, LABELS)) as pages:
+        async for page in pages:
+            if unknown := {event[3] for event in page} - titles.keys():
+                titles |= dict.fromkeys(unknown) | await _personal(db, room, unknown, rules)
+            for ident, at, kind, task_id, agent, session, body in page:
+                if (title := titles[task_id]) is None:
+                    continue
                 text = _clean(body)
                 if kind == "progress" and not text:
                     continue
@@ -114,11 +122,9 @@ async def activity_view() -> ActivityView:
                 if latest.get(task_id) == signature:
                     continue
                 latest[task_id] = signature
-                task = tasks[task_id]
                 items.append(ActivityItem(
-                    id=ident, at=at.replace(tzinfo=UTC), room=room, task_id=task_id,
-                    title=_preview(_clean(task.title)) or task_id, kind=kind,
+                    id=ident, at=at.replace(tzinfo=UTC), room=room, task_id=task_id, title=title, kind=kind,
                     label=_label(kind, agent), agent=agent, session=session, text=_preview(text)))
                 if len(items) == LIMIT:
-                    break
+                    return ActivityView(generated_at=datetime.now(UTC), items=items)
     return ActivityView(generated_at=datetime.now(UTC), items=items)

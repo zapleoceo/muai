@@ -87,6 +87,7 @@ function applyDelta(r, data) {
 function full(r) {
   const gen = ++generation;
   r.fullGen = gen;
+  r.startedAt = Date.now();
   const asked = r.params;
   const promise = r.spec.load(asked, r.state.ready ? r.state.cursor : null).then((data) => {
     // Ответ на прежние параметры (фильтр уже сменили) или опередивший более новое чтение — не нужен.
@@ -128,6 +129,7 @@ function delta(r) {
     return r.deltaRun;
   }
   const gen = ++generation;
+  r.startedAt = Date.now();
   const asked = r.params;
   const read = r.spec.changes
     ? r.spec.changes(r.state.cursor, r.params)
@@ -159,6 +161,12 @@ function wake(r) {
     r.stale = true;
     return Promise.resolve(true);
   }
+  // У тяжёлой сводки пауза от начала прошлого чтения: первый сигнал читается сразу, остальные — одним чтением в её конце.
+  const wait = r.state.ready && r.spec.pauseMs ? r.startedAt + r.spec.pauseMs - Date.now() : 0;
+  if (wait > 0) {
+    r.paused ??= setTimeout(() => { r.paused = null; wake(r); }, wait);
+    return Promise.resolve(true);
+  }
   if (r.loading || !r.state.ready || (r.spec.changes && r.state.cursor === null)) return background(r);
   return delta(r);
 }
@@ -172,12 +180,12 @@ export const store = {
     try { return await api.decidePrompt(id, decision); }
     finally { reads.delete("prompt-proposals"); }
   },
-  /** spec: {topics, keyOf, load(params, cursor), changes?(cursor, params), params?} */
+  /** spec: {topics, keyOf, load(params, cursor), changes?(cursor, params), params?, pauseMs?} */
   define(key, spec) {
     resources.set(key, {
       spec, params: spec.params ?? null, listeners: new Set(), seen: {}, version: 0,
       state: { items: new Map(), order: [], meta: null, cursor: null, ready: false, error: null, lost: false, denied: false, at: null },
-      loading: null, queued: null, deltaRun: null, deltaAgain: false, stale: false, applied: 0, fullGen: 0,
+      loading: null, queued: null, deltaRun: null, deltaAgain: false, stale: false, startedAt: 0, paused: null, applied: 0, fullGen: 0,
     });
   },
 
@@ -280,6 +288,7 @@ store.define("tasks", {
  * источники без своей темы (предложения правил, согласования) догоняет `ATTENTION_POLL_MS` в main.js. */
 store.define("attention", {
   topics: ["tasks", "inbox", "inbox_feed"],
+  pauseMs: 15_000,
   keyOf: () => "",
   async load() {
     const data = await api.attention();

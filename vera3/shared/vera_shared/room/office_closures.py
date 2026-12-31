@@ -14,6 +14,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office import chat_answer
 from vera_shared.office.owner_task import OWNER, owner_words
 from vera_shared.office.waiting_cards import shown_title
 from vera_shared.owner_mail import box
@@ -39,6 +40,7 @@ class Card:
     words: str
     reason: str = ""
     authored: bool = False
+    verification: bool = False
 
 
 Render = Callable[[Card], str]
@@ -97,7 +99,14 @@ async def sort_closures(since: datetime, now: datetime, render: Render) -> int:
         for event_id, card, task in rows:
             if await owner_words(db, task):
                 key = f"closure:{event_id}"
-                await box.post(db, key, Topic.ORDER_DONE, render(card), now, task_id=card.task_id)
+                edit = await chat_answer.finish(db, task, card.words if card.authored else "")
+                if edit:
+                    mid, original, answer = edit
+                    verified = Card(card.task_id, answer, authored=True, verification=True)
+                    await box.post(db, key, Topic.ORDER_DONE, render(verified), now, task_id=card.task_id,
+                                   edit_id=mid, original_id=original)
+                else:
+                    await box.post(db, key, Topic.ORDER_DONE, render(card), now, task_id=card.task_id)
                 await _queued(db, [event_id], key)
             else:
                 await db.execute(text("UPDATE office_notice SET state='closed',mail_key=NULL,reason='Сводки выключены' "

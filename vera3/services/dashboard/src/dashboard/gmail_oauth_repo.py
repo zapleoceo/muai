@@ -7,7 +7,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleSecretRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_sources import GmailAccountRow
-from vera_shared.hub.google_calendar import personal_calendar_account
+from vera_shared.hub.google_calendar import personal_calendar_accounts
 
 CONSENT = "gmail_consent"  # console_secrets: только счётчик начатых входов, значения там нет
 _KIND = "gmail_grant"  # id — строка gmail_accounts, body.token — отпечаток токена с правом modify
@@ -47,10 +47,11 @@ async def list_gmail_mailboxes() -> list[dict]:
         rows = list(await s.scalars(select(GmailAccountRow).order_by(GmailAccountRow.id)))
         grants = {g.id: g.body.get("token") for g in await s.scalars(
             select(Item).where(Item.kind == _KIND))}
+    own = await personal_calendar_accounts(row.email for row in rows)
     result = []
     for row in rows:
         usable = row.is_active and not row.needs_reauth
-        personal = await personal_calendar_account(row.email)
+        personal = row.email in own
         result.append({
             "id": row.id, "name": row.email, "work": not personal,
             "state": "connected" if usable else "expired" if row.is_active else "inactive",

@@ -31,6 +31,13 @@ def _open(card: Card) -> str:
 
 
 def done_html(card: Card) -> str:
+    if card.verification:
+        if not card.words:
+            return f"Проверка завершилась без ответа. {_open(card)}"
+        html, plain = result_body(card.words)
+        if len(plain) > 4000:
+            return "✅ " + escape(plain[:3900], quote=False) + "…\n\n" + _open(card)
+        return "✅ " + html
     words = result_body(card.words)[0] if card.authored else escape(card.words, quote=False)
     return (f"{styled('Ваше поручение выполнено')}\n\n{words}\n\nДействий от вас не требуется."
             f"\n\n{link('Результат в Пульте', task_link(card.task_id))}")

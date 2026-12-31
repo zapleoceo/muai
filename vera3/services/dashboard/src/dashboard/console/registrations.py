@@ -1,6 +1,7 @@
 """Снимок регистраций вне окна активности. Чтение не участвует в назначении задач."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
 from datetime import datetime
@@ -8,6 +9,7 @@ from functools import lru_cache
 
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Bundle
 from vera_shared.db.models_office_access import OfficeAccessResultRow as Proof
 from vera_shared.db.models_office_access import OfficeAccessWorkspaceRow as Workspace
 from vera_shared.db.models_office_registry import OfficeExecutorEventRow as Event
@@ -23,6 +25,13 @@ from vera_shared.room.lease_keys import RECOVERY_KEY
 from dashboard.console.overview_contracts import RegisteredExecutor
 from dashboard.console.passport_view import passport_view
 from dashboard.console.presence import lease_ends, presence_now
+
+YIELD_EVERY = 100  # строк подряд: дальше поток отдаётся другим запросам
+# Столбцы реестра, нужные снимку. Целые записи не строим: их около тысячи на каждое чтение.
+_REG = Bundle("reg", Reg.executor_id, Reg.epoch, Reg.principal, Reg.status, Reg.last_seen_at, Reg.ready_until,
+              Reg.projects_available, Reg.account, Reg.runtime, Reg.machine, Reg.account_label, Reg.account_provider,
+              Reg.broker_account, Reg.plan, Reg.model, Reg.hardware, Reg.limits, Reg.limits_source,
+              Reg.limits_measured_at)
 
 
 def registration_reference(ident: str, epoch: int) -> str:
@@ -82,20 +91,23 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
     verified = _verified(now)
     access = verified.c
     query = (select(Instance.instance_id, Instance.label, Instance.principal, Instance.epoch,
-                    Instance.last_seen_at, Instance.client_info, Reg, _latest("hello", "reconnect"), _latest("state"),
+                    Instance.last_seen_at, Instance.client_info, _REG, _latest("hello", "reconnect"), _latest("state"),
                     access.project_key, access.principals, *lease_ends(now))
              .select_from(Instance)
              .outerjoin(Reg, Reg.executor_id == Instance.instance_id)
              .outerjoin(verified, and_(
                  access.instance_id == Reg.executor_id, access.epoch == Reg.epoch,
                  access.principal == Reg.principal, access.machine == Reg.machine))
-             .order_by(Instance.label, Instance.instance_id, access.project_key)
-             .execution_options(populate_existing=True))
+             .order_by(Instance.label, Instance.instance_id, access.project_key))
     result: dict[str, RegisteredExecutor] = {}
     # Project names, models and device labels repeat. Never retain their input across snapshots.
-    clean = lru_cache(maxsize=512)(display_text)
-    for (ident, label, principal, epoch, seen, info, reg, hello, report, project, principals,
-         held_until, work_until) in await s.execute(query):
+    clean, mask = lru_cache(maxsize=None)(display_text), lru_cache(maxsize=None)(redact_view)
+    for n, (ident, label, principal, epoch, seen, info, reg, hello, report, project, principals,
+            held_until, work_until) in enumerate(await s.execute(query), 1):
+        if n % YIELD_EVERY == 0:
+            await asyncio.sleep(0)
+        if reg.executor_id is None:
+            reg = None  # у экземпляра нет записи реестра
         current = reg is not None and reg.epoch == epoch and reg.principal == principal
         if ident not in result:
             status, source = _state(reg, current, now)
@@ -106,7 +118,7 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
                        and hello.get("epoch") == epoch and reg.account == principal)
             quota = (report or {}).get("quota_state") if current and (report or {}).get("epoch") == epoch else None
             claimed = reg.projects_available if current else []
-            passport = passport_view(reg if current else None)
+            passport = passport_view(reg if current else None, mask)
             own = clean(label) or _anonymous(clean(reg.runtime if reg else None) or clean(principal), ident)
             session = clean((info or {}).get("session"))
             machine = clean(reg.machine) if current else None

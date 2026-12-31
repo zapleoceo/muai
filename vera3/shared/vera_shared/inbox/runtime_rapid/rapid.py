@@ -39,7 +39,7 @@ from vera_shared.inbox.runtime_rapid import (
 )
 from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.inbox.wake import MEDIA, TRIAGE
-from vera_shared.office import pm_intake
+from vera_shared.office import chat_answer, pm_intake
 from vera_shared.office.areas import area_of, load_rules
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.fitness import ROLE_LABELS
@@ -110,6 +110,9 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent) -> Row:
         return {"route": "specialist", "reaction": MEDIA}
     if not (row.get("content") or "").strip() and (waiting := _textless(row)):
         return waiting
+    if chat_answer.target(row["source"], meta) and not row.get("owner_answer"):
+        return {"route": "memory", "review": True, "save": True, "project": "personal",
+                "_verify_answer": True}
     if row["project"] == "news" and not signals(row):
         return {"route": "noise", "reaction": "news"}
     decision = await gate.prepare(row)

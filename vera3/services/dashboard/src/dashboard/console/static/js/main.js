@@ -109,7 +109,7 @@ function attention(state) {
   if (state.ready && state.meta) desk.setAttention(state.meta);
 }
 
-/** Положение окон и имена исполнителей — на сервере. Не прочиталось за 2 с — стол встаёт по умолчанию, без ошибок. */
+/** Положение окон — на сервере. Не прочиталось за 2 с — стол встаёт по умолчанию, без ошибок. */
 const layout = createLayout({
   read: api.prefs,
   write: (value) => api.setPref("windows", value, { keepalive: true }),
@@ -118,7 +118,8 @@ const layout = createLayout({
   fail: toast,
 });
 addEventListener("pagehide", () => { layout.flush(); });
-await Promise.race([Promise.all([layout.load(), refreshNames()]), new Promise((resolve) => setTimeout(resolve, 2000))]);
+const named = refreshNames();
+await Promise.race([layout.load(), new Promise((resolve) => setTimeout(resolve, 2000))]);
 
 const desk = desktop({
   layout,
@@ -144,9 +145,12 @@ addEventListener("hashchange", () => {
 store.subscribe("attention", attention);
 setInterval(() => { if (!document.hidden) store.reread("attention"); }, ATTENTION_POLL_MS);
 watchSignOut();
+/** Стол книгу имён не ждёт: пришли имена, которых не хватало, — те же данные рисуются заново. */
+const repaint = (learned) => { if (learned) void Promise.all([desk.refreshVisible({ all: true }), refreshCard(), board.renamed()]); };
+void named.then(repaint);
 /** Тема `tasks` (или все темы) — ещё и экраны вне хранилища: сводка, SLA, открытая карточка. */
 startLive(async (topics) => {
-  if (topics === null || topics.has("tasks")) await refreshNames();
+  if (topics === null || topics.has("tasks")) void refreshNames().then(repaint);
   // Queue and displayed cards read in parallel: a slow board must not delay a question or inspector.
   const tasksChanged = topics?.has("tasks");
   const taskUpdate = tasksChanged ? store.topic("tasks", topics.get("tasks")) : null;

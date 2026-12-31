@@ -111,22 +111,39 @@ async def test_activity_limits_after_dedup_and_redacts_before_shortening(sqlite_
 
 
 @pytest.mark.asyncio
-async def test_activity_reads_the_journal_of_personal_cards_only(sqlite_db, monkeypatch):
+async def test_activity_reads_only_cards_of_recent_events_and_each_once(sqlite_db, monkeypatch):
+    """Личное событие находится и под сотнями рабочих; карточки без свежих событий не читаются."""
     from dashboard.console import activity_repo
 
     asked = []
-    original = activity_repo.task_events
+    original = activity_repo.cards
 
-    def spy(db, room, task_ids, kinds):
+    async def spy(db, room, task_ids):
         asked.append(set(task_ids))
-        return original(db, room, task_ids, kinds)
+        return await original(db, room, task_ids)
 
-    monkeypatch.setattr(activity_repo, "task_events", spy)
+    monkeypatch.setattr(activity_repo, "cards", spy)
+    monkeypatch.setattr(activity_repo, "PAGE", 8)
     async with get_session() as db:
-        db.add_all([task("mine", title="Личное"), task("work", project="IT STEP")])
-        db.add_all(event("work", "progress", f"шаг {n}", seconds=n + 1) for n in range(50))
+        db.add_all([task("mine", title="Личное"), task("work", project="IT STEP"),
+                    *(task(f"old-{n}") for n in range(20))])
+        # Одинаковое время у всех: граница страницы проходит между номерами событий.
         db.add(event("mine", "done"))
+        db.add_all(event("work", "progress", f"шаг {n}") for n in range(50))
     async with client(console_app()) as c:
         items = (await c.get(URL)).json()["items"]
-    assert asked == [{"mine"}]
+    assert asked == [{"work"}, {"mine"}]
     assert [(i["task_id"], i["label"]) for i in items] == [("mine", "Задача выполнена")]
+
+
+@pytest.mark.asyncio
+async def test_pages_give_every_event_once_in_order(sqlite_db, monkeypatch):
+    from dashboard.console import activity_repo
+
+    monkeypatch.setattr(activity_repo, "PAGE", 3)
+    async with get_session() as db:
+        db.add(task("a"))
+        db.add_all(event("a", "progress", str(n), seconds=n // 4) for n in range(25))
+    async with get_session() as db:
+        rows = [row async for page in activity_repo.event_pages(db, "main", ["progress"]) for row in page]
+    assert [row[-1] for row in rows] == [str(n) for n in reversed(range(25))]
