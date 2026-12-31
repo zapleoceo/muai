@@ -49,6 +49,10 @@ for(const enabled of [true,false]){
   for(const removed of ['policy','prompt-proposals','approvals'])assert(!sections.includes(removed));
   assert(sections.includes('vera-approvals'));
 }
+for(const key of ['templates','agents-live:templates']){
+  assert.deepEqual(apps.parseRoute(key),{app:'team',section:'agents-live',
+    params:{templates:true,routeKey:'agents-live'}});
+}
 assert.equal(apps.parseRoute('policy').section,'agents-live');
 assert.equal(apps.parseRoute('prompt-proposals').section,'inbox');
 assert.equal(apps.parseRoute('approvals').section,'inbox');

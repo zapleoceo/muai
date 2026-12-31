@@ -150,8 +150,8 @@ async def test_open_card_lists_linked_cards(served, chromium, width):
         rows = card.locator(".task-linked li")
         await expect(rows).to_have_count(3)
         texts = [" ".join(text.split()) for text in await rows.all_inner_texts()]
-        assert texts == ["Описать правила связей готово · нужна этой карточке",
-                         "Показать связки карточек на доске ждёт · ждёт эту карточку",
+        assert texts == ["Описать правила связей готово · блокирует эту карточку Убрать",
+                         "Показать связки карточек на доске ждёт · ждёт эту карточку Убрать",
                          "Собрать выпуск с новой доской никто не взял · общий PR muai #1291"]
         await expect(card.locator("[data-key=details]")).not_to_have_attribute("open", "")
         assert await browser.no_sideways_scroll(page)

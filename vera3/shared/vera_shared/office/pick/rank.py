@@ -17,6 +17,8 @@ from vera_shared.office.routing.policy import RoutingRule
 
 ALIVE_STATUSES = ("ready", "busy")
 FULL_PERCENT = 100.0
+#: меньше этого остатка в любом окне — новых разработчиков не запускаем (решение Дмитрия 01.01.2027)
+RESERVE_PERCENT = 5.0
 #: исполнитель брокера платит за вызов; сессия на подписке — нет (дополнительной цены нет)
 PAID_RUNTIME_PREFIX = "aibroker-"
 
@@ -78,6 +80,14 @@ def limits_exhausted(quota_state: str, limits: Iterable[dict[str, Any]], now: da
     return False
 
 
+def reserve_reached(quota_state: str, limits: Iterable[dict[str, Any]], now: datetime) -> bool:
+    """Для нового запуска: осталось меньше RESERVE_PERCENT. Ровно столько — ещё можно."""
+    return limits_exhausted(quota_state, [
+        {**w, "percent_used": FULL_PERCENT} for w in limits
+        if isinstance(w, dict) and isinstance(w.get("percent_used"), int | float)
+        and FULL_PERCENT - w["percent_used"] < RESERVE_PERCENT], now)
+
+
 def _alive(c: PickCandidate, now: datetime) -> bool:
     return (c.status in ALIVE_STATUSES and c.ready_until is not None
             and _aware(c.ready_until) > now
@@ -85,7 +95,7 @@ def _alive(c: PickCandidate, now: datetime) -> bool:
 
 
 def _free(c: PickCandidate, now: datetime) -> bool:
-    return (_alive(c, now) and not limits_exhausted(c.quota_state, c.limits, now)
+    return (_alive(c, now) and not reserve_reached(c.quota_state, c.limits, now)
             and 0 <= c.active_leases < c.max_parallel)
 
 

@@ -291,7 +291,7 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
     if previous is not None:
         task = previous
         if not pinned:
-            task.auto_pickup, task.responsible, task.next_action = True, target, step
+            task.auto_pickup, task.responsible, task.next_action, task.brief = True, target, step, live["brief"]
         if task.waiting_reason == MISSING_ESTIMATE and not task.waiting_decision_owner:
             task.waiting_reason = None
             task.waiting_until = None

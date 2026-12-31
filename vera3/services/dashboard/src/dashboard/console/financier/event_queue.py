@@ -118,6 +118,12 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool, *,
         revision = fingerprint(row, answers.get(key))
         if progress_view:
             question = questions.get(key, {})
+            if not question:
+                row["question_scope_reason"] = "missing_question"
+            elif question.get("room") != office_room():
+                row["question_scope_reason"] = "different_room"
+            elif question.get("event_id") != row["event_id"]:
+                row["question_scope_reason"] = "different_event"
             if question.get("room") == office_room() and question.get("event_id") == row["event_id"]:
                 if is_answered(question, row["event_id"]):
                     # The answer alone invalidates the review revision, even when nothing else changed.
@@ -139,6 +145,19 @@ async def decisions(db: AsyncSession, items: list[dict]) -> dict[int, dict]:
         select(Doc.id, Doc.body).where(Doc.kind == KIND, Doc.id.in_(keys)))}
 
 
+def _mismatch_reason(item: dict, review: dict) -> str | None:
+    if review.get("waiting") is not True:
+        return "waiting_flag_unset"
+    if reason := item.get("question_scope_reason"):
+        return reason
+    prompt = redact_view(str(review.get("reason") or "").strip())
+    if not prompt:
+        return "empty_prompt"
+    if prompt != item.get("progress_question", {}).get("question"):
+        return "different_prompt"
+    return None
+
+
 def _progress_bucket(item: dict, review: dict, visible: dict[str, str]) -> str:
     current = review.get("revision") == item["revision"]
     decision = review.get("decision")
@@ -152,7 +171,7 @@ def _progress_bucket(item: dict, review: dict, visible: dict[str, str]) -> str:
     if question.get("status") == "open" and not current:
         return "changed"
     prompt = redact_view(str(review.get("reason") or "").strip())
-    if review.get("waiting") is not True or not prompt or prompt != question.get("question"):
+    if _mismatch_reason(item, review):
         return "question_mismatch"
     status = question.get("status")
     if status == "open" and current and visible.get(str(item["event_id"])) == prompt:
@@ -167,6 +186,7 @@ def _progress_bucket(item: dict, review: dict, visible: dict[str, str]) -> str:
 async def progress() -> dict[str, int | dict[str, int]]:
     """Все финансовые события и обезличенные причины оставшейся обработки."""
     count = {"total": 0, "done": 0, "waiting_owner": 0, "left": 0}
+    mismatch_reasons: Counter[str] = Counter()
     left_reasons: Counter[str] = Counter()
     async with get_session() as db:
         for name, kind, field, value in (
@@ -188,6 +208,8 @@ async def progress() -> dict[str, int | dict[str, int]]:
                 result: dict[str, int | dict[str, int]] = {**count}
                 if left_reasons:
                     result["left_reasons"] = dict(left_reasons)
+                if mismatch_reasons:
+                    result["question_mismatch_reasons"] = dict(mismatch_reasons)
                 return result
             before = page[-1].id
             ids = [int(ref) for _, ref in page if ref.isdecimal() and int(ref) < 2**63]
@@ -203,6 +225,8 @@ async def progress() -> dict[str, int | dict[str, int]]:
             else:
                 count["left"] += 1
                 left_reasons[bucket] += 1
+                if bucket == "question_mismatch":
+                    mismatch_reasons[_mismatch_reason(item, docs[item["event_id"]])] += 1
 
 
 async def event_results(ids: list[int]) -> dict[int, str]:

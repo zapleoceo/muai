@@ -72,7 +72,7 @@ async def open_page(chromium, served, width: int, *, dark: bool = True, fragment
         r"/api/hub/status$": {"total": 9, "ok": 6, "down": 1, "pending": 1, "not_connected": 1, "categories": HUB},
         r"/api/vera/hub/admin$": ADMIN, r"/api/dot-subscription$": {"expires_at": "2027-01-10T10:00:00Z"},
         r"/api/duet-wake$": {"connected": True, "source": "console", "saved_at": SEEN},
-        r"/api/cloud-pickup$": {"connected": False, "source": None},
+        r"/api/cloud-pickup$": {"launchers": [], "kinds": {"claude": "Claude"}},
         r"/api/sites/cloudflare$": {"source": "console", "verified_at": SEEN, "server_fallback": False}, **answers}
     for pattern, body in replies.items():
         await page.route(re.compile(pattern), partial(answer, body))

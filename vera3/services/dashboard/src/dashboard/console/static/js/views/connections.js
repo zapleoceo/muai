@@ -5,6 +5,7 @@ import { patchChildren } from "../patch.js";
 import { instagramAccount } from "./connectorInstagram.js";
 import { connectorRow, more, statusMark } from "./connectorRow.js";
 import { connectorSources } from "./connectors.js";
+import { cloudLaunchers } from "./cloudLaunchers.js";
 import { dotSubscription, duetWake } from "./duetWake.js";
 import { hubLog } from "./hub-log.js";
 import { hubServers, SERVER_OF } from "./hub-servers.js";
@@ -35,7 +36,7 @@ export function connectionsView(host, ctx) {
   const hub = hubServers(ctx, page), log = hubLog();
   const sources = connectorSources(page, accounts);
   const own = [threadsAccount, instagramAccount, sites].map(create => create(() => paint(hub)));
-  const extra = [duetWake, dotSubscription, changed => duetWake(changed, true)].map(create => create(() => paint()));
+  const extra = [duetWake, dotSubscription, cloudLaunchers].map(create => create(() => paint()));
 
   function mount(body, node, ...rest) {
     if (node.parentNode !== body) body.replaceChildren(node, ...rest);

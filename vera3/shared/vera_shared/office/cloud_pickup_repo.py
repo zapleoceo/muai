@@ -1,15 +1,15 @@
-"""Durable cloud launch marks; Room's task lock serializes launch decisions."""
+"""Отметки облачных запусков: одна попытка на карточку и один запуск одновременно."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
-from sqlalchemy import exists, or_, select
+from sqlalchemy import exists, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office.cloud_marks import KIND, due_at, taken
 from vera_shared.office.dispatch.offers_repo import can_receive_offer
 from vera_shared.office.dispatch.retry_repo import free_brokers
 from vera_shared.office.dispatcher_names import DISPATCHERS
@@ -21,11 +21,9 @@ from vera_shared.room.task_events import record_event
 from vera_shared.room.task_store import _locked
 from vera_shared.timeutil import utc_naive_now
 
-KIND = "office_cloud_pickup"
 CLOUD = "claude-cloud"
 AUTHOR = "vera"
-SECRET = "office_cloud_claude"
-DEADLINE = timedelta(days=7)
+_ONE_LAUNCH = 0x636C6F7564  # замок «один запуск одновременно» на все процессы mcp
 WHY = {
     "reserved": "сервис перезапустился до ответа на вызов",
     "accepted": "вызов принят, но сессия карточку не взяла",
@@ -50,35 +48,73 @@ async def _server_takes(s: AsyncSession, task: Task, now: datetime) -> bool:
     return bool(free)
 
 
-async def reserve(room: str, task_id: str) -> bool:
+async def _marks(s: AsyncSession, room: str, *, unchecked: bool = False) -> list[Item]:
+    query = select(Item).where(Item.kind == KIND, Item.body["room"].as_string() == room)
+    if unchecked:
+        query = query.where(Item.body["checked"].as_boolean().is_(False))
+    return list(await s.scalars(query))
+
+
+async def _waiting(s: AsyncSession, room: str) -> bool:
+    now = utc_naive_now()
+    for mark in await _marks(s, room, unchecked=True):
+        if now < due_at(mark) and not await taken(s, mark):
+            return True
+    return False
+
+
+async def launch_waiting(room: str) -> bool:
+    """Прошлый запуск ещё ждёт взятия карточки: следующий только после взятия или срока."""
     async with get_session() as s:
+        return await _waiting(s, room)
+
+
+async def _least_used(s: AsyncSession, room: str, launchers: list[str]) -> str:
+    """Подписки по очереди: та, что запускалась раньше всех."""
+    last = {name: "" for name in launchers}
+    for mark in await _marks(s, room):
+        name = mark.body.get("launcher")
+        if name in last:
+            last[name] = max(last[name], mark.body["at"])
+    return min(launchers, key=lambda name: last[name])
+
+
+async def reserve(room: str, task_id: str, launchers: list[str]) -> str | None:
+    """Имя подписки, которой достался запуск, или None."""
+    async with get_session() as s:
+        if s.get_bind().dialect.name == "postgresql":
+            await s.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _ONE_LAUNCH})
+        if await _waiting(s, room):
+            return None
         task = await _locked(s, room, task_id)
         now = utc_naive_now()
         if (task is None or is_personal(task)
                 or task.responsible not in {None, "PM", *DISPATCHERS}
                 or await s.get(Item, (KIND, task_id))
                 or await owner_assigned(s, task)):
-            return False
+            return None
         policy = await policy_for(s, task)
         if (not policy or policy.get("stage") not in (CHOOSING, ISSUED)
                 or not shown_estimate(policy)
                 or await broker_run_refusal(s, task)
                 or not await can_receive_offer(s, task, now, CLOUD)
                 or await _server_takes(s, task, now)):
-            return False
+            return None
+        name = await _least_used(s, room, launchers)
         event = await record_event(
             s, room=room, task_id=task_id, kind="progress", agent=AUTHOR,
-            text="На сервере карточку взять некому. Запускаем облачную сессию, один раз.",
-            data={"action": KIND, "state": "reserved"}, source_kind="service")
+            text="На сервере карточку взять некому. Запускаем облачную сессию «" + name + "», один раз.",
+            data={"action": KIND, "state": "reserved", "launcher": name}, source_kind="service")
         s.add(Item(kind=KIND, id=task_id, body={
             "room": room, "at": now.isoformat(), "state": "reserved", "checked": False,
-            "event_id": event.id,
+            "event_id": event.id, "launcher": name,
         }))
         await s.commit()
-        return True
+        return name
 
 
-async def outcome(room: str, task_id: str, state: str) -> None:
+async def outcome(room: str, task_id: str, state: str, session: str | None = None,
+                  link: str | None = None) -> None:
     phrases = {
         "accepted": "Облачный вызов принят; ждём взятия карточки через Офис.",
         "refused": "Облачный вызов отклонён. Карточка остаётся в общей очереди; повтора нет.",
@@ -87,35 +123,29 @@ async def outcome(room: str, task_id: str, state: str) -> None:
     async with get_session() as s:
         await _locked(s, room, task_id)
         mark = await s.get(Item, (KIND, task_id))
-        mark.body = {**mark.body, "state": state}
+        mark.body = {**mark.body, "state": state, "session": session}
         await record_event(s, room=room, task_id=task_id, kind="progress", agent=AUTHOR,
-                           text=phrases[state], data={"action": KIND, "state": state},
+                           text=phrases[state] + (f" Сессия: {link}" if link else ""),
+                           data={"action": KIND, "state": state, "session": session},
                            source_kind="service")
         await s.commit()
 
 
 async def expire(room: str) -> None:
     async with get_session() as s:
-        marks = list(await s.scalars(select(Item).where(
-            Item.kind == KIND, Item.body["room"].as_string() == room,
-            Item.body["checked"].as_boolean().is_(False))))
         now = utc_naive_now()
-        due = [m.id for m in marks
-               if datetime.fromisoformat(m.body["at"]) + DEADLINE <= now]
+        due = [mark.id for mark in await _marks(s, room, unchecked=True) if due_at(mark) <= now]
     for task_id in due:
         async with get_session() as s:
             task = await _locked(s, room, task_id)
             mark = await s.get(Item, (KIND, task_id), populate_existing=True)
             if mark is None or mark.body.get("checked"):
                 continue
-            taken = await s.scalar(select(Event.id).where(
-                Event.room == room, Event.task_id == task_id, Event.kind == "claimed",
-                Event.id > mark.body["event_id"]).limit(1))
             mark.body = {**mark.body, "checked": True}
-            if task and task.status == "open" and not taken:
+            if task and task.status == "open" and not await taken(s, mark):
                 await record_event(
                     s, room=room, task_id=task_id, kind="progress", agent=AUTHOR,
-                    text="За 7 суток облачная сессия карточку не взяла: " + WHY[mark.body["state"]]
+                    text="За 10 минут облачная сессия карточку не взяла: " + WHY[mark.body["state"]]
                          + ". Карточка остаётся в общей очереди, повтора нет.",
                     data={"action": KIND, "state": "not_claimed"}, source_kind="service")
             await s.commit()

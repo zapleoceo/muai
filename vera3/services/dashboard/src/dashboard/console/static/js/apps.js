@@ -237,6 +237,8 @@ export function parseRoute(key) {
   if (["home", "summary", "desktop"].includes(key)) return { desktop: true };
   if (key === "family-tree") return { app: "vera", section: "vera-wiki", params: { ownerPage: true, routeKey: key } };
   if (BLOCKS.has(key)) return { app: "office", section: "connectors", params: { key: BLOCKS.get(key) } };
+  if (key === "templates" || key === "agents-live:templates")
+    return {app:"team", section:"agents-live",params:{templates:true,routeKey:"agents-live"}};
   if (key === "policy") return {app:"team", section:"agents-live",params:{studioPolicy:true,routeKey:"agents-live"}};
   if (key === "prompt-proposals" || key.startsWith("prompt-proposals:"))
     return {app:"office", section:"inbox", params:{proposal:key.slice(17) || true,

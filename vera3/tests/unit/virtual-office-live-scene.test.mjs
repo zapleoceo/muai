@@ -223,3 +223,20 @@ test("an unknown presence group preserves the last trace instead of replacing pa
   assert.doesNotMatch(button.textContent,/неизвестно/i);
   assert.equal(walk(draw(true)).filter(node=>node.className==="vo-group-title").length,0);
 });
+
+
+test("developer silhouettes use only the reported family and keep model and task actions",()=>{
+  for(const [model,maker] of [["gpt-6.3-astra","gpt"],["claude-sonnet-5","claude"],
+    ["gemini-3","gemini"],[null,"none"],["unreported-vendor","none"]]) {
+    const node=desk({...person(1),model},{now:Date.now(),nameOf:()=>"",open:()=>{},openTask:()=>{}});
+    const face=walk(node).find(n=>n.className==="portrait vo-developer");
+    assert.equal(face.attributes["data-maker"],maker);
+    assert.equal(face.attributes["aria-hidden"],"true");
+    assert.equal(walk(face).filter(n=>n.tag==="img").length,0);
+    const dots=walk(face).filter(n=>n.attributes.class==="vo-matrix-dot");
+    assert.equal(dots.length>0,maker!=="none");
+    const plate=walk(node).find(n=>n.className==="vo-plate");
+    assert.equal(plate.title,model??plate.textContent);
+    assert.equal(node.attributes["data-key"],"worker-1");
+  }
+});

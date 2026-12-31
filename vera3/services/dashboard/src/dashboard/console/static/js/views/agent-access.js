@@ -106,7 +106,7 @@ export function agentAccessView(host, ctx, {matrix = false} = {}) {
     if (busy) return;
     const {via,change} = accessOf(model, who, what);
     if(!change)return;
-    if (level === "none" && ["all", "project"].includes(via)) warnBroad(who, what, via, () => send(who, what, level));
+    if (level === "none" && ["all", "project", "role"].includes(via)) warnBroad(who, what, via, () => send(who, what, level));
     else void send(who, what, level);
   }
 

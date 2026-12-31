@@ -57,10 +57,8 @@ export function desktop({ render, mount, onChange, layout }) {
       w.panel.addEventListener("close", () => {
         if (wins.get(id) === w && !w.ready) w.ready = desk.refresh(id);
       }, {once: true});
-    } else if (isNew || chosen || w.mounted.has(w.section)) {
+    } else if (isNew || chosen || params) {
       w.ready = desk.refresh(id, !chosen && !isNew, params);
-    } else if (!w.panel.open && Date.now() - w.updated > 30000) {
-      w.ready = desk.refresh(id, true);
     }
     onChange();
   }

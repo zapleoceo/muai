@@ -295,13 +295,20 @@ class PerformerView(BaseModel):
 
 
 class LinkedCard(BaseModel):
-    """needs: эта карточка ждёт её; blocks: она ждёт эту."""
+    """needs: эта карточка ждёт её; blocks: она ждёт эту; duplicate: эта повторяет её; duplicated_by: она повторяет эту."""
     room: str
     task_id: str
     title: str
     number: int | None = None
     status: str
-    relation: Literal["needs", "blocks"]
+    relation: Literal["needs", "blocks", "related", "duplicate", "duplicated_by"]
+
+
+class CommentView(BaseModel):
+    id: int
+    at: datetime | None
+    text: str | None
+    rework: bool = False
 
 
 class TaskCard(BaseModel):
@@ -322,6 +329,8 @@ class TaskCard(BaseModel):
     question_close_version: int | None = None
     item: QueueItem
     note: str | None
+    brief: str | None = None  # ТЗ, отчёты и выпуск его не меняют
+    comments: list[CommentView] = []
     full_brief: str | None = None  # only when `item.next_step` holds just the beginning
     responsible: str | None
     owner: str | None

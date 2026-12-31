@@ -13,6 +13,11 @@ def _iso(v: datetime | None) -> str | None:
     return v.isoformat() if v else None
 
 
+def brief_apart(r: RoomTaskRow) -> str | None:
+    """ТЗ, если следующий шаг его уже не содержит: одинаковый текст дважды не повторяем."""
+    return r.brief if r.brief and r.brief not in (r.next_action or "") else None
+
+
 def task_dict(r: RoomTaskRow) -> dict[str, Any]:
     now = utc_naive_now()
     live = bool(r.lease_holder and r.lease_until and r.lease_until > now)
@@ -35,4 +40,6 @@ def task_dict(r: RoomTaskRow) -> dict[str, Any]:
             "estimate_hours": r.estimate_hours, "pending_handoff_to": r.pending_handoff_to,
             "personal": is_personal(r),
             # У карточки без шагов поля нет: для небольшой задачи ответ прежний.
-            **({"steps": list(r.steps)} if r.steps else {})}
+            **({"steps": list(r.steps)} if r.steps else {}),
+            **({"links": list(r.links)} if r.links else {}),
+            **({"brief": r.brief} if brief_apart(r) else {})}

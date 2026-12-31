@@ -1,4 +1,4 @@
-/** Карточка задачи: состояние, вопросы владельцу, главное, действия; остальное — в «Подробностях». */
+/** Карточка задачи: состояние, вопросы владельцу, ТЗ, ход, комментарии; действия под «•••», остальное — в «Подробностях». */
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { duration } from "../format.js";
@@ -8,13 +8,17 @@ import { personalMark } from "./personal-mark.js";
 import { actions } from "./task-actions.js";
 import { taskDetails } from "./task-details.js";
 import { handoff } from "./task-handoff.js";
+import { linkForm } from "./task-link-form.js";
 import { linkedCards } from "./task-linked.js";
+import { closeMenuOutside, menu } from "./task-menu.js";
 import { noteForm } from "./task-note.js";
+import { assignment } from "./task-order.js";
 import { ANSWERABLE, otherwise, question } from "./task-question.js";
 import { newest } from "./task-reread.js";
 import { stateLine, taskSummary } from "./task-summary.js";
 
 export function taskView(root, { params }) {
+  const closeMenus = closeMenuOutside(root);
   const view = liveView(root, async () => {
     const card = await taskData(params.room, params.taskId);
     return {...card, near: linkedCards(card)};
@@ -33,14 +37,13 @@ export function taskView(root, { params }) {
     return [h("div", { class: "page" },
       h("header", { class: "task-head" },
         h("h1", {}, item.title),
+        menu(noteForm(item, reload), actions(card, reload), linkForm(item, reload), handoff(card, reload)),
         h("p", { class: "meta" }, `${card.task_number && !heading ? "№" + card.task_number + " · " : ""}${item.project || "без проекта"} · поставлена ${duration(item.age_s)} назад`),
         stateLine(card, item)),
       open.length ? h("ul", { class: "bare asks" }, ...open.map((q) => question(card, q, reload))) : null,
       instead.length ? h("ul", { class: "bare" }, ...instead.map((q) => otherwise(card, q, reload))) : null,
-      taskSummary(card, item),
-      actions(card, reload),
-      noteForm(item, reload),
-      handoff(card, reload),
+      assignment(card),
+      taskSummary(card, item, reload),
       taskDetails(card, item, personalMark(card.personal, async (personal) => {
         try {
           await api.personalTask(item.room, item.task_id, personal);
@@ -62,5 +65,5 @@ export function taskView(root, { params }) {
       });
     });
   });
-  return view;
+  return {...view, destroy: closeMenus};
 }
