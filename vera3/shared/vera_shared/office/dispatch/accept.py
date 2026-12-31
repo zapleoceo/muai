@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,7 +42,7 @@ from vera_shared.office.batch_claims import BATCH
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.canary import accepts_offers
 from vera_shared.office.dispatch.offer_batches import on_accept
-from vera_shared.office.executors.broker_marks import BROKER_PREFIX, unresolved
+from vera_shared.office.executors.broker_marks import BROKER_PREFIX, CLAIMED_MODEL, unresolved
 from vera_shared.office.executors.broker_reservations import take_turn
 from vera_shared.office.executors.broker_return_state import AUTHOR_FIRST, SUBMITTED
 from vera_shared.office.executors.broker_returns import pickup_returns
@@ -72,11 +73,19 @@ from vera_shared.timeutil import utc_naive_now
 ACCEPT_LEASE_S = 900
 
 
+class ModelGate(Protocol):
+    """Модель под карточку. Сам шлюз живёт у исполнителя брокера: диспетчеру его модули не нужны."""
+
+    async def reserve(self, s: AsyncSession, task: RoomTaskRow) -> str | None: ...
+
+
 async def office_accept(principal: str, instance: str, offer_id: str, offer_epoch: int, *,
-                        batch: int | None = None, access: ProjectAccess | None = None) -> Accepted:
-    """batch: сколько карточек взять из предложенной пачки, 1 — только саму карточку офера."""
+                        batch: int | None = None, access: ProjectAccess | None = None,
+                        gate: ModelGate | None = None) -> Accepted:
+    """batch: сколько карточек взять из предложенной пачки, 1 — только саму карточку офера.
+    gate: пределы моделей серверного исполнителя; нет свободной — исключение, и карточка не взята."""
     async with get_session() as s:
-        await take_turn(s)
+        await take_turn(s, always=gate is not None)
         await file_barrier.enter(s)
         ident = await resolve_instance(s, principal, instance)
         if ident is None:
@@ -121,6 +130,7 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
         if reason := await file_barrier.refusal(
                 s, task, file_barrier.Taker(principal, ident.instance_id), via="offer"):
             raise OfferLost(reason)
+        model = await gate.reserve(s, task) if gate is not None else None
         companions = await on_accept(s, task, offer, principal, ident, batch)
         verify = await delivered.before_pickup(s, task, now)
         apply_claim(task, agent=principal, now=now, lease_seconds=ACCEPT_LEASE_S,
@@ -132,7 +142,8 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
         await record_event(s, room=task.room, task_id=task.task_id, kind="claimed",
                            agent=principal, fencing_token=task.fencing_token,
                            data={"via": "office_accept", "instance_id": ident.instance_id, **data, **verify,
-                                 **({BATCH: companions.id} if companions else {})})
+                                 **({BATCH: companions.id} if companions else {}),
+                                 **({CLAIMED_MODEL: model} if model else {})})
         await record_event(s, room=task.room, task_id=task.task_id, kind="offer_accepted",
                            agent=principal, fencing_token=task.fencing_token, data=data)
         await offers_repo.withdraw_open(s, task.room, task.task_id, now, "accepted")

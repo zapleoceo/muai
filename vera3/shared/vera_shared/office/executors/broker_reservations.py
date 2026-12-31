@@ -131,13 +131,14 @@ class _Turn:
 _admitted: ContextVar[_Turn | None] = ContextVar("broker_admitted", default=None)
 
 
-async def take_turn(s: AsyncSession) -> None:
+async def take_turn(s: AsyncSession, *, always: bool = False) -> None:
     """The same queue for whoever counts the quota of a subscription and leases a card in one transaction.
 
     The very first thing in it, before `file_barrier.enter`: the admission waits for the file barrier too, so
-    the reverse order would be a deadlock. Inside the admission the lock is already ours in another session."""
+    the reverse order would be a deadlock. Inside the admission the lock is already ours in another session.
+    always: the caller counts the runs of a model, so it queues without batches too."""
     turn = _admitted.get()
-    if batch_mode() == "on" and not (turn and turn.held):
+    if (always or batch_mode() == "on") and not (turn and turn.held):
         await _lock(s)
 
 
