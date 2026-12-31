@@ -234,6 +234,8 @@ export const api = {
   personalTask: (room, id, personal) => postTask(room, id, "personal", { personal }),
   personalEvent: (id, personal) => post("api/inbox/" + enc(id) + "/personal", { personal }),
   overview: () => request("api/overview"),
+  // Стол берёт те же сведения без ушедших сессий и дневных графиков.
+  deskOverview: () => request("api/overview?desk=true"),
   desktopGantt: (period,offset) => request("api/desktop/gantt?" + new URLSearchParams(offset ? {period,offset} : {period}),
     {signal:AbortSignal.timeout(10000)}),
   sniffer: (part, signal) => request("api/sniffer/" + part,
@@ -249,6 +251,7 @@ export const api = {
   setHubAccess: (change, signal) => post("api/vera/hub/access", change, signal),
   grantAllHubAccess: (target, signal) => post("api/vera/hub/access/all", target, signal),
   agents: signal => request("api/agents", { signal }),
+  deskAgents: signal => request("api/agents?desk=true", { signal }),
   financier: signal => request("api/finance/financier", {signal}),
   hubAgents: signal => request("api/vera/hub/admin", {signal, cache:"no-store"}),
   agentActivity: signal => request("api/agents/activity", { signal }),

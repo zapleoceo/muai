@@ -2,7 +2,7 @@
 import { api } from "../api.js";
 import { utcMs } from "../format.js";
 import { scrollEnd } from "../scrolling.js";
-import { hubData, overviewData, store } from "../store.js";
+import { hubData, deskOverviewData, store } from "../store.js";
 import { inboxEntries } from "./virtual-office-flow.js";
 
 // Источник старше двух минут считается неизвестным, поэтому перечитывается раньше.
@@ -77,8 +77,8 @@ export function officeReads(s,{shown,draw,settle,talked}) {
     s.activeRequest=controller;
     const signal=AbortSignal.any([controller.signal, AbortSignal.timeout(WAIT)]);
     const reads=[
-      ["agents",()=>api.agents(signal)],
-      ["overview",overviewData],["activity",afterFirst(()=>api.agentActivity(signal))],
+      ["agents",()=>api.deskAgents(signal)],
+      ["overview",deskOverviewData],["activity",afterFirst(()=>api.agentActivity(signal))],
       ["finance",afterFirst(()=>api.financier(signal).then(r=>({available:r?.available,queue:r?.queue,alive:r?.alive,model:r?.model,daily:r?.last_daily_at,nightly:r?.last_nightly_at})))],
       ["hub",afterFirst(()=>hubData().then(r=>({connected:r?.connected,ok:r?.ok})))],
     ].filter(([key])=>!["finance","hub"].includes(key) || force || Date.now()-(data[key]?.readAt??0)>REREAD);
@@ -124,7 +124,7 @@ export function officeReads(s,{shown,draw,settle,talked}) {
         data[key]={data:value,at:utcMs(value?.generated_at),readAt:Date.now()};
       }catch{/* прежний ответ остаётся, его возраст видно на экране */}
     };
-    await Promise.all([read("agents",()=>api.agents(AbortSignal.timeout(WAIT))),read("overview",overviewData)]);
+    await Promise.all([read("agents",()=>api.deskAgents(AbortSignal.timeout(WAIT))),read("overview",deskOverviewData)]);
     if (shown())draw();
   }
 

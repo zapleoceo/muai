@@ -80,6 +80,7 @@ export function virtualOffice(ctx,visible) {
     s.events=safeData("activity")?.items??null; s.handed=safeData("activity")?.handoffs??null; s.transfers=safeData("activity")?.transfers??[];
     s.calls=roleCalls(overview);
     learnModels((overview?.registrations??[]).map(r=>({actor:{agent:r.principal,session:r.session_name},model:r.configured_model})));
+    learnModels((overview?.models??[]).map(r=>({actor:{agent:r.principal,session:r.session_name},model:r.model})));
     learnModels(s.people.map(p=>({actor:p.actor,model:p.model})));
     s.people=officePeople({board:safeData("board"),agents:safeData("agents"),overview},{now,sources,events:s.events??[]})
       .filter(p=>!stationOf(p.actor));
