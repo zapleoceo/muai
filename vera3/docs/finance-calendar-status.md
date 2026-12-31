@@ -12,8 +12,11 @@ The calendar keeps the complete total unknown when a selected account has
 no confirmed balance or cannot be converted at a supported rate. A dotted
 «Известная часть» series shows the fixed subset with balances confirmed today
 and usable rates, labeled with the number of included accounts. Historical
-gaps in that subset stay blank. Its forecast includes plans for those accounts
-only. The Balance page and the journal keep their existing behavior.
+gaps in that subset stay blank. Its forecast starts from that balance and adds the
+expected movements of every included account, also those without a known balance,
+because they change the same money; `partial.without_balance` counts them. Movements
+without an identified account are added only when no source or account filter is set.
+Movements without an exchange rate are left out. The Balance page and the journal keep their existing behavior.
 
 ## Cash flow and monthly activity
 
@@ -95,7 +98,8 @@ large shop stays. Partial future weeks are prorated by day and clipped to the se
 month; today and past days receive no estimate. The range describes historical
 dispersion, not a confidence interval or a guarantee.
 
-Only confirmed expenses with a named category and account qualify. Existing duplicate,
+Only confirmed expenses with a named account qualify. Expenses without a category form
+their own «Без категории» group. Existing duplicate,
 foreign-account and matched-transfer exclusions apply. Unmatched transfer hints,
 linked obligation payments, monthly plans and detected recurring series are excluded.
 An explicit outgoing plan in the same category, account and currency suppresses that
