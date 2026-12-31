@@ -1,4 +1,6 @@
 /** Кратчайшая геометрия между подтверждёнными концами; стадии и держатели здесь не меняются. */
+import { localRect } from "./virtual-office-geometry.js";
+
 const inside = ([x,y], r) => x > r.left && x < r.right && y > r.top && y < r.bottom;
 const length = (a,b) => Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1]);
 const clear = (a,b,rects) => !rects.some(r => a[0]===b[0]
@@ -99,10 +101,10 @@ export function sceneCorridor(scene,box,from,to,source,target) {
   const rects=new Map();
   for(const n of nodes) {
     if(!n||[...nodes].some(parent=>parent&&parent!==n&&parent.contains(n)))continue;
-    const r=n.getBoundingClientRect();
+    const r=localRect(n,box);
     if(!r.width||!r.height)continue;
-    rects.set(n,{left:r.left-box.left-8,right:r.right-box.left+8,
-      top:r.top-box.top-8,bottom:r.bottom-box.top+8});
+    rects.set(n,{left:r.left-8,right:r.right+8,
+      top:r.top-8,bottom:r.bottom+8});
   }
   return corridorPath({from,to,source:rects.get(start),target:rects.get(end),
     obstacles:[...rects.values()],width:box.width,height:box.height});

@@ -108,4 +108,6 @@
 
 .kcard .kheading { display:flex; align-items:baseline; gap:6px; min-width:0; }
 .kcard .kheading .title { flex:1; min-width:0; }
-.kcard .knumber { flex:none; color:var(--muted); font-size:var(--fs-xs); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.knumber { min-height:0; padding:0; border:0; background:none; color:inherit; font:inherit; font-variant-numeric:tabular-nums; white-space:nowrap; cursor:copy; }
+.knumber:hover { text-decoration:underline; }
+.kcard .knumber { flex:none; color:var(--muted); font-size:var(--fs-xs); }

@@ -1,6 +1,7 @@
 /** Движение по сцене: лист летит между столами только после записи журнала или новой доски. */
 import { h } from "../dom.js";
 import { icon } from "../kit.js";
+import { localRect, sceneBox } from "./virtual-office-geometry.js";
 import { sceneCorridor } from "./virtual-office-routing.js";
 
 const LONG = 1700, GAP = 350, AT_ONCE = 4, GLOW = 2200;
@@ -19,9 +20,9 @@ export function flights(scene, still) {
   function fly({from, to, text, talk}, delay) {
     const target = to ?? from;
     if (!from || !to || from === to || still()) { if (target) arrive(target); return; }
-    const box = scene.getBoundingClientRect(), centre = node => {
-      const r = node.getBoundingClientRect();
-      return [r.left - box.left + r.width / 2, r.top - box.top + Math.min(r.height / 2, 50)];
+    const box = sceneBox(scene), centre = node => {
+      const r = localRect(node,box);
+      return [r.left + r.width / 2, r.top + Math.min(r.height / 2, 50)];
     };
     const path = sceneCorridor(scene, box, centre(from), centre(to), from, to);
     if (!path || path.distance === 0) { arrive(to); return; }
