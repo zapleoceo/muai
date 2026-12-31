@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta
 
+import dashboard.console.mount  # noqa: F401 — экраны ссылаются друг на друга, сборка начинается с mount
 import pytest
 from dashboard.console import agents_screen, attention_summary, overview, registrations
 from dashboard.console.finance import bybit, bybit_setup, review_queue
