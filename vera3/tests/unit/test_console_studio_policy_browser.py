@@ -152,3 +152,36 @@ async def test_studio_passport_policy_writes_keep_revision_and_other_fields(
         assert not [error for error in errors if "409" not in error]
     finally:
         await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_templates_stay_in_people_catalog_without_separate_tab(served, chromium, width):
+    team = deepcopy(browser.STUDIO["team"])
+    luna = deepcopy(team["agents"][0])
+    luna.update(agent_def_id="staff-luna", name="Луна", active=False, used=0, version=1)
+    luna["policy"].update(sources=[])
+    team["agents"].append(luna)
+    team["templates"] = {"agents": ["staff-luna"], "plans": []}
+    page, errors = await browser.open_console(chromium, served, width, "#agents-live")
+    try:
+        await page.route("**/console/api/studio/team", lambda route: route.fulfill(json=team))
+        await page.reload()
+        content = browser.window(page, "team").locator(".content")
+        tabs = content.get_by_role("group", name="Разделы агентов")
+        await expect(tabs.get_by_role("button")).to_have_count(2)
+        await expect(tabs.get_by_role("button", name="Шаблоны", exact=True)).to_have_count(0)
+        catalog = content.locator('[data-key="studio-templates"]')
+        await expect(catalog).to_be_visible()
+        counts = await content.locator(".ag-counters").text_content()
+        await tabs.get_by_role("button", name="Доступы", exact=True).click()
+        await expect(content.locator(".ag-screen")).to_have_attribute("data-mode", "access")
+        await expect(catalog).to_be_hidden()
+        await tabs.get_by_role("button", name="Сотрудники", exact=True).click()
+        await expect(catalog).to_be_visible()
+        await expect(content.locator(".ag-counters")).to_have_text(counts)
+        await catalog.get_by_text("Стартовые шаблоны Studio", exact=True).click()
+        await catalog.get_by_role("button", name="Луна", exact=True).click()
+        await expect(page.get_by_role("dialog")).to_be_visible()
+        assert not errors
+    finally:
+        await page.context.close()

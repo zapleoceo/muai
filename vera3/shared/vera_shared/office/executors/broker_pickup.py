@@ -110,7 +110,8 @@ async def _unsuited(s: AsyncSession, task: RoomTaskRow, who: LeaseHolder, ident:
     elif (why := past.refusal(who.principal, now)) is not None:
         return why
     try:
-        await _check_eligible(s, task, executor, who.principal, ident, now, access)
+        await _check_eligible(s, task, executor, who.principal, ident, now, access,
+                              running=mark is not None)
     except NotAllowed as exc:
         return one_line(f"допуск не подтверждён: {exc}")
     if reason := await pm_lease_refusal.refusal(s, task, now, who.principal, None, ident):
