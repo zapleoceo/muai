@@ -6,7 +6,11 @@ from console_kit import client, console_app, seed_tasks
 from sqlalchemy import select
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office import delivered
-from vera_shared.office.executors.broker_prompt import BRIEF_RULE, COMMENTS_RULE, task_prompt
+from vera_shared.office.executors.broker_prompt import (
+    BRIEF_RULE,
+    COMMENTS_RULE,
+    task_prompt,
+)
 from vera_shared.office.executors.broker_repo import OfferedTask
 from vera_shared.room import tasks
 from vera_shared.room.rework import MARK
