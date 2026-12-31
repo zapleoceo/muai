@@ -30,7 +30,7 @@ EXECUTOR_METHODS = {
     "_hello_parallel", "sync_account", "_store_account", "_held", "_free", "_paused", "_projects",
     "_refresh_claim", "tick", "_adopt", "_save_pauses", "_answer", "_decline", "consider", "_pick",
     "_submit", "_recheck", "pump", "stop"}
-BOARD_METHODS = {"mode", "gated", "join", "leave", "sample", "refresh", "_read_load", "plan",
+BOARD_METHODS = {"mode", "gated", "gated_for", "join", "leave", "sample", "refresh", "_read_load", "plan",
                  "_plan", "limit", "_remember", "flush_log", "resumes", "admission", "confirm"}
 #: (модуль, имя) → прежнее значение предела или умолчания
 CONSTANTS = {

@@ -155,6 +155,8 @@ async def _usual(w: BrokerWorker, broker: Catalog, models: tuple[str, ...] | Non
                  busy: frozenset[str] = NOBODY) -> ModelPick:
     """Первая модель PM, которую может запустить исполнитель; ни одной — модель из настройки.
     chosen — первое семейство PM; why — почему запущена не она."""
+    if w.capability == "agent:opencode":
+        return ModelPick(w.model, models[0] if models else None)
     if not models:
         return ModelPick(await _reserve(w, broker, busy))
     first, mine = models[0], None if w.model in busy else family(w.model)

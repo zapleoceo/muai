@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import time
 from contextlib import AbstractAsyncContextManager, nullcontext
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -65,6 +66,14 @@ class ExecutorState:
 
     def _seen(self, cap: BrokerCapacity) -> BrokerCapacity:
         """Каждый ответ capacity обновляет учётку: брокер без поля даёт None."""
+        if self.worker.capability == "agent:opencode":
+            # Fail closed until the Broker explicitly proves this developer lane, not chat capacity.
+            if (self._board is None or not self._board.gated_for(self)
+                    or not cap.opencode_developer_ready or cap.account is None
+                    or cap.account.account_id != self.worker.account_id):
+                cap = replace(cap, enabled=False, free=0, projects=frozenset())
+            else:
+                cap = replace(cap, slots=min(cap.slots, 1), free=min(cap.free, max(0, 1 - cap.in_flight)))
         self._account, self._account_at = cap.account, time.monotonic()
         self._capacity, self._capacity_at = cap, datetime.now(UTC)
         return cap

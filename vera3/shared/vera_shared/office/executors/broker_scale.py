@@ -65,6 +65,11 @@ class ScaleBoard:
         """Решает расчёт, а не `/n`."""
         return self.mode == "on"
 
+    def gated_for(self, member: Scaled) -> bool:
+        """An opt-in Kimi worker always uses the reservation and resource gate in shadow.
+        Existing workers retain their original static limits while the global mode is shadow."""
+        return self.gated or (self.mode == "shadow" and member.login[0] == "opencode")
+
     def join(self, member: Scaled) -> None:
         self._members[member.principal] = member
 
@@ -124,7 +129,7 @@ class ScaleBoard:
             self._said[member.principal] = said
             log.info("broker scale %s %s: %s", self.mode, member.principal, plan.text())
         self._remember(member, plan, changed)
-        return plan.limit if self.gated else member.static_parallel
+        return plan.limit if self.gated_for(member) else member.static_parallel
 
     def _remember(self, member: Scaled, plan: ScalePlan, changed: bool) -> None:
         """Строка для базы при смене решения и раз в WRITE_EVERY. На решение не влияет."""
@@ -145,13 +150,15 @@ class ScaleBoard:
 
     def resumes(self, principal: str) -> bool:
         """Исполнителя ждёт карточка с его незакрытым прогоном: её берут и без места."""
-        return self.gated and self.load is not None and principal in self.load.resumable
+        member = self._members.get(principal)
+        gated = self.gated or (member is not None and self.gated_for(member))
+        return gated and self.load is not None and principal in self.load.resumable
 
     @asynccontextmanager
     async def admission(self, member: Scaled) -> AsyncIterator[Admission]:
         """Внутри блока берётся аренда карточки: она и есть резерв. Следующий допуск на этом
         сервере начнётся после блока и увидит её в базе."""
-        if not self.gated:
+        if not self.gated_for(member):
             yield UNGATED
             return
         async with self._turn, one_at_a_time():

@@ -127,3 +127,14 @@ async def test_unknown_accounts_leave_the_models_of_the_provider(broker, monkeyp
         choices = (await api.get(PATH)).json()["items"][0]["choices"]
         assert [one["name"] for one in choices] == ["gpt-6.1-sol", "gpt-6.2-astra"]
         assert (await api.post(PATH, json=_body())).status_code == 200
+
+
+async def test_the_kimi_developer_has_one_pinned_model(broker, monkeypatch):
+    monkeypatch.setenv("OFFICE_BROKER_EXECUTORS", "broker-opencode-kimi=opencode:kimi-k3.1-pro@owner/1")
+    async with client(console_app()) as api:
+        item, = (await api.get(PATH)).json()["items"]
+        assert (await api.post(PATH, json=_body(
+            principal="broker-opencode-kimi", model="kimi-k3.1-pro", models=None,
+            model_limits={"kimi-k3.1-pro": 1}))).status_code == 200
+    assert (item["name"], item["provider"], item["limit_max"]) == ("OpenCode", "opencode-sub", 1)
+    assert [one["name"] for one in item["choices"]] == ["kimi-k3.1-pro"]

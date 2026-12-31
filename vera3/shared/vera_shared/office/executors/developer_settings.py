@@ -52,6 +52,9 @@ class DeveloperSettings:
             raise ValueError("timeout")
 
     def over(self, worker: BrokerWorker) -> BrokerWorker:
+        if worker.capability == "agent:opencode":
+            # Studio may change the run time, but not the owner-defined pin or slot cap.
+            return replace(worker, wall_timeout_s=self.wall_timeout_s)
         return replace(worker, model=self.model, models=self.models, max_parallel=self.max_parallel,
                        model_limits=dict(self.model_limits), wall_timeout_s=self.wall_timeout_s)
 
