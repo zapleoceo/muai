@@ -15,13 +15,14 @@ from vera_shared.office.dispatch import live
 from vera_shared.office.executors import broker_model, broker_pickup
 from vera_shared.office.executors.broker_adapter import BrokerExecutor
 from vera_shared.office.executors.broker_config import parse_workers
+from vera_shared.office.executors.broker_marks import CLAIMED_MODEL
 from vera_shared.office.executors.broker_model import (
     AstraUnavailable,
     ModelsBusy,
     choose,
 )
 from vera_shared.office.executors.broker_model_gate import ReadCatalog, model_gate
-from vera_shared.office.executors.broker_model_limits import CLAIMED_MODEL, running_in
+from vera_shared.office.executors.broker_model_limits import running_in
 
 pytestmark = pytest.mark.asyncio
 OPUS = "claude-opus-5-6"

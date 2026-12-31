@@ -13,10 +13,9 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_broker_runs import OfficeBrokerRunRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.executors.broker_config import BrokerWorker
+from vera_shared.office.executors.broker_marks import CLAIMED_MODEL
 from vera_shared.timeutil import utc_naive_now
 
-#: поле события `claimed` с моделью, под которую взята карточка
-CLAIMED_MODEL = "run_model"
 CardKey = tuple[str, str]
 
 
