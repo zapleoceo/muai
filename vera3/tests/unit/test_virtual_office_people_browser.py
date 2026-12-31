@@ -424,6 +424,11 @@ async def test_quiet_office_still_shows_who_works_with_whom_and_whose_limit_is_o
         assert set(await office.locator(".vo-links path").evaluate_all("paths => paths.map(p => p.dataset.link)")) == {
             'person:["claude","Claude-A"] person:["claude-duet","Duet-1"]', 'check person:["dot","DOT"]'}
         await expect(office.locator(".vo-feed li")).to_have_count(3)
+        await expect(office.locator(".vo-sheet, [data-arrived]")).to_have_count(0)
+        await page.wait_for_function("""() => {
+          const stage=document.querySelector('#launcher .vo-office .vo-stage');
+          return stage && stage.getAnimations({subtree:true}).length === 0;
+        }""", timeout=2000)
         assert await office.locator(".vo-stage").evaluate("el => el.getAnimations({subtree:true}).length") == 0
         await browser.shot(page, "virtual-office-links-1280")
         await person("Claude-A").click()
