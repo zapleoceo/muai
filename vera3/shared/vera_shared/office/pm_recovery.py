@@ -286,9 +286,9 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, 
                            text=reason, data={"holder": previous, "freed": True, **left_by(row)})
     if (expired and not early and not parked and not verify and _event_counts(row, label)
             and not quota_only(row.waiting_reason) and not await awaited_ci(db, row)
-            and not await pm_owner_choice.owner_assigned(db, row)):
-        if review := await pm_acceptance.defer(db, row, now):
-            return review
+            and not await pm_owner_choice.owner_assigned(db, row)
+            and (review := await pm_acceptance.defer(db, row, now))):
+        return review
     clear_holder_wait(row)
     return_to_queue(row, by=By.PM, now=now)
     # Direct claims leave no accepted offer to restart the old dispatch window.
