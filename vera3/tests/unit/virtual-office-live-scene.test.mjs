@@ -39,6 +39,7 @@ test("card numbers and times follow the board without changing the authorized ac
   assert.equal(first.children[0].textContent,"№73");
   assert.deepEqual(times.map(n=>n.dateTime),["2026-12-31T12:00:00.000Z","2027-01-01T01:00:00.000Z"]);
   assert.doesNotMatch(first.textContent,/Синтетическое поручение|В работе/);
+  assert.match(first.title,/^main №73 ·/);
   assert.match(first.title,/Синтетическое поручение/);
   assert.match(first.attributes["aria-label"],/Синтетическое поручение/);
   assert.match(first.attributes["aria-label"],/Старт/);

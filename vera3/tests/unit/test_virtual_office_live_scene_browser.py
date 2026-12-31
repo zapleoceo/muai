@@ -12,7 +12,7 @@ chromium = office_fixture.chromium
 pytestmark = pytest.mark.asyncio
 
 
-@pytest.mark.parametrize("width", [375, 768, 1280])
+@pytest.mark.parametrize("width", [375, 768, 1280, 1440])
 async def test_single_plan_room_growth_links_and_visible_states(served, chromium, width):
     page, errors = await office_fixture._open(
         chromium, served, width, {"inbox_error": False, "scope_board": True},
@@ -20,6 +20,10 @@ async def test_single_plan_room_growth_links_and_visible_states(served, chromium
     try:
         office = page.locator("#launcher .vo-office")
         await expect(office.locator(".vo-scene .vo-bus")).to_be_visible()
+        for selector in (".vo-scene", ".vo-desks", ".vo-service"):
+            assert await office.locator(selector).evaluate(
+                "el => parseFloat(getComputedStyle(el).rowGap) >= 48"
+            )
         await expect(office.locator(".or-live, .vo-side")).to_have_count(0)
         await expect(office.locator(".vo-sla")).to_contain_text("SLA")
         await expect(office.locator("[data-vo-card='FIXTURE-SAME']")).to_have_count(1)

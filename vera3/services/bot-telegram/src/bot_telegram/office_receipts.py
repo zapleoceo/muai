@@ -20,7 +20,7 @@ from vera_shared.inbox.clarification import (
     telegram_allowed,
 )
 from vera_shared.inbox.clarification import KIND as INBOX
-from vera_shared.inbox.runtime_rapid import owner_fallback
+from vera_shared.inbox.runtime_rapid import owner_fallback, owner_reply_review
 from vera_shared.inbox.source_link import source_link, visible_source
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_engine import DELIVERY
@@ -83,6 +83,7 @@ def reserve(item: Item, message: str, *, html: str | None = None, visible: str |
 
 
 async def claim_incoming(db: AsyncSession, now: str) -> Delivery | None:
+    await owner_reply_review.review_delivered(db, now)
     body = Item.body
     query = (select(Item).where(
         Item.kind == INBOX, body["room"].as_string() == office_room(),
@@ -110,6 +111,8 @@ async def claim_incoming(db: AsyncSession, now: str) -> Delivery | None:
         elif not await owner_fallback.hand_over(db, item):
             item.body = {**{key: value for key, value in item.body.items() if key not in ("retry_at", REPEAT_AT)},
                          "delivery": "manual", UNASKED: True}
+        return None
+    if await owner_reply_review.hand_over(db, item, event):
         return None
     item.body = {**item.body, **carried(item)}
     note = REPEAT_NOTE if item.body.get(REPEATED) else ""

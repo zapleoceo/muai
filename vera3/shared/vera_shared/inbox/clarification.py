@@ -252,11 +252,11 @@ async def answer_clarification(db: AsyncSession, event_id: int, text: str, by: s
         raise ValueError("Вопрос недоступен")
     body = item.body
     agent = answer_rule.is_agent(by)
-    if agent and body["status"] == "open" and (body.get("owner_decision") or answer_rule.inbox_matter(
+    if agent and body["status"] in ("open", "review") and (body.get("owner_decision") or answer_rule.inbox_matter(
             by, (SEAT.get() or {}).get("session"), body["question"], _gist(event, body))):
         raise ValueError(answer_rule.REFUSED)
     step = answer_rule.verdict(answer_author(body), by)
-    if body["status"] not in ("open", "answered") or step not in (answer_rule.FIRST, answer_rule.REPLACES):
+    if body["status"] not in ("open", "review", "answered") or step not in (answer_rule.FIRST, answer_rule.REPLACES):
         return False
     now = utc_naive_now().isoformat(timespec="microseconds")
     # Only the owner's words bind a project or a source (`policy.record_answer`).
