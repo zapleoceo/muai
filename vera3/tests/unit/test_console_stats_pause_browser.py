@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import pytest
-from playwright.async_api import expect
 from test_console_live_store_browser import chromium, new_page, served  # noqa: F401
 
 pytestmark = pytest.mark.asyncio
 
 
 async def test_events_inside_the_pause_give_one_read_at_its_end(served, chromium):  # noqa: F811
+    from playwright.async_api import expect
+
     context, page, problems = await new_page(chromium, served, 1280)
     await page.clock.install()
     asked: list[str] = []
