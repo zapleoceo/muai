@@ -1,6 +1,7 @@
 """Число в меню Финансов — это длина того же списка, который откроет владелец. Данные выдуманы."""
 from __future__ import annotations
 
+import asyncio
 import threading
 from datetime import datetime, timedelta
 
@@ -87,6 +88,26 @@ async def test_number_covers_the_whole_queue_once(sqlite_db):
         first = rows[0]
         await write(c, entry(day=first["day"], amount=first["amount"], currency=first["currency"], separate=True), first["id"])
         assert (await counts(c))["review"] == len(await opened(c)) == 206
+
+
+async def test_a_reader_that_gave_up_does_not_throw_the_build_away(sqlite_db, monkeypatch, builds):
+    """Счётчик меню ждёт ограниченное время. Начатая сборка доходит до конца и достаётся следующему."""
+    await letters("Transaction 11 USD")
+    go, counted = asyncio.Event(), review_queue._collect
+
+    async def slow(month):
+        found = await counted(month)
+        await go.wait()
+        return found
+
+    monkeypatch.setattr(review_queue, "_collect", slow)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(review_queue.read(), 0.5)
+    waiting = asyncio.ensure_future(review_queue.read())
+    await asyncio.sleep(0.1)
+    go.set()
+    assert (await waiting)["count"] == (await review_queue.read())["count"] == 1
+    assert len(builds) == 1
 
 
 async def test_queue_is_rebuilt_only_when_something_changed(sqlite_db, builds):
