@@ -10,7 +10,6 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office import machine_leads, machine_view
 from vera_shared.room.lease_check import SEPARATOR
-from vera_shared.room.personal import DOT
 from vera_shared.timeutil import utc_naive_now
 
 from vera_mcp.auth import client_of
@@ -67,12 +66,12 @@ async def machine_sessions(
     ctx: Context, instance: Instance = None, computer: Literal["acer", "asus", "server"] | None = None,
     duty: Literal["take", "release"] | None = None,
 ) -> dict[str, Any]:
-    """Сессии компьютера, карточки и последний ход. Только DOT по прямому поручению владельца на своём компьютере может взять временное дежурство (duty=take) или снять своё (release)."""
+    """Сессии компьютера, карточки и последний ход. Сессия может взять временное дежурство на своём компьютере (duty=take) или снять своё (release), живого дежурного это не подменяет."""
     if duty:
         if not instance:
             return {"ok": False, "reason": "Нужен свой instance."}
         try:
-            computer = await machine_leads.assign(computer, DOT if duty == "take" else None,
+            computer = await machine_leads.assign(computer, duty if duty == "take" else None,
                                                   actor=(client_of(ctx), instance))
         except ValueError as exc:
             return {"ok": False, "reason": str(exc)}

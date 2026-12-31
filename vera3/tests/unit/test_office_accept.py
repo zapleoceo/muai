@@ -288,6 +288,39 @@ async def test_server_executor_needs_its_grant_and_proven_access(sqlite_db, cana
         await accept_offer(handle, offer, server)
 
 
+@pytest.mark.parametrize("server", [None, "broker-claude"])
+@pytest.mark.parametrize(("used", "reserve", "taken"), [
+    (94, None, True), (95, None, True), (95.5, None, False), (95.5, 4, True), (90, 11, False)])
+async def test_the_reserve_from_the_studio_holds_for_a_session_and_a_server(
+        sqlite_db, canary, monkeypatch, server, used, reserve, taken) -> None:
+    from sqlalchemy import update
+    from vera_shared.db.models_office_registry import OfficeExecutorRow
+    from vera_shared.office.pick import reserve as setting
+    from vera_shared.office.pick.directory import PgPickDirectory
+    from vera_shared.office.pick.rank import _free
+
+    who = server or "claude"
+    monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", f"{who}:primary")
+    handle = await ready_executor(who)
+    await set_policy(sqlite_db, [who])
+    await open_task(sqlite_db, "t1")
+    offer = await offered(sqlite_db, "t1")
+    if reserve is not None:
+        await setting.save(reserve, 0)
+    window = {"window": "week", "percent_used": used, "resets_at": "2999-01-01T00:00:00+00:00"}
+    async with sqlite_db() as s:
+        await s.execute(update(OfficeExecutorRow).values(limits=[window]))
+        await s.commit()
+    if taken:
+        assert (await accept_offer(handle, offer, who)).task_id == "t1"
+    else:
+        with pytest.raises(NotAllowed, match="none_eligible"):
+            await accept_offer(handle, offer, who)
+        now = datetime.now(UTC)
+        found = await PgPickDirectory("main").candidates(now)
+        assert found and not any(_free(one, now) for one in found)
+
+
 async def test_foreign_offer_is_unknown(sqlite_db, canary) -> None:
     handle = await _ready(sqlite_db)
     other = await ready_executor()

@@ -74,6 +74,32 @@ async def test_the_owner_reads_and_saves(broker):
     assert saved.max_parallel == 7  # скрытый общий предел не режет число у модели
 
 
+@pytest.mark.parametrize("start", [3, 2])
+async def test_a_raised_limit_put_back_restores_the_hidden_shared_limit(broker, start):
+    await save_developer("broker-codex", DeveloperSettings("gpt-6.1-sol", None, start), 0)
+    shared = []
+    async with client(console_app()) as api:
+        for version, limit in ((1, 7), (2, 2)):
+            body = _body(model="gpt-6.1-sol", models=None, model_limits={"gpt-6.1-sol": limit}, expected_version=version)
+            assert (await api.post(PATH, json=body)).status_code == 200
+            shared.append((await saved_developers())["broker-codex"].settings.max_parallel)
+    assert shared == [7, 3]  # поднятый предел вернулся к значению из .env
+
+
+async def test_the_reserve_is_one_for_all_developers(broker):
+    path, body = PATH + "/reserve", {"percent": 7.5, "expected_version": 0}
+    async with client(console_app(), signed_in=False) as api:
+        assert (await api.post(path, json=body)).status_code == 401
+    async with client(console_app()) as api:
+        assert (await api.get(PATH)).json()["reserve"] == {"percent": 5.0, "version": 0}
+        assert (await api.post(path, json=body, headers={"origin": "https://invalid.example"})).status_code == 403
+        for wrong in ({"percent": -1}, {"percent": 100}, {"percent": "5"}, {"extra": 1}):
+            assert (await api.post(path, json={**body, **wrong})).status_code == 422
+        assert (await api.post(path, json=body)).json() == {"version": 1}
+        assert (await api.post(path, json=body)).status_code == 409
+        assert (await api.get(PATH)).json()["reserve"] == {"percent": 7.5, "version": 1}
+
+
 async def test_a_ticked_model_that_is_gone_stays_with_a_note(broker):
     models = ("gpt-6.1-sol", "gpt-gone")
     await save_developer("broker-codex", DeveloperSettings("gpt-6.1-sol", models, 2), 0)

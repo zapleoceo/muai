@@ -13,7 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import file_barrier
-from vera_shared.room import session_runs, task_progress, task_update, task_wait
+from vera_shared.room import agent_pause, session_runs, task_progress, task_update, task_wait
+from vera_shared.room.task_errors import StaleLease
 from vera_shared.room.task_fields import check_changes
 from vera_shared.room.task_lease import held_row
 
@@ -67,16 +68,25 @@ async def change(*, room: str, task_id: str, agent: str, fencing_token: int, ins
     check = await _pinned(held, wait, said) if wait and wait.get("ci") else None
     task: dict[str, Any] = {}
     hint = None
-    async with get_session() as s:
-        if (fields or {}).get("project") is not None:
-            await file_barrier.enter(s)     # раньше любой другой блокировки
-        row = await held_row(s, room, task_id, agent, fencing_token, instance, text=said)
-        for name, step in steps:
-            try:
-                task = await step(s, row)
-            except Exception as exc:
-                raise StepRefused(name, exc) from exc
-            hint = task.get("estimate_hint", hint)
+    try:
+        async with get_session() as s:
+            if (fields or {}).get("project") is not None:
+                await file_barrier.enter(s)     # раньше любой другой блокировки
+            row = await held_row(s, room, task_id, agent, fencing_token, instance, text=said)
+            for name, step in steps:
+                try:
+                    task = await step(s, row)
+                except Exception as exc:
+                    raise StepRefused(name, exc) from exc
+                hint = task.get("estimate_hint", hint)
+    except StaleLease:
+        # Аренды нет, а шаг один: снять паузу исполнителя. Правила в `agent_pause`.
+        only_resume = [name for name, _ in steps] == ["state"] and state["state"] == "resumed"
+        lifted = await agent_pause.lift(room=room, task_id=task_id, agent=agent,
+                                        reason=state["reason"]) if only_resume else None
+        if lifted is None:
+            raise
+        return Changed(lifted)
     for done in marked:
         await done.save_usage()
     return Changed(task, marked[0].view() if marked else None, hint)
