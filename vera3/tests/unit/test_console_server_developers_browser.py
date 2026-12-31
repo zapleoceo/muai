@@ -45,6 +45,9 @@ async def test_models_and_count_are_saved_from_the_studio(served, chromium, widt
         wall = panel.get_by_label("Срок одного запуска, минут")
         await expect(wall).to_have_value("180")
         await wall.fill("90")
+        reserve = panel.get_by_label("Не запускать при остатке меньше, %")
+        await expect(reserve).to_have_value("5")
+        await reserve.fill("8")
         await codex.get_by_role("checkbox", name="gpt-6.1-sol").uncheck()
         await expect(codex.locator(".sd-model label").nth(1)).to_have_text("gpt-6.2-astra · основная")
         await page.evaluate("dispatchEvent(new Event('focus'))")
@@ -56,6 +59,7 @@ async def test_models_and_count_are_saved_from_the_studio(served, chromium, widt
         await expect(codex.get_by_role("checkbox", name="gpt-6.1-sol")).not_to_be_checked()
         await expect(astra).to_have_value("1")
         await expect(wall).to_have_value("90")
+        await expect(reserve).to_have_value("8")
         saved = await saved_developers()
         assert {key: (one.settings.wall_timeout_s, one.version) for key, one in saved.items()} == {
             "broker-codex": (5400, 1), "broker-claude": (5400, 1)}

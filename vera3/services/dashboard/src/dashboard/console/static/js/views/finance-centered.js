@@ -6,6 +6,16 @@ const W = 1000, H = 180, PAD = 12;
 const periods = [7, 14, 30];
 const value = (amount, unit) => amount == null ? "Неизвестно" : money.format(Number(amount))+" "+unit;
 
+const trust = {low:"низкая",medium:"средняя",high:"высокая"};
+
+function eventText(item) {
+  const sum = item.amount == null ? "" : ` · ${item.direction === "in" ? "+" : "−"}${value(item.amount,item.currency)}`;
+  const range = item.min != null && item.max != null && Number(item.min) !== Number(item.max)
+    ? ` · диапазон ${money.format(Number(item.min))} — ${value(item.max,item.currency)}` : "";
+  return (item.estimate ? "Оценка · " : "")+`${item.kind} · ${item.title}`+sum+range+
+    (trust[item.confidence] ? ` · уверенность ${trust[item.confidence]}` : "");
+}
+
 function segments(points, isKnown) {
   const result = [];
   points.forEach((point, index) => {
@@ -21,7 +31,7 @@ const path = points => points.map(([x,y], i) => `${i ? "L" : "M"}${x.toFixed(2)}
 function plotted(data, index, move) {
   const {dates, radius} = data;
   const series = data.partial ? [[data.partial, " fin-centered-partial"], [data, ""]] : [[data, ""]];
-  const amounts = series.flatMap(([s]) => [...s.actual, ...s.forecast.flatMap(p => [p.low, p.high])])
+  const amounts = series.flatMap(([s]) => [...s.actual, ...s.forecast.flatMap(p => [p.low, p.high, p.plan])])
     .filter(v => v != null).map(Number);
   let low = amounts.length ? Math.min(...amounts) : 0, high = amounts.length ? Math.max(...amounts) : 0;
   if (low === high) { const margin = Math.abs(low)*.1 || 1; low -= margin; high += margin; }
@@ -44,6 +54,9 @@ function plotted(data, index, move) {
       graph.append(svg("path", {d:path([...upper,...lower])+" Z",class:"fin-centered-band"+variant}));
       graph.append(svg("path", {d:path(s.map(([i,p]) => [x(radius+i),y(p.center)])),class:"fin-centered-future"+variant}));
     }
+    const plans = [{plan:anchor}, ...forecast];
+    if (forecast.some(p => p.plan != null)) for (const s of segments(plans, point => point.plan != null))
+      graph.append(svg("path", {d:path(s.map(([i,p]) => [x(radius+i),y(p.plan)])),class:"fin-centered-plan"+variant}));
   }
   const cursor = svg("line", {x1:x(index),x2:x(index),y1:0,y2:H,class:"cursor"});
   graph.append(cursor);
@@ -69,8 +82,8 @@ function plotted(data, index, move) {
   }};
 }
 
-function choices(title, key, options, selected) {
-  return h("details", {class:"fin-centered-choice"}, h("summary", {}, title+(selected.length ? ` · ${selected.length}` : " · все")),
+function choices(title, key, options, selected, empty = "все") {
+  return h("details", {class:"fin-centered-choice"}, h("summary", {}, title+(selected.length ? ` · ${selected.length}` : " · "+empty)),
     h("fieldset", {"aria-label":title}, ...options.map(([id,text]) => h("label", {},
       h("input", {type:"checkbox",name:key,value:id,checked:selected.includes(id)}), text))));
 }
@@ -80,14 +93,14 @@ export function centeredBalance(state, finance) {
   return state.centered ??= financeCentered(finance);
 }
 
-/** A read-only chart kept beside the existing calendar and journal. */
+/** Balance timeline beside the existing calendar and journal. */
 export function financeCentered(finance) {
   const root = h("section", {class:"fin-card fin-centered", "aria-label":"История и прогноз баланса"});
   const filters = h("div", {class:"fin-centered-filters"}), content = h("div", {});
   const status = h("p", {class:"fin-note", role:"status"});
   root.append(h("h2", {}, "Баланс до и после сегодня"), filters, status, content);
   let selected = {days:14,currency:"ALL",source:[],account:[]};
-  let request = 0, previousDay = "";
+  let request = 0, previousDay = "", revisions = {}, exclusions = {};
 
   function controls(accounts) {
     const sources = [...new Set(accounts.map(a => a.source))].sort();
@@ -98,13 +111,31 @@ export function financeCentered(finance) {
         h("option", {value:days,selected:selected.days===days}, `± ${days} дней`)))),
       h("label", {}, "Валюта",h("select", {name:"currency"},option("ALL","Все в USD"), ...codes.map(code => option(code,code)))),
       choices("Источники","source",sources.map(s=>[s,s]),selected.source),
-      choices("Счета","account",accounts.map(a=>[a.id,`${a.name} · ${a.currency} · ${a.source}`]),selected.account),
+      choices("Счета","account",accounts.map(a=>[a.id,`${a.name} · ${a.currency} · ${a.source}`]),accounts.filter(a=>!a.excluded).map(a=>a.id),"не выбраны"),
       btn("Применить", null, "", {type:"submit"}));
-    form.onsubmit = e => {
+    form.onsubmit = async e => {
       e.preventDefault();
       const data = new FormData(form);
-      selected = {days:Number(data.get("days")),currency:data.get("currency"),source:data.getAll("source"),account:data.getAll("account")};
-      void load();
+      const included = new Set(data.getAll("account"));
+      const controls = form.querySelectorAll("input,select,button");
+      controls.forEach(node => { node.disabled = true; });
+      try {
+        for (const code of [...new Set(accounts.map(a=>a.currency))]) {
+          const group = accounts.filter(a=>a.currency===code);
+          if (!group.some(a=>included.has(a.id)===a.excluded)) continue;
+          const visible = new Set(group.map(a=>a.id));
+          const excluded = [...new Set([...(exclusions[code] || []).filter(id=>!visible.has(id)),
+            ...group.filter(a=>!included.has(a.id)).map(a=>a.id)])].sort();
+          await finance("/balances/selection", {month:new Date().toISOString().slice(0,7),currency:code,
+            rev:revisions[code] || 0,excluded});
+        }
+        selected = {days:Number(data.get("days")),currency:data.get("currency"),source:data.getAll("source"),account:[]};
+        await load();
+      } catch (error) {
+        status.textContent = error.message || "Не удалось сохранить выбор счетов. Обновите график.";
+      } finally {
+        controls.forEach(node => { node.disabled = false; });
+      }
     };
     filters.replaceChildren(form);
   }
@@ -139,7 +170,7 @@ export function financeCentered(finance) {
       const covered = p ? data.coverage.anchored : data.actual_coverage[i];
       detail.textContent = day(previousDay)+now+" · "+coverage+(p ? "Прогноз · " : "Факт · ")+text+
         (partial ? "" : ` · известен баланс ${covered} из ${data.coverage.selected} счетов`);
-      events.replaceChildren(...(p?.items || []).map(item => h("li",{},`${item.kind} · ${item.title}`)),
+      events.replaceChildren(...(p?.items || []).map(item => h("li",{},eventText(item))),
         ...(p?.item_count > p?.items.length ? [h("li",{},`Ещё ${p.item_count-p.items.length}`)] : []));
       events.hidden = !p?.item_count;
       dateControl.setAttribute("aria-valuetext", detail.textContent);
@@ -149,6 +180,8 @@ export function financeCentered(finance) {
     const coverage = [
       `Баланс на сегодня известен для ${c.anchored} из ${c.selected} счетов`,
       `в расчёте ${c.planned} планов и ${c.estimated} оценок`,
+      c.planned+c.estimated ? "" : "данных для прогноза мало, показан последний остаток без будущих трат",
+      data.estimates_saved_on ? "дневные оценки сохранены "+shortDay(data.estimates_saved_on) : "",
       c.unmodelled ? `пропущено неподтверждённых или без суммы и срока: ${c.unmodelled}` : "",
       c.unassigned ? `без однозначной привязки к счёту: ${c.unassigned}` : "",
       c.ambiguous ? `совпадающие названия, баланс не распределён: ${c.ambiguous}` : "",
@@ -159,7 +192,8 @@ export function financeCentered(finance) {
     ].filter(Boolean).join(" · ");
     content.replaceChildren(chart.node,dateControl,detail,events,
       h("div", {class:"fin-centered-key"},h("span",{},"Факт"),
-        h("span",{class:"forecast"},"Оценка и её диапазон"),
+        [data, data.partial].some(s => s?.forecast.some(p => p.plan != null)) ? h("span",{class:"plan"},"Только планы") : null,
+        h("span",{class:"forecast"},"Планы и оценки, с диапазоном"),
         data.partial ? h("span",{class:"partial"},`Известная часть · ${data.partial.count} из ${c.selected} счетов`) : null),
       h("p",{class:"fin-note"},coverage+"."),
       h("p",{class:"fin-note"},
@@ -177,7 +211,8 @@ export function financeCentered(finance) {
     try {
       const data = await finance("/balance/centered?"+params);
       if (seq !== request) return;
-      if (data.account_filter) selected.account = data.account_filter;
+      revisions = data.selection_revisions || {};
+      exclusions = data.selection_excluded || {};
       controls(data.accounts);
       draw(data);
       root.accountRoster = data.accounts;

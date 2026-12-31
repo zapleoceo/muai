@@ -6,10 +6,13 @@ from datetime import datetime, timedelta
 import pytest
 from console_kit import client, console_app, seed_guard_hit, seed_tasks
 from dashboard.console.sla import summarize
+from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_guards import OfficeGuardChangeRow
+from vera_shared.db.models_room import RoomTaskEventRow
 from vera_shared.pult_bridge import ACTOR
-from vera_shared.room import tasks
+from vera_shared.room import task_progress, tasks
+from vera_shared.room.owner_block import pause_state
 
 CARD = "/console/api/tasks/main/T-held"
 NOW = datetime(2026, 12, 12, 12, 0)
@@ -114,6 +117,30 @@ async def test_agent_through_mcp_still_must_give_a_reason(sqlite_db):
         ACTOR.reset(mark)
     assert empty.status_code == missing.status_code == 422
     assert given.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_agent_through_mcp_lifts_the_executors_pause_and_leaves_the_owners(sqlite_db):
+    await seed_tasks()
+    held = await tasks.claim(room="main", task_id="T-held", agent="claude", lease_seconds=900, session="s-1")
+    await task_progress.set_state(room="main", task_id="T-held", agent="claude",
+                                  fencing_token=held["fencing_token"], state="paused", reason="жду")
+    mark = ACTOR.set("dot")
+    try:
+        async with client(console_app()) as c:
+            assert (await c.post(f"{CARD}/actions/pause", json={"reason": "стоп"})).status_code == 200
+            silent = await c.post(f"{CARD}/actions/resume_holder")
+            lifted = await c.post(f"{CARD}/actions/resume_holder", json={"reason": "исполнитель ушёл"})
+            again = await c.post(f"{CARD}/actions/resume_holder", json={"reason": "повтор"})
+    finally:
+        ACTOR.reset(mark)
+    assert silent.status_code == 422
+    assert lifted.json() == {"ok": True} and again.json() == {"ok": True, "changed": False}
+    async with get_session() as s:
+        assert await pause_state(s, "main", "T-held") == {"holder": False, "owner": True}
+        resumed = list(await s.scalars(select(RoomTaskEventRow).where(
+            RoomTaskEventRow.task_id == "T-held", RoomTaskEventRow.kind == "resumed")))
+    assert [(e.agent, e.data["by"], e.data["via"]) for e in resumed] == [("dot", "holder", "pult_mcp")]
 
 
 @pytest.mark.asyncio

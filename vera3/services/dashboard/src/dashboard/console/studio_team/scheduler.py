@@ -25,6 +25,7 @@ from dashboard.console.department import (
 )
 from dashboard.console.department import sending as department_sending
 from dashboard.console.finance.calendar_api import nightly_tick
+from dashboard.console.finance.estimates_nightly import estimates_tick
 from dashboard.console.studio_team import engine, schedule, sending
 from dashboard.console.studio_team import state as st
 from dashboard.loops import pause
@@ -140,7 +141,7 @@ def schedule_enabled() -> bool:
 
 async def tick(*, schedule: bool | None = None) -> None:
     enabled = schedule_enabled() if schedule is None else schedule
-    steps = [nightly_tick]
+    steps = [nightly_tick, estimates_tick]
     if enabled:
         steps.append(due)
     steps.extend((advance_runs, lambda: worker.tick(schedule=enabled), editor_media.advance, editor_alert.check))

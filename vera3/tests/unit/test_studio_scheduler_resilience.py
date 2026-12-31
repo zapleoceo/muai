@@ -109,7 +109,7 @@ async def test_restart_replays_exact_request_and_one_job(broker, monkeypatch, in
     assert (await st.require("plan", plan["id"]))["enabled"]
 
 
-@pytest.mark.parametrize("failed", range(6))
+@pytest.mark.parametrize("failed", range(7))
 async def test_tick_continues_after_each_independent_step_fails(monkeypatch, caplog, failed):
     calls = []
 
@@ -120,12 +120,12 @@ async def test_tick_continues_after_each_independent_step_fails(monkeypatch, cap
                 raise RuntimeError(f"Ошибка шага {index}")
         return run
 
-    targets = [(scheduler, "nightly_tick"), (scheduler, "due"), (scheduler, "advance_runs"),
+    targets = [(scheduler, "nightly_tick"), (scheduler, "estimates_tick"), (scheduler, "due"), (scheduler, "advance_runs"),
                (scheduler.worker, "tick"), (scheduler.editor_media, "advance"), (scheduler.editor_alert, "check")]
     for index, (module, name) in enumerate(targets):
         monkeypatch.setattr(module, name, step(index))
     await scheduler.tick(schedule=True)
-    assert calls == list(range(6)) and f"Ошибка шага {failed}" in caplog.text
+    assert calls == list(range(7)) and f"Ошибка шага {failed}" in caplog.text
 
 
 async def test_default_handoff_runs_both_steps_without_approval(broker):

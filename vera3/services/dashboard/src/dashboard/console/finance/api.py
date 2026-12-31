@@ -8,6 +8,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Reques
 
 from dashboard.console import actions, session, studio_broker
 from dashboard.console.finance import (
+    account_selection,
     accounts_api,
     balance_forecast,
     balances,
@@ -81,7 +82,7 @@ async def show_account(change: balances.Shown) -> dict:
 
 @router.post("/balances/selection", dependencies=[Depends(actions.require_same_origin)])
 async def select_accounts(change: balances.Selection) -> dict:
-    return await balances.save(change)
+    return await balances.save(change, account_selection.exclusions)
 
 
 @router.post("/balances/snapshot", dependencies=[Depends(actions.require_same_origin)])

@@ -363,8 +363,8 @@ stateless, JSON-ответы), за которым стоят все серве�
 
 - Имя берётся только из заголовка клиента из `HUB_DELEGATE_CLIENTS`. Тот же
   заголовок у любого другого токена ничего не меняет: клиент остаётся собой.
-- Исключение одно и по умолчанию выключено: агент, названный в `ROOM_ROOT_SEAT`, работает в комнате под учёткой из
-  этой настройки и возвращает свою сессию с правами без handle
+- Исключение одно и по умолчанию выключено: агент, названный в `ROOM_ROOT_SEAT`, работает в комнате, памяти и
+  Пульте под учёткой из своей записи этой настройки и возвращает свою сессию с правами без handle
   ([возврат сессии по входу хаба](./office-lease-identity.md#возврат-сессии-с-правами-по-входу-хаба-без-handle-и-ключа)).
 - Заголовок не выдаёт имя сервисного клиента хаба и служебных авторов Офиса
   (`_SYSTEM` в `hub_delegate.py`: `owner`, `dima`, `vera`, `office-qa`,
@@ -1219,10 +1219,12 @@ Hub grant на аналитику выдаётся отдельно; право 
 `webmasters.readonly`. Выберите свойство из [авторизованного списка sites](https://developers.google.com/webmaster-tools/v1/sites/list)
 и укажите его точный адрес API. Например, для свойства `sc-domain:example.com`
 это `https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com`.
-Для постоянного режима оператор настраивает отдельный Web OAuth client Google
-с callback `CONSOLE_BASE_URL/api/vera/hub/oauth/callback`. Его настройки
-`GSC_OAUTH_CLIENT_ID` и `GSC_OAUTH_CLIENT_SECRET` передаются в серверный
-секретный контур Dashboard. В Hub выберите для точного свойства «OAuth» и
+Отдельный клиент Google не нужен: если `GSC_OAUTH_CLIENT_ID` и
+`GSC_OAUTH_CLIENT_SECRET` пусты, Compose передаёт Dashboard `GMAIL_CLIENT_ID` и
+`GMAIL_CLIENT_SECRET`. У клиента `vera-gmail` разрешён второй адрес возврата
+`CONSOLE_BASE_URL/api/vera/hub/oauth/callback`, в его проекте включён Search
+Console API. Гранты Gmail и Search Console остаются раздельными. Для отдельного
+клиента задайте обе переменные `GSC_OAUTH_*`. В Hub выберите для точного свойства «OAuth» и
 войдите в разрешённый аккаунт. Запрашивается только `webmasters.readonly` с
 offline consent и PKCE. Перед сохранением Вера проверяет доступ к выбранному
 свойству. Грант с обновлением хранится зашифрованно, более широкие scopes

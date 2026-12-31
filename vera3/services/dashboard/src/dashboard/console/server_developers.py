@@ -6,6 +6,7 @@ from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
+from vera_shared.db.engine import get_session
 from vera_shared.inbox.policy import load_policy
 from vera_shared.llm.agent_registry import get_agent, list_rules
 from vera_shared.office.dispatch.canary import executor_projects
@@ -29,6 +30,7 @@ from vera_shared.office.executors.developer_settings import (
     save_developer,
     saved_developers,
 )
+from vera_shared.office.pick import reserve
 
 from dashboard.console import agent_prompts, server_developer_models
 from dashboard.console.actions import require_same_origin
@@ -47,6 +49,12 @@ class DeveloperUpdate(BaseModel):
     model_limits: dict[_Model, Annotated[int, Field(ge=1, le=PARALLEL_MAX)]] = Field(
         max_length=100, description="Сколько прогонов каждой модели идёт сразу.")
     wall_timeout_s: int = Field(ge=WALL_RANGE[0], le=WALL_RANGE[1])
+    expected_version: int = Field(ge=0, le=2**53 - 1)
+
+
+class ReserveUpdate(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    percent: float = Field(ge=0, lt=100, allow_inf_nan=False)
     expected_version: int = Field(ge=0, le=2**53 - 1)
 
 
@@ -87,12 +95,15 @@ async def developers(response: Response) -> dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     workers = _workers()
     saved = await saved_developers()
+    async with get_session() as s:
+        kept = await reserve.current(s)
     try:
         catalog: list[dict[str, Any]] | None = await server_developer_models.catalog() if workers else []
     except HTTPException:
         catalog = None  # Брокер молчит: числа и срок всё равно можно поменять
     return {"items": [_row(w, saved.get(w.principal), catalog) for w in workers],
             "projects": sorted(executor_projects()), "models_known": catalog is not None, "wall_range": WALL_RANGE,
+            "reserve": {"percent": kept.percent, "version": kept.version},
             "rules": [agent_prompts.entry("vera", row) for row in await list_rules()]}
 
 
@@ -119,7 +130,8 @@ async def save(body: DeveloperUpdate, response: Response) -> dict[str, int]:
     if added and added - server_developer_models.runnable(
             await server_developer_models.catalog(), PROVIDERS[worker.capability], worker.account_id):
         raise HTTPException(422, "Этот разработчик не может запустить одну из моделей. Обновите список.")
-    shared = before.settings.max_parallel if before else worker.max_parallel
+    # поднятый числом у модели предел потом опускается обратно, самое большее до значения из .env
+    shared = min(before.settings.max_parallel, worker.max_parallel) if before else worker.max_parallel
     try:
         settings = DeveloperSettings(
             model=body.model, models=_unique(body.models), model_limits=body.model_limits,
@@ -131,6 +143,17 @@ async def save(body: DeveloperUpdate, response: Response) -> dict[str, int]:
     except ValueError:
         raise HTTPException(422, "Проверьте модели, число запусков и срок.") from None
     log.info("server developer settings saved: %s version %s", worker.principal, saved.version)
+    return {"version": saved.version}
+
+
+async def save_reserve(body: ReserveUpdate, response: Response) -> dict[str, int]:
+    """Порог остатка лимита: один для серверных, облачных и локальных разработчиков."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        saved = await reserve.save(body.percent, body.expected_version)
+    except reserve.ReserveChanged:
+        raise HTTPException(409, "Настройки уже изменились. Обновите их и повторите.") from None
+    log.info("developer reserve saved: version %s", saved.version)
     return {"version": saved.version}
 
 

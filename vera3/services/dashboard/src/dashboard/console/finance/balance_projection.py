@@ -44,6 +44,13 @@ def _adjust(item: dict, day: str, first: str) -> tuple[Decimal, Decimal, Decimal
     return low if day >= end else ZERO, center if day >= mid else ZERO, high if day >= start else ZERO
 
 
+def _shown(item: dict, day: str) -> dict:
+    """Позиция дня; у недельного окна видна только доля этого дня."""
+    part = calendar_windows.on([item], day)[0] if item.get("window_start") and item.get("window_end") else item
+    return {**{k: part[k] for k in ("title", "kind", "estimate", "direction", "currency", "amount", "min", "max")},
+            "confidence": item.get("confidence")}
+
+
 def series(selected: list[dict], included: list[dict], dates: list[str], radius: int,
            rates: dict[str, Decimal | None]) -> dict:
     anchor = dates[radius]
@@ -58,6 +65,7 @@ def series(selected: list[dict], included: list[dict], dates: list[str], radius:
         else:
             cumulative[item["account_id"]].append(item)
     first_future = dates[radius + 1]
+    planned = any(not item["estimate"] for item in included)
     future = []
     for day in dates[radius + 1:]:
         low, center, high = [], [], []
@@ -68,10 +76,13 @@ def series(selected: list[dict], included: list[dict], dates: list[str], radius:
                 target.append(base + sum((p[index] for p in pieces), ZERO) if base is not None else None)
         active = [item for item in included if (item.get("window_start") or item.get("due_start") or item["day"]) <= day
                   <= (item.get("window_end") or item.get("due_end") or item["day"])]
-        future.append({"low": _plain(_point(low, selected, rates)) if included else None,
-                       "center": _plain(_point(center, selected, rates)) if included else None,
-                       "high": _plain(_point(high, selected, rates)) if included else None,
-                       "items": [{"title": item["title"], "kind": item["kind"]} for item in active[:8]],
+        plans = [base + sum((_adjust(p, day, first_future)[1] for p in cumulative[a["id"]] if not p["estimate"]), ZERO)
+                 if (base := actual[a["id"]]) is not None else None for a in selected]
+        future.append({"low": _plain(_point(low, selected, rates)),
+                       "center": _plain(_point(center, selected, rates)),
+                       "high": _plain(_point(high, selected, rates)),
+                       "plan": _plain(_point(plans, selected, rates)) if planned else None,
+                       "items": [_shown(item, day) for item in active[:8]],
                        "item_count": len(active)})
     return {"actual": facts, "forecast": future,
             "actual_coverage": [sum(v is not None for v in day) for day in observations]}

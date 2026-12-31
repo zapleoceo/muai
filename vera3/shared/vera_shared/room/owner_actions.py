@@ -10,10 +10,17 @@ from typing import Any
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskQuestionRow
-from vera_shared.room.owner_block import BY_OWNER, clear_all_wait, owner_wait, pause_state
+from vera_shared.room.owner_block import (
+    BY_HOLDER,
+    BY_OWNER,
+    clear_all_wait,
+    owner_wait,
+    pause_state,
+)
+from vera_shared.room.personal import is_personal
 from vera_shared.room.question_view import load_questions, question_dict
 from vera_shared.room.questions import QuestionNotFound, QuestionState
-from vera_shared.room.source_kind import HUMAN
+from vera_shared.room.source_kind import AGENT, HUMAN
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.room.tasks import StaleLease, TaskBusy, TaskNotFound, _locked, task_dict
@@ -69,6 +76,34 @@ async def resume_by_owner(*, room: str, task_id: str, reason: str,
                           actor: str = OWNER_AGENT, via: str = "dashboard") -> dict[str, Any]:
     """Снимает только паузу владельца; пауза держателя остаётся (ST7)."""
     return await _set_owner_pause(room, task_id, reason, paused=False, actor=actor, via=via)
+
+
+async def resume_holder_pause(*, room: str, task_id: str, reason: str, actor: str = OWNER_AGENT,
+                              curator: bool = True, via: str = "dashboard") -> dict[str, Any]:
+    """Снимает только паузу исполнителя, без аренды и под именем того, кто снял.
+
+    Пауза владельца, его ожидание, вопросы и аренда остаются как были. Личную карточку
+    снимает только владелец или тот, кто ведёт личное (`curator`). Нет паузы — записи нет."""
+    reason = _clean_reason(reason)
+    async with get_session() as s:
+        row = await _locked(s, room, task_id)
+        if row is None:
+            raise TaskNotFound(room, task_id)
+        if row.status in FINAL_STATUSES:
+            raise TaskBusy(f"task {task_id!r} is already {row.status}")
+        if is_personal(row) and not curator:
+            raise TaskBusy(f"task {task_id!r} is personal: the owner, Duet or DOT lift its pause")
+        changed = (await pause_state(s, room, task_id))[BY_HOLDER]
+        if changed:
+            row.updated_at = utc_naive_now()
+            by_owner = actor == OWNER_AGENT
+            await record_event(s, room=room, task_id=task_id, kind="resumed", agent=actor,
+                               fencing_token=row.fencing_token, text=reason,
+                               data={"by": BY_HOLDER, "actor": actor, "reason": reason, "via": via,
+                                     "holder": row.lease_holder},
+                               source_kind=HUMAN if by_owner else AGENT)
+        await s.refresh(row)
+        return {**task_dict(row), "changed": changed}
 
 
 async def _answers_of(s: Any, q: RoomTaskQuestionRow) -> list[Any]:

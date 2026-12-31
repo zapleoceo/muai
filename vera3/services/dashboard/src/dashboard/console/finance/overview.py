@@ -214,7 +214,7 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
     identities = account_identity.Index([*rows, *operations, *account_identity.keyed_snapshots(settings, through)])
     chart = balances.timeline(rows, settings, "", uncounted=skip, bounds=(chart_start, today + timedelta(days=1)),
                               confirmed=True, latest=balance_days is not None,
-                              identities=identities if balance_days is not None else None)
+                              identities=identities)
     for row in operations:
         row.pop("keys", None)
     for group in chart["currencies"].values():
@@ -231,6 +231,10 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
                 seen.add(key)
     names = sorted({r[k] for r in operations for k in ("account", "target") if r.get(k)})
     choices = account_options(operations, identities)
+    exclusions = {doc["id"]: set(doc.get("excluded", [])) for doc in settings}
+    for choice in choices:
+        choice["excluded"] = bool({choice["id"], choice["name"].casefold()}
+                                  & exclusions.get(choice["currency"], set()))
     if before_day and before_id:
         operations = [r for r in operations if (r["movement_day"], r["id"]) < (before_day, before_id)]
     page = operations[:limit]
