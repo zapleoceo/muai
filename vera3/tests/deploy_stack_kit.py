@@ -104,6 +104,8 @@ class Stack:
             path.mkdir(parents=True)
         for name, body in (("docker", _DOCKER.replace("__STATE__", self.state.as_posix())),
                            ("rsync", _RSYNC), ("flock", "#!/bin/bash\nexit ${TEST_LOCK_BUSY:-0}\n"),
+                           ("vera-nas-backup-ready", f"#!/bin/bash\n[ ! -f '{self.state.as_posix()}/fail_nas_guard' ]\n"),
+                           ("findmnt", "#!/bin/bash\necho cifs\n"),
                            ("df", f"#!/bin/bash\necho Avail; cat '{self.state.as_posix()}/free'\n")):
             (self.bin / name).write_bytes(body.encode())
             (self.bin / name).chmod(0o755)
@@ -151,6 +153,8 @@ class Stack:
                "LOCK_FILE": (self.state / "lock").as_posix(), "SETTLE_S": "0", "GATEWAY_TRIES": "1", "PULL_RETRY_S": "0",
                "TODAY": "2026-12-25",
                "PYTHON": Path(sys.executable).as_posix(), "DEPLOY_LOG_DIR": (self.state / "logs").as_posix(),
+               "PRE_MIGRATION_NAS_ROOT": self.state.as_posix(),
+               "PRE_MIGRATION_NAS_LOCK": (self.state / "nas-lock").as_posix(),
                "PRE_MIGRATION_DIR": (self.state / "copies").as_posix(), **extra}
 
     def _bash(self, script: str, *args: str, token: str = "", **extra: str) -> subprocess.CompletedProcess[str]:

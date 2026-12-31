@@ -3,9 +3,9 @@
 #
 # Зовёт apply_pending_migrations.sh до первой команды; перед ручным накатом запускают руками.
 # Ненулевой код — копии нет, накатывать нельзя. Места не хватает — тоже: готовые
-# копии этот скрипт не удаляет, лишние убирает pre_migration_prune.sh после удачного наката. Восстановление: docs/deploy-ops.md, «Копия перед миграциями».
+# копии и незавершённые следы прошлых запусков не удаляются. Восстановление: docs/deploy-ops.md, «Копия перед миграциями».
 #
-# Папка не /var/backups/vera: её файлы открыты группе NAS. И не /var/www/vera3: её чистит rsync --delete.
+# Пишем непосредственно в уже подключённый защищённый NAS; локального fallback нет.
 set -euo pipefail
 export LC_ALL=C
 umask 077
@@ -20,17 +20,38 @@ source "$HERE/../infra/deploy_lock.sh"
 # shellcheck source=vera-backup.sh
 source "$HERE/vera-backup.sh"
 
-COPIES="${PRE_MIGRATION_DIR:-/var/backups/vera-adhoc}"
+NAS_ROOT="${PRE_MIGRATION_NAS_ROOT:-/mnt/vera-nas-backup}"
+COPIES="${PRE_MIGRATION_DIR:-$NAS_ROOT/contabo-direct/vera/predeploy}"
 RESERVE_GB="${PRE_MIGRATION_RESERVE_GB:-2}"   # остаётся Postgres и подмене контейнеров
 CONTAINER=vera3-postgres
 work=""
 log=""
 step="папка $COPIES не создаётся"
 
+nas_guard() {
+    # Штатный guard проверяет точный SMB3.1.1 seal/source/rw mount.
+    command -v vera-nas-backup-ready >/dev/null && vera-nas-backup-ready || return 1
+    local root_path copies_path
+    root_path=$(realpath -ms -- "$NAS_ROOT") || return 1
+    copies_path=$(realpath -ms -- "$COPIES") || return 1
+    [[ "$copies_path" == "$root_path/"* ]] || return 1
+    [ "$(realpath -m -- "$NAS_ROOT")" = "$root_path" ] &&
+        [ "$(realpath -m -- "$COPIES")" = "$copies_path" ] || return 1
+    [ "$(findmnt -rn -M "$NAS_ROOT" -t cifs -o FSTYPE)" = cifs ]
+}
+
+guard_here() {
+    nas_guard && [ "$(stat -c %d -- .)" = "$(stat -c %d -- "$NAS_ROOT")" ]
+}
+
 finish() {
     local rc=$?
-    # Недописанный файл — не копия. Готовые копии уже переименованы из этой папки.
-    [ -z "$work" ] || rm -rf -- "$work"
+    # Удаляем только свою уникальную незавершённую папку и только при живом
+    # точном mount; ни одна старая копия и ни один чужой partial не удаляются.
+    if [ -n "$work" ] && [[ "$work" =~ ^\.vera-pre-migration-[A-Za-z0-9]{6}$ ]] &&
+        guard_here && [ -d "$work" ] && [ ! -L "$work" ]; then
+        rm -rf -- "$work" || :
+    fi
     [ "$rc" -eq 0 ] || echo "ПЛОХО: копия базы не снята: $step.${log:+ Подробно на сервере: $log}"
 }
 
@@ -63,8 +84,7 @@ enough_space_for_copy() {
     fi
     need=$((size + RESERVE_GB * 1073741824))
     if ((free < need)); then
-        step="мало места: свободно $(gigabytes "$free"), нужно $(gigabytes "$need"). Прошлые копии в $COPIES занимают"
-        step+=" $(gigabytes "$(du -sb "$COPIES" | cut -f1)"), старше двух свежих уберёт удачный накат"
+        step="мало места: свободно $(gigabytes "$free"), нужно $(gigabytes "$need"). Прошлые копии не удаляются"
         return 1
     fi
 }
@@ -73,42 +93,78 @@ take_lock
 trap finish EXIT
 trap 'step="прервано по сроку или вручную"; exit 143' TERM INT
 started=$SECONDS
-mkdir -p "$COPIES"
-chmod 700 "$COPIES"
+step="NAS недоступен или путь копии вне защищённого mount"
+nas_guard
+# Один общий слот с уже работающим ежедневным direct runner. На диске — только
+# lock, сама копия (и даже её partial) всегда на NAS.
+step="занят слот прямого резервного копирования"
+exec 8>"${PRE_MIGRATION_NAS_LOCK:-/run/vera-direct-nas-backup.lock}"
+flock -w 60 8
+nas_guard
+mkdir -p -- "$COPIES"
+cd -- "$COPIES"
+guard_here
 step="не создать закрытый журнал"
 log=$(private_log pre-migration-backup)
-step="недописанная прошлая копия в $COPIES не удалилась"
-rm -rf -- "$COPIES"/.vera-pre-migration-??????   # недописанное после kill -9; готовых копий тут не бывает
 step="размер базы не прочитан"
 excluded=$(unmentioned_tables "$@")
 enough_space_for_copy "$excluded"
 
 step="не создать временную папку в $COPIES"
-work=$(mktemp -d "$COPIES/.vera-pre-migration-XXXXXX")
+guard_here
+work=$(mktemp -d .vera-pre-migration-XXXXXX)
 step="pg_dump завершился с ошибкой"
-# Подоболочка: dump обрывает скрипт на первой ошибке, а сказать о ней должен finish.
+# Сохраняем особый набор исключений именно для текущих миграций. Хешируем
+# исходный поток одновременно с записью, 4 MiB на запись через CIFS.
+running=$(docker ps --format '{{.Names}}')
+grep -Fqx -- "$CONTAINER" <<< "$running"
+guard_here
+exec 7> >(sha256sum > "$work/source.sha")
+hash_pid=$!
 # shellcheck disable=SC2046
-(dump "$CONTAINER" vera vera "$work" --lock-wait-timeout=60000 $(exclude_args "$excluded"); exit "$dump_failed") >> "$log" 2>&1
+docker exec "$CONTAINER" pg_dump -U vera -d vera -Fc --lock-wait-timeout=60000 $(exclude_args "$excluded") 2>> "$log" \
+    | tee /dev/fd/7 | dd bs=4M iflag=fullblock status=none > "$work/vera.dump"
+exec 7>&-
+wait "$hash_pid"
 step="файл копии пуст или контейнер $CONTAINER не работает"
 [ -s "$work/vera.dump" ]
+sum=$(awk '{print $1}' "$work/source.sha")
+[[ "$sum" =~ ^[0-9a-f]{64}$ ]]
+guard_here
+sync -f "$work/vera.dump"
 
 name="vera-pre-migration-$(date -u +%Y%m%d-%H%M%S)-$$.dump"
+guard_here
 mv -- "$work/vera.dump" "$work/$name"
-step="контрольная сумма не посчитана"
-sum=$(sha256sum < "$work/$name" | cut -d' ' -f1)
-echo "$sum  $name" > "$work/$name.sha256"
 step="копия не читается (pg_restore -l)"
 docker exec -i "$CONTAINER" pg_restore -l < "$work/$name" > "$work/list" 2>> "$log"
 grep -qF ' TABLE DATA public schema_migrations ' "$work/list"
-# Оглавление лежит в начале файла: обрыв посередине виден, только если прочитать всё.
+# Одна полная readback-проверка: pg_restore читает до конца, SHA256 считается
+# по тем же байтам с NAS, а не повторным чтением всего файла.
 step="копия оборвана или повреждена"
-docker exec -i "$CONTAINER" pg_restore -f /dev/null < "$work/$name" >> "$log" 2>&1
+guard_here
+exec 6> >(sha256sum > "$work/readback.sha")
+read_pid=$!
+dd if="$work/$name" bs=4M iflag=fullblock status=none \
+    | tee /dev/fd/6 | docker exec -i "$CONTAINER" pg_restore -f /dev/null >> "$log" 2>&1
+exec 6>&-
+wait "$read_pid"
 step="контрольная сумма не сошлась"
-(cd "$work" && sha256sum --status -c "$name.sha256")
+[ "$(awk '{print $1}' "$work/readback.sha")" = "$sum" ]
+guard_here
+printf '%s  %s\n' "$sum" "$name" > "$work/$name.sha256"
 step="готовая копия не перенесена в $COPIES"
-chmod 600 "$work/$name" "$work/$name.sha256"
-mv -- "$work/$name.sha256" "$COPIES/"
-mv -- "$work/$name" "$COPIES/"
+size=$(stat -c %s "$work/$name")
+final="${name%.dump}-${work##*-}"
+guard_here
+printf 'project=vera\nsource=pre_migration\nsize_bytes=%s\nsha256=%s\nverification=source_hash_nas_readback_pg_restore_full\n' "$size" "$sum" > "$work/COMPLETE"
+sync -f "$work/COMPLETE"
+guard_here
+[ ! -e "$final" ] && [ ! -L "$final" ]
+mv -T -n -- "$work" "$final"
+[ ! -e "$work" ] && [ -f "$final/COMPLETE" ]
+work=""
+guard_here
 
-echo "копия базы перед миграциями проверена: $name, $(gigabytes "$(stat -c %s "$COPIES/$name")"), $((SECONDS - started))с"
+echo "копия базы перед миграциями проверена: $name, $(gigabytes "$size"), $((SECONDS - started))с; путь $COPIES/$final"
 [ -z "$excluded" ] || echo "в копии НЕТ данных $excluded: миграции их не трогают, таблица пересчитывается из events"

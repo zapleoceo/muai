@@ -40,20 +40,25 @@ def test_a_checked_copy_is_taken_once_before_the_first_migration(stack):
     [checked] = _calls(stack, "pg_restore -f")
     assert _calls(stack, "pull ")[0] < dump < checked < _calls(stack, "INSERT INTO schema_migrations")[0]
 
-    # остались новая копия и самая свежая из прежних, обе с суммой; чужое цело, временной папки нет
-    kept = {old[-1], f"{old[-1]}.sha256"}
-    new = [name for name in _names(stack) if name not in kept | foreign]
-    assert len(new) == 2
-    assert done.stdout.count("старая копия базы удалена") == 4
-    copy, digest = (copies / name for name in new)
-    assert digest.read_text(encoding="utf-8").split() == [hashlib.sha256(copy.read_bytes()).hexdigest(), copy.name]
-    assert set(_names(stack)) == {*kept, *foreign, *new}
+    # Прежние и чужие копии целы. Новая опубликована одним каталогом только
+    # после полного readback, проверки pg_restore и совпадения исходного SHA.
+    kept = {*old, *(f"{name}.sha256" for name in old)}
+    [new] = [name for name in _names(stack) if name not in kept | foreign]
+    folder = copies / new
+    [copy] = folder.glob("*.dump")
+    digest = folder / f"{copy.name}.sha256"
+    expected = hashlib.sha256(copy.read_bytes()).hexdigest()
+    assert digest.read_text(encoding="utf-8").split() == [expected, copy.name]
+    assert f"sha256={expected}" in (folder / "COMPLETE").read_text(encoding="utf-8")
+    assert "verification=source_hash_nas_readback_pg_restore_full" in (folder / "COMPLETE").read_text()
+    assert set(_names(stack)) == {*kept, *foreign, new}
+    assert "старая копия базы удалена" not in done.stdout
     assert f"копия базы перед миграциями проверена: {copy.name}" in done.stdout
     assert "в копии НЕТ данных event_embeddings" in done.stdout
     assert "row-of-a-table" not in done.stdout + done.stderr
     assert "--exclude-table-data=event_embeddings" in stack.get("calls")[dump]
     if os.name != "nt":
-        assert [path.stat().st_mode & 0o777 for path in (copies, copy, digest)] == [0o700, 0o600, 0o600]
+        assert [path.stat().st_mode & 0o777 for path in (folder, copy, digest)] == [0o700, 0o600, 0o600]
 
 
 def test_a_failed_migration_keeps_every_copy(stack):
@@ -69,11 +74,11 @@ def test_a_failed_migration_keeps_every_copy(stack):
     assert "копия базы удалена" not in done.stdout
 
 
-def test_a_failed_cleanup_warns_and_does_not_stop_the_deploy(stack):
-    (stack.origin / "vera3/scripts/pre_migration_prune.sh").write_bytes(b"exit 3\n")
+def test_the_legacy_cleanup_is_not_called_on_a_direct_backup(stack):
+    (stack.origin / "vera3/scripts/pre_migration_prune.sh").write_bytes(b"echo LEGACY_PRUNE_CALLED; exit 3\n")
     done = stack.deploy(stack.commit("v2", {"002_a": "SELECT 2;"}))
     assert done.returncode == 0, done.stdout + done.stderr
-    assert "ВНИМАНИЕ: старые копии базы не убраны" in done.stdout
+    assert "LEGACY_PRUNE_CALLED" not in done.stdout
 
 
 def _prune(stack: Stack) -> subprocess.CompletedProcess[str]:
@@ -133,6 +138,7 @@ def test_no_copy_without_migrations(stack):
 
 
 @pytest.mark.parametrize(("fault", "said"), [
+    ("nas_guard", "NAS недоступен"),
     ("dump", "pg_dump завершился с ошибкой"),
     ("empty_dump", "файл копии пуст"),
     ("toc", "копия не читается"),
@@ -155,8 +161,8 @@ def test_without_a_good_copy_no_migration_runs(stack, fault, said):
     assert (stack.running(), stack.latest(), stack.tree()) == ({"img-v1"}, {"img-v1"}, "v1")
 
 
-@pytest.mark.parametrize("enough_after_cleanup", [True, False])
-def test_the_unfinished_rest_is_removed_before_the_space_is_measured(stack, enough_after_cleanup):
+@pytest.mark.parametrize("enough_space", [True, False])
+def test_previous_unfinished_and_ready_copies_are_never_removed(stack, enough_space):
     copies = stack.state / "copies"
     rest = copies / ".vera-pre-migration-Ab12Cd"
     rest.mkdir(parents=True)
@@ -164,21 +170,18 @@ def test_the_unfinished_rest_is_removed_before_the_space_is_measured(stack, enou
     ready = {"vera-pre-migration-20260101-101010-7.dump": b"x", "vera-pre-migration-20260101-101010-7.dump.sha256": b"y"}
     for name, body in ready.items():
         (copies / name).write_bytes(body)
-    # остаток занимает место только в папке копий: проверка места перед сборкой проходит
     state = stack.state.as_posix()
-    after = f"cat '{state}/free'" if enough_after_cleanup else "echo 3221225472"
+    available = f"cat '{state}/free'" if enough_space else "echo 1073741824"
     (stack.bin / "df").write_bytes(
         f"""#!/bin/bash
 echo Avail
 if [ "${{@: -1}}" != "{copies.as_posix()}" ]; then cat '{state}/free'
-elif [ -d "{rest.as_posix()}" ]; then echo 1073741824
-else {after}; fi
+else {available}; fi
 """.encode())
     done = stack.deploy(stack.commit("v2", ADD))
-    assert done.returncode == (0 if enough_after_cleanup else 24), done.stdout + done.stderr
-    assert not rest.exists()
+    assert done.returncode == (0 if enough_space else 24), done.stdout + done.stderr
+    assert (rest / "vera.dump").read_bytes() == b"cut"
     assert {name: (copies / name).read_bytes() for name in ready} == ready
-    if not enough_after_cleanup:
-        assert "мало места: свободно 3.00 ГБ" in done.stdout
+    if not enough_space:
         assert "база не готова к миграциям" in done.stdout
         assert stack.get("sql") == []
