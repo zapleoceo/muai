@@ -62,6 +62,10 @@ class DeveloperSettings:
             raise ValueError("effort")
 
     def over(self, worker: BrokerWorker) -> BrokerWorker:
+        if worker.capability == "agent:opencode":
+            # Studio may narrow projects/timeouts, but cannot change the owner-defined pin or slot cap.
+            return replace(worker, projects=None if self.projects is None else frozenset(self.projects),
+                           wall_timeout_s=self.wall_timeout_s, idle_timeout_s=self.idle_timeout_s)
         return replace(worker, model=self.model, models=self.models, max_parallel=self.max_parallel,
                        projects=None if self.projects is None else frozenset(self.projects),
                        wall_timeout_s=self.wall_timeout_s, idle_timeout_s=self.idle_timeout_s,
