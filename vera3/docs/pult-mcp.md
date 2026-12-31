@@ -65,11 +65,14 @@
 не было. На личной карточке действие проходит у Дуэта, а у DOT с его `instance` из `hello` или через вход хранителя;
 остальным агентам Пульт отвечает 409.
 
-## Доступ DOT и Дуэта (сверка 01.01.2027)
+## DOT and Duet Studio access
 
-Оба работают со Студией штатными `pult_catalog` и `pult_call` через хаб (`vera__memory__pult_catalog`,
-`vera__memory__pult_call`). Вход каждого свой: грант OAuth хаба, который владелец выдал агенту `dot`, и отдельный грант
-агента `claude-duet`. Отзыв одного другой не затрагивает.
+The release prepares separate `dot-keeper` and `duet-keeper` Hub identities for `pult_catalog` and `pult_call`
+(`vera__memory__pult_catalog`, `vera__memory__pult_call`). Each keeper is limited to `vera/room` and `vera/memory`.
+The owner must approve both OAuth grants personally; a deployment alone neither creates those grants nor proves live Studio access.
+The new actor names and seat mappings stay closed until the live inventory in the runbook.
+Use [the two-keeper onboarding and live acceptance runbook](./studio-root-keeper-onboarding.md), and keep the existing
+`dot` and `claude-duet` connections until that acceptance passes. Revoking one keeper does not affect the other.
 
 | Что | Где решается |
 | --- | --- |

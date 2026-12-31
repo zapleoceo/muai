@@ -86,7 +86,7 @@
 | `ROOM_SOURCE_KINDS` | text | пусто | текст | постоянный | mcp | Род автора статических токенов, `имя:род`. |
 | `ROOM_OAUTH_ENABLED` | toggle | `off` | on, off | постоянный | mcp, dashboard, bot-telegram, ingestor-telegram | Вход агентов по OAuth. |
 | `ROOM_OAUTH_ACTORS` | text | `dot` | текст | постоянный | mcp | Кому владелец может выдать комнату. |
-| `ROOM_OAUTH_REDIRECT_HOSTS` | text | `chatgpt.com` | текст | постоянный | mcp | Допустимые хосты возврата OAuth. |
+| `ROOM_OAUTH_REDIRECT_HOSTS` | text | `chatgpt.com` (compose: `chatgpt.com,claude.ai`) | текст | постоянный | mcp | Допустимые хосты возврата OAuth. |
 | `MEMORY_OAUTH_ACTORS` | text | пусто | текст | постоянный | mcp | Кому владелец может выдать личную память; пусто — никому. |
 | `OAUTH_PUBLIC_CLIENT_HOSTS` | text | `claude.ai,chatgpt.com` | текст | постоянный | mcp | Хосты клиентов без секрета. |
 | `ROOM_RULES_REQUIRED_ACTORS` | text | пусто | текст | постоянный | mcp | Кто обязан подтвердить памятку; `*` — все. |

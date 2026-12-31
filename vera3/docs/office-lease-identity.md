@@ -162,34 +162,16 @@ handle отвечает `stale_instance`, новая регистрация с �
 - Разработчик под общей учёткой `dot` входит как агент `dot`, а не как хранитель: занятая метка отвечает ему
   `registration_conflict`, как раньше. Параметра, которым клиент мог бы назвать себя хранителем, у инструментов нет.
 
-**Подключение (один раз).** Секреты в чат, карточки и Git не пишутся, пароль не нужен.
+**Connection (one logical onboarding operation).** For DOT and Duet together, follow the current
+[two-keeper Studio onboarding runbook](./studio-root-keeper-onboarding.md). It inventories the existing Hub agents,
+clients and grants before any write, limits each new agent to `vera/room` and `vera/memory`, preserves existing
+connections, and requires two fresh runtimes plus Studio and fencing checks for each keeper. The compose release
+admits the Claude OAuth callback but leaves both seat mappings and new actor names closed until the inventory; the
+operator then applies the reviewed pair. Only the owner can issue either grant through the standard consent page.
+No secret belongs in a chat, card, command argument or Git.
 
-1. Оператор на сервере добавляет в `infra/.env` две строки и перезапускает две службы. Имя агента должно отличаться
-   от имён статических токенов, иначе `mcp` не стартует:
-
-   ```bash
-   ROOM_ROOT_SEAT=dot-keeper:dot:DOT
-   HUB_OAUTH_ACTORS=claude-duet,dot,claude-cloud,dot-keeper
-   ```
-
-   ```bash
-   docker compose up -d --no-deps mcp mcp-hub
-   ```
-
-2. Оператор заводит агента хаба с правом на комнату. Токен агента не нужен, вход идёт по OAuth, поэтому вывод
-   команды отбрасывается. Чтобы тот же вход открывал Студию, добавляется `vera/memory`: это право на личную память,
-   его выдают только по решению владельца (карточка `muai-dot-duet-root-studio-mcp-20270101`). Без него строка
-   заканчивается на `vera/room`:
-
-   ```bash
-   docker exec vera3-mcp-hub python -m vera_hub.cli agent-create dot-keeper vera/room vera/memory > /dev/null
-   ```
-
-3. Владелец в ChatGPT у DOT подключает хаб `https://dima.veranda.my/hub/mcp` отдельным коннектором и на странице
-   согласия Веры выбирает `dot-keeper`, затем Allow. Это единственное действие владельца.
-
-Коннектор включают только в чате корневого DOT. Кто пользуется этим коннектором, тот и хранитель: сервер различает
-входы, а не чаты одного аккаунта.
+The connector is enabled only in the corresponding root DOT or Duet chat. The authenticated keeper login, not a chat
+label or a caller-supplied session name, is the proof.
 
 **Отзыв.** Любое из трёх действует со следующего вызова: выключить агента (`agent-set dot-keeper --disable`), убрать
 имя из `HUB_OAUTH_ACTORS`, очистить `ROOM_ROOT_SEAT`. Уже выданный handle гасит «Освободить имя сессии» в Пульте.
@@ -199,9 +181,9 @@ handle отвечает `stale_instance`, новая регистрация с �
 получает `registration_conflict`, на личную карточку `not_allowed`. Решения владельца по вопросам остаются за ним.
 Через тот же коннектор DOT вызывает `pult_catalog` и одно чтение `pult_call`, например `GET studio/settings`.
 
-Не проверено на живом клиенте: даёт ли ChatGPT добавить второй коннектор с тем же адресом хаба рядом с коннектором
-агента `dot`. Если нет, вход хранителя остаётся единственным коннектором хаба у корневого DOT, а остальные коннекторы
-хаба ему выдаются правами агента `dot-keeper` отдельным решением владельца.
+If ChatGPT or Claude refuses a second connector for the same Hub address, stop and return that exact refusal to PM.
+Do not remove the working connector before the replacement is confirmed, and do not broaden the keeper beyond the two
+Studio connectors without a separate owner decision.
 
 Тесты: `tests/unit/test_root_seat.py`.
 

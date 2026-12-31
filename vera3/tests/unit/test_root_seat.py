@@ -5,9 +5,11 @@ another token and a damaged setting get the ordinary refusal. The owner's ban st
 from __future__ import annotations
 
 import inspect
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 from mcp.server.mcpserver.exceptions import ToolError
 from sqlalchemy import select
 from vera_mcp import pult_tools, room_enrollment
@@ -40,6 +42,30 @@ BOTH = SEAT + ", duet-keeper:claude-duet:Duet"
 HUB_TOKEN = "h" * 64
 DEV_TOKEN = "d" * 64
 KEEPER_TOKEN = "k" * 64
+COMPOSE = Path(__file__).resolve().parents[2] / "infra" / "docker-compose.yml"
+
+
+def _deployed(service: str, name: str) -> str:
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    raw = str(services[service]["environment"][name])
+    prefix = "${" + name + "-"
+    assert raw.startswith(prefix) and raw.endswith("}")
+    return raw[len(prefix):-1]
+
+
+def test_the_release_prepares_duet_oauth_without_activating_the_keepers(monkeypatch):
+    assert _deployed("mcp", "ROOM_OAUTH_REDIRECT_HOSTS") == "chatgpt.com,claude.ai"
+    assert _deployed("mcp", "ROOM_ROOT_SEAT") == ""
+    actors = "claude-duet,dot,claude-cloud"
+    assert _deployed("mcp", "HUB_OAUTH_ACTORS") == actors
+    assert _deployed("mcp-hub", "HUB_OAUTH_ACTORS") == actors
+    monkeypatch.setenv("ROOM_ROOT_SEAT", BOTH)
+    assert root_seats() == (
+        RootSeat("dot-keeper", "dot", "DOT"),
+        RootSeat("duet-keeper", "claude-duet", "Duet"),
+    )
+    monkeypatch.setenv("ROOM_ROOT_SEAT", _deployed("mcp", "ROOM_ROOT_SEAT"))
+    assert root_seats() == (), "the inventory and owner consent precede activation"
 
 
 def _ctx(principal: str, kept: str | None = None) -> SimpleNamespace:
