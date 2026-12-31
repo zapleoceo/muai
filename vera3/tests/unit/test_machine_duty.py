@@ -44,19 +44,22 @@ async def _beat(db_session, joined, state):
     await live_signal.record({key: state}, joined["principal"])
 
 
-@pytest.mark.parametrize("principal", ["dot", "codex"])
-async def test_only_exact_dot_session_can_volunteer_at_home(sqlite_db, principal):
-    dot = await _join(sqlite_db, principal=principal)
+@pytest.mark.parametrize(("principal", "name"), [("dot", "DOT"), ("codex", "DOT"), ("claude", "Worker")])
+async def test_any_session_volunteers_only_for_itself_and_only_at_home(sqlite_db, principal, name):
+    """The owner, 01.01.2027: the Studio works without DOT, so the duty is not bound to its name."""
+    first = await _join(sqlite_db, name, principal)
     other = await _join(sqlite_db, "Other", principal)
-    assert (await _act(dot))["handout"] == "server_pm"
-    assert not (await _act(dot, "take", "asus"))["ok"]
-    assert not (await _act(other, "take"))["ok"]
-    answer = await _act(dot, "take")
-    assert answer["ok"] and answer["lead"] == "DOT" and answer["handout"] == "lead"
-    assert (await machine_tools.duty_note(principal, dot["instance"]))["no_card"] == machine_tools.SELF
-    assert not (await _act(other, "release"))["ok"]
-    assert (await _act(other))["lead"] == "DOT"
-    assert (await _act(dot, "release"))["handout"] == "server_pm"
+    assert (await _act(first))["handout"] == "server_pm"
+    assert not (await _act(first, "take", "asus"))["ok"]
+    answer = await _act(first, "take")
+    assert answer["ok"] and answer["lead"] == name and answer["handout"] == "lead"
+    assert (await machine_tools.duty_note(principal, first["instance"]))["no_card"] == machine_tools.SELF
+    for action in ("take", "release"):
+        assert not (await _act(other, action))["ok"]
+    assert (await _act(other))["lead"] == name
+    assert (await _act(first, "release"))["handout"] == "server_pm"
+    assert (await _act(other, "take"))["lead"] == "Other"
+    assert (await machine_tools.duty_note(principal, first["instance"]))["lead"] == "Other"
 
 
 async def test_old_default_and_saved_choice_give_no_duty_and_are_preserved(sqlite_db):
