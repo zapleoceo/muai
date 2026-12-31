@@ -92,7 +92,7 @@ function roleFacts(role, data) {
       : note("Текущая нагрузка неизвестна."),
     desk?.action && note(desk.action),
     !desk?.action && outcome(desk?.last),
-    role === "editor" && note("Редактура внутри чужого запроса учитывается у автора. За час показаны только прямые вызовы редактора."),
+    role === "editor" && note("Редактура внутри чужого запроса учитывается у автора. За час показаны только прямые вызовы Адвоката."),
     direct && history(receipts?.activity ?? [], data.officeAt, true),
   ];
 }

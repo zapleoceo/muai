@@ -96,6 +96,12 @@ def request_id(qid: int, principal: str, *, repeat: bool = False) -> str:
     return f"{_REQUEST}{qid}-{principal}{_REPEAT if repeat else ''}"
 
 
+def first_request(message: Any, principal: str) -> ColumnElement[bool]:
+    """The message is the first request about the question to this curator, not the repeat."""
+    return and_(message.room == Question.room, message.task_id == Question.task_id, message.from_agent == PM,
+                message.message_id == literal(_REQUEST) + cast(Question.qid, String) + f"-{principal}")
+
+
 def asks_curator(message_id: str | None) -> bool:
     """A reply to this message may decide who gets a question, so its author is checked."""
     return bool(message_id and message_id.startswith(_REQUEST))

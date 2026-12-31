@@ -40,6 +40,7 @@ _POLL_S = 5
 _FRESH = timedelta(seconds=20)
 _DISPATCH_WINDOW = timedelta(seconds=30)
 _SKIP_ASKERS = {pm_engine.PM, *(name.casefold() for name in DISPATCHERS)}
+_MINUTES = int(pm_engine.PRIVATE_WINDOW.total_seconds() // 60)  # of one window, for the words of a request
 
 
 async def _request(db: AsyncSession, question: Question, *, repeat: bool = False) -> None:
@@ -61,7 +62,9 @@ async def _request(db: AsyncSession, question: Question, *, repeat: bool = False
                   "Сообщение с другим статусом вопрос не закрывает. Нет доступа или ресурса — найди исполнителя, у которого они есть. "
                   "Деньги, выдачу прав, сообщения другим людям и необратимое решает только Дима. Если без его решения "
                   f"продолжить нельзя, ответь на это сообщение со status={pm_engine.CONFIRMS}, своим instance и напиши причину: вопрос "
-                  "уйдёт ему вместе с ней."))
+                  "уйдёт ему вместе с ней. Если вы оба молчите, вопрос обычной карточки сам уйдёт Диме в Telegram "
+                  f"через {2 * _MINUTES} минут после первой просьбы. Любой твой ответ на это сообщение, например "
+                  f"«разбираюсь», откладывает это на {_MINUTES} минут."))
 
 
 async def pass_on(db: AsyncSession, question: Question, to: str, *, owner_only: bool = False,
