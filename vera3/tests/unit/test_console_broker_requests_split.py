@@ -68,12 +68,12 @@ def test_the_section_still_loads_the_same_module_by_the_same_name() -> None:
     assert 'lazy("./views/broker-requests.js", "brokerRequests", "broker-requests")' in apps
 
 
-def test_one_place_for_state_one_timer_listeners_once() -> None:
+def test_one_place_for_state_one_reader_listeners_once() -> None:
     sources = {name: _source(name) for name in EXPORTS}
     for name, text in sources.items():
         assert not re.search(r"^(?:let|var)\s", text, re.MULTILINE), name  # состояния уровня модуля нет
-    assert sum(text.count("setInterval(") for text in sources.values()) == 1
-    assert sum(text.count("clearInterval(") for text in sources.values()) == 1
+    assert sum(text.count("setInterval(") for text in sources.values()) == 0
+    assert sum(text.count("readShown(") for text in sources.values()) == 1
     assert sum(text.count("new ResizeObserver(") for text in sources.values()) == 1
     listeners = {name: text.count("addEventListener(") for name, text in sources.items()}
     assert listeners == {**dict.fromkeys(EXPORTS, 0), "broker-requests.js": 3}
@@ -82,7 +82,7 @@ def test_one_place_for_state_one_timer_listeners_once() -> None:
 
 
 @pytest.mark.asyncio
-async def test_exports_and_timer_stop_in_the_browser(served, chromium, sqlite_db):
+async def test_exports_and_reads_stop_in_the_browser(served, chromium, sqlite_db):
     page, errors = await shared.open_console(chromium, served, 1280, "#summary")
     reads = {"requests": 0}
 
@@ -112,24 +112,16 @@ async def test_exports_and_timer_stop_in_the_browser(served, chromium, sqlite_db
 
     start = """async () => {
       const {brokerRequests} = await import('./static/js/views/broker-requests.js');
-      const made = [], cleared = [];
-      const set = window.setInterval, clear = window.clearInterval;
-      window.setInterval = (fn, ms, ...rest) => { const id = set(fn, ms, ...rest); made.push([id, ms]); return id; };
-      // Учитываются только таймеры экрана: остальной стол свои таймеры тоже снимает.
-      window.clearInterval = id => { if (made.some(([own]) => own === id)) cleared.push(id); return clear(id); };
       const root = document.createElement('div');
       document.body.append(root);
       const view = brokerRequests(root, {});
-      window.setInterval = set;
-      window.__breq = {view, root, made, cleared, restore: () => { window.clearInterval = clear; }};
-      return [Object.keys(view).sort(), made.map(([, ms]) => ms)];
+      window.__breq = {view, root};
+      return Object.keys(view).sort();
     }"""
-    timers = "() => [window.__breq.made.map(([id]) => id), window.__breq.cleared]"
 
     async with shared.answers(page, ["studio/broker/requests"]):
-        keys, made = await page.evaluate(start)
+        keys = await page.evaluate(start)
     assert keys == ["aim", "dispose", "refresh"]
-    assert made == [5_000]  # один таймер на экран
     assert await page.locator(".breq-form").count() == 0
     headers = await page.evaluate(
         "() => [...window.__breq.root.querySelectorAll('.breq-table thead button')].map(e => e.getAttribute('aria-label'))")
@@ -143,35 +135,30 @@ async def test_exports_and_timer_stop_in_the_browser(served, chromium, sqlite_db
         assert await menu.get_by_role("button", name="По убыванию ↓").count() == 1
         await menu.get_by_role("button", name="Закрыть", exact=True).click()
 
-    # Таймер читает список, пока экран открыт.
+    # Список читается сам, пока экран виден.
     before = reads["requests"]
     async with shared.answers(page, ["studio/broker/requests"]):
         await page.clock.fast_forward(5_000)
     assert reads["requests"] == before + 1
 
-    # dispose() останавливает именно этот таймер: дальше ни одного чтения.
+    # После dispose() ни одного чтения.
     await page.evaluate("() => window.__breq.view.dispose()")
-    ids, cleared = await page.evaluate(timers)
-    assert cleared == ids
     total = reads["requests"]
     for _ in range(4):
         await page.clock.fast_forward(5_000)
     await quiet()
     assert reads["requests"] == total
 
-    # Экран убран со страницы без dispose(): таймер останавливает себя на ближайшем тике.
-    await page.evaluate("() => window.__breq.restore()")
+    # Экран убран со страницы без dispose(): он больше не виден и не читает.
     async with shared.answers(page, ["studio/broker/requests"]):
         await page.evaluate(start)
     await page.evaluate("() => window.__breq.root.remove()")
+    await quiet()
     total = reads["requests"]
     await page.clock.fast_forward(5_000)
-    ids, cleared = await page.evaluate(timers)
-    assert cleared == ids
     for _ in range(4):
         await page.clock.fast_forward(5_000)
     await quiet()
     assert reads["requests"] == total
-    await page.evaluate("() => window.__breq.restore()")
     assert not errors
     await page.context.close()

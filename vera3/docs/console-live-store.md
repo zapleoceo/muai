@@ -357,12 +357,14 @@ with the queue; only displayed details bypass their cache before the delta arriv
 Full/unknown updates retain the broad cache invalidation fallback. The
 `invalidateNonTaskReads` helper refreshes widget caches without clearing other task details.
 
-## Замер и что осталось (01.01.2027)
+## Замер (01.01.2027)
 
 Стенд, 5 минут, событие карточек каждые 5 с, входящих каждые 15 с, присутствия каждые 20 с. Запросов и КБ до → после:
 стол 338/509 → 244/287, доска 84/157 → 94/171, входящие 339/40 → 164/20, «Агенты» 254/2880 → 104/324,
 свёрнутое окно поверх стола 323/463 → 243/285 (это запросы самого стола), неактивная вкладка 0 → 0.
 
-Ещё на своих таймерах, их надо перевести на `readShown` и удалить: обновление окон Studio раз в 4 с (`views/context.js`,
-рисует `shell/desk-content.js`, `updateStudio`), `views/broker-overview.js`, `views/broker-requests.js`,
-`views/broker-opencode-stats.js`, чтение источников Финансов по `visibilitychange` (`views/finance.js`, `resume`).
+Окна Studio, обзор и запросы Брокера, квота OpenCode, «Ход разбора» и источники Финансов тоже держатся за видимым
+блоком, общего таймера окон в `views/context.js` больше нет. Раздел без своего `readShown` перечитывает
+`shell/desk-content.js` (`keepFresh`) по возрасту из `sectionAge`: история запусков и расписание раз в 7 с,
+остальные раз в минуту. Открытый диалог, раскрытый блок или ввод откладывают чтение на 10 с.
+Возврат окна на экран сам чтения не вызывает, его начинает видимый блок, поэтому оно одно.
