@@ -41,6 +41,9 @@ async def _expire_wait(db: AsyncSession, row: RoomTaskRow, now: datetime) -> boo
     pauses = (await last_events(db, [(row.room, row.task_id)], pause_slots())).get(
         (row.room, row.task_id), {}
     )
+    owner_pause = pauses.get(OWNER_PAUSE)
+    if owner_pause and owner_pause[1] == "paused":
+        return False
     pending = list(
         await db.scalars(
             select(RoomTaskQuestionRow).where(
@@ -52,7 +55,7 @@ async def _expire_wait(db: AsyncSession, row: RoomTaskRow, now: datetime) -> boo
         )
     )
     active = {name: event for name, event in pauses.items() if event[1] == "paused"}
-    # The owner's deferral ends by itself: until then the card waits, afterwards it is no wait at all.
+    # Only the dated snooze expires; an explicit owner pause takes precedence.
     until = await snooze_until(db, row.room, row.task_id)
     if until and until > now:
         return False
@@ -91,19 +94,18 @@ async def _expire_wait(db: AsyncSession, row: RoomTaskRow, now: datetime) -> boo
             },
         )
         await finish_run(db, run["key"], CHECKED)
-    for name in (HOLDER_PAUSE, OWNER_PAUSE):
-        if name in active:
-            await record_event(
-                db,
-                room=row.room,
-                task_id=row.task_id,
-                kind="resumed",
-                agent="watchdog",
-                source_kind=SERVICE,
-                fencing_token=row.fencing_token,
-                text="Срок паузы истёк",
-                data={"by": "owner" if name == OWNER_PAUSE else "holder", "action": "wait_expired"},
-            )
+    if HOLDER_PAUSE in active:
+        await record_event(
+            db,
+            room=row.room,
+            task_id=row.task_id,
+            kind="resumed",
+            agent="watchdog",
+            source_kind=SERVICE,
+            fencing_token=row.fencing_token,
+            text="Срок паузы истёк",
+            data={"by": "holder", "action": "wait_expired"},
+        )
     clear_all_wait(row)
     return_to_queue(row, by=By.PM, now=now)
     await record_event(

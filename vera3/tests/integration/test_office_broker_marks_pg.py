@@ -143,12 +143,18 @@ async def test_submitted_text_is_read_back_by_its_hash(pg_db):
         assert mark is not None and await submitted_card(s, mark) == card
 
 
-@pytest.mark.parametrize("state", ["submitting", "started", "question", "owner", "dima", "pause"])
-async def test_expired_wait_returns_to_queue_without_owner(pg_db, state):
+@pytest.mark.parametrize("state", ["submitting", "started", "question", "owner", "dima", "holder_pause", "pause"])
+async def test_expired_wait_respects_owner_pause(pg_db, state):
     from datetime import timedelta
 
-    from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
+    from vera_shared.db.models_room import (
+        RoomTaskEventRow,
+        RoomTaskQuestionRow,
+        RoomTaskRow,
+    )
     from vera_shared.office.executors.broker_marks import UNREAD_MAX_S, unresolved
+    from vera_shared.room.owner_block import BY_OWNER, pause_state
+    from vera_shared.room.owner_task_actions import continue_by_owner
     from vera_shared.room.task_events import record_event
     from vera_shared.timeutil import utc_naive_now
 
@@ -165,17 +171,35 @@ async def test_expired_wait_returns_to_queue_without_owner(pg_db, state):
             db.add(RoomTaskQuestionRow(room="main", task_id="expired", asked_by="claude",
                                        question="Проверка", status="open"))
         if state == "pause":
+            row.auto_pickup, row.waiting_decision_owner = False, "owner"
+            row.lease_until = row.next_checkpoint_at = now - timedelta(seconds=1)
+        if state in {"pause", "holder_pause"}:
+            actor = "owner" if state == "pause" else "holder"
             await record_event(db, room="main", task_id="expired", kind="paused",
-                               agent="owner", data={"by": "owner"})
+                               agent="owner" if state == "pause" else "claude", data={"by": actor})
         await db.flush()
         if steps:
             assert not await _expire_wait(db, row, now + timedelta(minutes=76))
         after_timeout = now + timedelta(seconds=UNREAD_MAX_S + 60)
-        assert await _expire_wait(db, row, after_timeout)
-        assert row.status == "open" and row.lease_holder is None
-        assert row.waiting_decision_owner is None
+        assert await _expire_wait(db, row, after_timeout) is (state != "pause")
+        if state == "pause":
+            assert row.status == "blocked" and row.auto_pickup is False
+            assert row.waiting_until == row.lease_until == row.next_checkpoint_at == now - timedelta(seconds=1)
+            assert row.waiting_decision_owner == "owner"
+            assert (await pause_state(db, "main", "expired"))[BY_OWNER]
+            assert not list(await db.scalars(select(RoomTaskEventRow).where(
+                RoomTaskEventRow.task_id == "expired",
+                RoomTaskEventRow.kind.in_(("resumed", "watchdog_action", "lease_expired", "handoff_offer")),
+            )))
+        else:
+            assert row.status == "open" and row.lease_holder is None
+            assert row.waiting_decision_owner is None
         assert not await unresolved(db, "main", "expired")
         assert not await _expire_wait(db, row, after_timeout + timedelta(minutes=1))
         await db.commit()
     async with pg_db() as db:
-        assert (await db.get(RoomTaskRow, ("main", "expired"))).status == "open"
+        assert (await db.get(RoomTaskRow, ("main", "expired"))).status == (
+            "blocked" if state == "pause" else "open")
+    if state == "pause":
+        continued = await continue_by_owner(room="main", task_id="expired", reason="продолжить")
+        assert continued["status"] == "open" and continued["auto_pickup"] is True

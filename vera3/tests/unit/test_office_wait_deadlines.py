@@ -12,7 +12,12 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
-from vera_shared.room import owner_actions, questions, tasks
+from vera_shared.room import (
+    owner_actions,
+    owner_task_actions,
+    questions,
+    tasks,
+)
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -87,7 +92,7 @@ async def test_expiry_rolls_back_if_the_journal_cannot_be_written(
         assert (await db.scalar(select(RoomTaskQuestionRow))).status == "open"
 
 
-async def test_expired_pause_preserves_a_received_answer(
+async def test_owner_continue_preserves_a_received_answer(
     sqlite_db, monkeypatch
 ) -> None:
     fence = await _open(sqlite_db)
@@ -104,7 +109,8 @@ async def test_expired_pause_preserves_a_received_answer(
     async with sqlite_db() as db:
         row = await db.get(RoomTaskRow, KEY)
         row.lease_until = row.waiting_until = now - timedelta(seconds=1)
-    assert await _tick(monkeypatch, now) == [KEY[1]]
+    assert not await _tick(monkeypatch, now)
+    await owner_task_actions.continue_by_owner(room="main", task_id=KEY[1], reason="продолжить")
     async with sqlite_db() as db:
         assert (await db.get(RoomTaskQuestionRow, asked["qid"])).status == "answered"
     got = await tasks.claim(
@@ -113,21 +119,17 @@ async def test_expired_pause_preserves_a_received_answer(
     assert got["answered_questions"][0]["answers"][0]["text"] == "Первый"
 
 
-@pytest.mark.parametrize("state", ["question", "owner_pause"])
 async def test_live_renewals_do_not_extend_an_expired_human_wait(
-    sqlite_db, monkeypatch, state
+    sqlite_db, monkeypatch
 ) -> None:
     fence = await _open(sqlite_db)
-    if state == "question":
-        await questions.ask(
-            room="main",
-            task_id=KEY[1],
-            agent="claude",
-            fencing_token=fence,
-            question="Нужно решение",
-        )
-    else:
-        await owner_actions.pause_by_owner(room="main", task_id=KEY[1], reason="позже")
+    await questions.ask(
+        room="main",
+        task_id=KEY[1],
+        agent="claude",
+        fencing_token=fence,
+        question="Нужно решение",
+    )
     now = utc_naive_now()
     async with sqlite_db() as db:
         row = await db.get(RoomTaskRow, KEY)
