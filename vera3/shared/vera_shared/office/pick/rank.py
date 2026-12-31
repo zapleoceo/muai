@@ -17,8 +17,6 @@ from vera_shared.office.routing.policy import RoutingRule
 
 ALIVE_STATUSES = ("ready", "busy")
 FULL_PERCENT = 100.0
-#: меньше этого остатка в любом окне — новых разработчиков не запускаем (решение Дмитрия 01.01.2027)
-RESERVE_PERCENT = 5.0
 #: исполнитель брокера платит за вызов; сессия на подписке — нет (дополнительной цены нет)
 PAID_RUNTIME_PREFIX = "aibroker-"
 
@@ -38,6 +36,8 @@ class PickCandidate:
     projects: frozenset[str]
     limits: tuple[dict[str, Any], ...] = ()
     paused_until: datetime | None = None
+    #: порог остатка из настройки (reserve.py)
+    reserve: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -66,26 +66,23 @@ def _parse_at(raw: Any) -> datetime | None:
     return None
 
 
-def limits_exhausted(quota_state: str, limits: Iterable[dict[str, Any]], now: datetime) -> bool:
-    """Исчерпан, если так говорит сервер или любое окно самоотчёта ≥100% и ещё не сброшено."""
+def limits_exhausted(quota_state: str, limits: Iterable[dict[str, Any]], now: datetime,
+                     reserve: float = 0.0) -> bool:
+    """Исчерпан, если так говорит сервер или в ещё не сброшенном окне самоотчёта пусто.
+    reserve: для нового запуска мало и остатка меньше порога, ровно порог ещё можно."""
     if quota_state == "exhausted":
         return True
     for window in limits:
         used = window.get("percent_used") if isinstance(window, dict) else None
-        if not isinstance(used, int | float) or used < FULL_PERCENT:
+        if not isinstance(used, int | float):
+            continue
+        left = FULL_PERCENT - used
+        if left > 0 and left >= reserve:
             continue
         resets = _parse_at(window.get("resets_at"))
         if resets is None or resets > now:
             return True
     return False
-
-
-def reserve_reached(quota_state: str, limits: Iterable[dict[str, Any]], now: datetime) -> bool:
-    """Для нового запуска: осталось меньше RESERVE_PERCENT. Ровно столько — ещё можно."""
-    return limits_exhausted(quota_state, [
-        {**w, "percent_used": FULL_PERCENT} for w in limits
-        if isinstance(w, dict) and isinstance(w.get("percent_used"), int | float)
-        and FULL_PERCENT - w["percent_used"] < RESERVE_PERCENT], now)
 
 
 def _alive(c: PickCandidate, now: datetime) -> bool:
@@ -95,7 +92,7 @@ def _alive(c: PickCandidate, now: datetime) -> bool:
 
 
 def _free(c: PickCandidate, now: datetime) -> bool:
-    return (_alive(c, now) and not reserve_reached(c.quota_state, c.limits, now)
+    return (_alive(c, now) and not limits_exhausted(c.quota_state, c.limits, now, c.reserve)
             and 0 <= c.active_leases < c.max_parallel)
 
 

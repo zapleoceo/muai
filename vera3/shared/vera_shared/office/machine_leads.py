@@ -20,7 +20,6 @@ from vera_shared.office.live_signal import last_heard
 from vera_shared.office.pm_presence import listening_at, presence
 from vera_shared.room.lease_check import verified_for_update
 from vera_shared.room.lease_keys import DUTY_KEY, SESSION_KEY
-from vera_shared.room.personal import DOT, DOT_ACCOUNTS
 from vera_shared.timeutil import utc_naive_now
 
 KIND = "office_machine_lead"
@@ -155,17 +154,17 @@ async def leads(s: AsyncSession, now: datetime, *, expired: list[tuple[str, str]
 
 
 async def assign(computer: str | None, session: str | None, *, actor: tuple[str, str] | None = None) -> str:
-    """Пульт выбирает живую сессию. DOT может взять и снять только своё дежурство."""
+    """Пульт выбирает живую сессию. Сама сессия (`actor`) берёт и снимает только своё дежурство на своём
+    компьютере: любое непустое `session` значит «взять», имя берётся из её регистрации."""
     async with get_session() as s:
         # В том числе первый выбор, когда блокировать прежнее назначение ещё нечем.
         if s.get_bind().dialect.name == "postgresql":
             await s.execute(sql_text("SELECT pg_advisory_xact_lock(hashtextextended('office_machine_lead', 0))"))
         own = None
         if actor:
-            principal, handle = actor
-            own = await verified_for_update(s, principal, handle)
-            if principal not in DOT_ACCOUNTS or (own.client_info or {}).get(SESSION_KEY) != DOT:
-                raise ValueError("Менять дежурство в Офисе может только DOT.")
+            own = await verified_for_update(s, *actor)
+            if session and not (session := session_name(own)):
+                raise ValueError("Сессия недоступна.")
             here = computer_of_row(own, await s.get(Reg, own.instance_id))
             if computer is not None and computer != here:
                 raise ValueError("Дежурство доступно только на своём компьютере.")

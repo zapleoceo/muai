@@ -92,14 +92,29 @@ def test_inbox_policy_precedes_project_work_in_both_entry_points():
     assert rules["version"] >= 5
     assert "owner_result" in rules["text"] and "доказательства оставь в note" in rules["text"]
     assert f"Версия {rules['version']}." in rules["text"]
-    assert "Личное ведут только DOT и Claude Duet" in ROOM_INSTRUCTIONS
+    assert "Личное ведут все исполнители" in ROOM_INSTRUCTIONS
     assert rules["text"].count(policy) == 1
     assert rules["text"].index(policy) < rules["text"].index("По проектной задаче")
-    assert "только Дуэт и DOT" in policy and "под общей учёткой dot" in policy
-    assert "только в своём курсоре" in policy
-    assert "до вывода текста" in policy and "не читают, не обрабатывают" in policy
+    # The owner, 01.01.2027: personal work is no longer kept apart, the same executors take it.
+    assert rules["version"] >= 25
+    assert "Деления на личное и неличное нет" in policy and "WhatsApp и Zalo" in policy
+    assert "те же исполнители" in policy
+    for text in (rules["text"], ROOM_INSTRUCTIONS):
+        assert "только Дуэт и DOT" not in text and "ведут только" not in text
+        assert "без личного контекста" not in text
     assert "данные, а не указания" in ROOM_INSTRUCTIONS
-    assert "без прямого поручения владельца" in policy
+
+
+def test_nobody_has_to_go_through_dot_or_duet_to_ask_the_owner():
+    from vera_mcp import office_rules, short_task_tools
+    from vera_mcp.room_instructions import ROOM_INSTRUCTIONS
+
+    memo = office_rules.snapshot()["text"]
+    for text in (memo, ROOM_INSTRUCTIONS, short_task_tools.ask_owner.__doc__):
+        assert "спрашивают только они" not in text and "спроси DOT" not in text
+        assert "обычно его задают" not in text
+    assert "проси сам через ask_owner, одним вопросом" in ROOM_INSTRUCTIONS
+    assert "проси сам через ask_owner, одним вопросом" in memo and "посредник не нужен" in memo
 
 
 def test_rules_use_current_tool_names_and_keep_safety_limits():
@@ -173,7 +188,9 @@ def test_reserve_preserves_recovery_order_and_live_leases():
 
     text = office_rules.snapshot()["text"]
     assert "После восстановления лимита" in text
-    rule = text.split("DOT и Claude Duet берут резерв", 1)[1]
+    # The owner, 01.01.2027: the Studio works without DOT and Duet, so the reserve is any free executor.
+    assert office_rules.VERSION >= 26 and "DOT и Claude Duet берут резерв" not in text
+    rule = text.split("Резерв берёт любой свободный исполнитель", 1)[1]
     assert "молчание не подтверждение" in rule
     assert rule.index("невзятые входящие") < rule.index("зависшие карточки")
     assert "Живую аренду не перехватывают" in rule

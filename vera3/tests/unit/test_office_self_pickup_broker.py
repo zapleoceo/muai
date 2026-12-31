@@ -25,6 +25,7 @@ from vera_shared.office import fitness
 from vera_shared.office.dispatch import live
 from vera_shared.office.executors import broker_intake, broker_runs
 from vera_shared.office.executors.broker_returns import pickup_returns
+from vera_shared.office.pick import reserve
 from vera_shared.office.routing.grants_service import set_project_grants
 from vera_shared.room import questions, task_queue, watchdog
 from vera_shared.room.source_kind import HUMAN
@@ -84,13 +85,17 @@ async def _set_limits(db) -> None:
         await s.execute(update(OfficeExecutorRow).values(limits=[window]))
 
 
-async def test_no_new_run_with_less_than_five_percent_left(sqlite_db, pickup) -> None:
+async def test_no_new_run_with_less_than_the_reserve_left(sqlite_db, pickup) -> None:
     broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
     await _set_limits(sqlite_db)
     await open_task(sqlite_db, "t1")
     await ex.tick()
     assert broker.submitted == [] and (await _task(sqlite_db)).lease_holder is None
+    await reserve.save(4, 0)  # новый порог действует без перезапуска
+    await ex.tick()
+    await ex.tick()
+    assert len(broker.submitted) == 1
 
 
 @pytest.mark.parametrize("low", [False, True])

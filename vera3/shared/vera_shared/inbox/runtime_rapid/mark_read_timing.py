@@ -12,7 +12,7 @@ NEW = timedelta(hours=1)
 # CI keeps its deferred checks; ordinary Gmail waits on a cheap status probe.
 TRIAGE_WAITS = (0, 20, 60, 180, 600)
 ORDINARY_TRIAGE_WAITS = (5,) * 24 + (15,) * 12 + (60,) * 9 + (20,)
-# A failed run can wait hours for its incident card to be handled.
+# A checked failed run is asked about again for a day: an owner's wait on its card may pass.
 WINDOW = timedelta(hours=24)
 
 def stamp(receipt: Row) -> str:

@@ -8,16 +8,22 @@ import inspect
 from types import SimpleNamespace
 
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 from sqlalchemy import select
-from vera_mcp import room_enrollment
-from vera_mcp.auth import CLIENT_SCOPE_KEY, BearerAuthMiddleware
+from vera_mcp import pult_tools, room_enrollment
+from vera_mcp.auth import (
+    CLIENT_SCOPE_KEY,
+    REALM_SCOPE_KEY,
+    VERA_REALM,
+    BearerAuthMiddleware,
+)
 from vera_mcp.hub_delegate import HUB_AGENT_HEADER
 from vera_mcp.room_caller import collect_caller
 from vera_mcp.root_seat import (
     ROOT_SEAT_SCOPE_KEY,
     RootSeat,
     attested_session_of,
-    root_seat,
+    root_seats,
     seat_of,
 )
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
@@ -30,6 +36,7 @@ from vera_shared.room.lease_names import RegistrationConflict
 from vera_shared.room.lease_recovery import RECOVERY_AUDIT
 
 SEAT = "dot-keeper:dot:DOT"
+BOTH = SEAT + ", duet-keeper:claude-duet:Duet"
 HUB_TOKEN = "h" * 64
 DEV_TOKEN = "d" * 64
 KEEPER_TOKEN = "k" * 64
@@ -51,19 +58,34 @@ async def _audit(sqlite_db) -> list[dict]:
 
 def test_the_setting_names_the_agent_the_account_and_the_session(monkeypatch):
     monkeypatch.delenv("ROOM_ROOT_SEAT", raising=False)
-    assert root_seat() is None and seat_of("hub", "dot-keeper") is None
+    assert root_seats() == () and seat_of("hub", "dot-keeper") is None
     monkeypatch.setenv("ROOM_ROOT_SEAT", " dot-keeper : dot : DOT ")
-    assert root_seat() == RootSeat("dot-keeper", "dot", "DOT")
+    assert root_seats() == (RootSeat("dot-keeper", "dot", "DOT"),)
     assert seat_of("hub", "dot-keeper") == RootSeat("dot-keeper", "dot", "DOT")
     assert seat_of("hub", "dot") is None, "the shared account of developers is not the keeper"
     assert seat_of("dot-keeper", "dot-keeper") is None, "only a call the hub delegated counts"
 
 
-@pytest.mark.parametrize("raw", ["dot-keeper", "dot-keeper:dot", "dot-keeper:dot:", "dot:dot:DOT", "Keeper:dot:DOT",
-                                 ":dot:DOT", "dot-keeper::DOT", "dot-keeper:dot:" + "s" * 129])
-def test_a_damaged_setting_closes_the_entry(monkeypatch, raw):
+def test_two_keepers_are_independent(monkeypatch):
+    monkeypatch.setenv("ROOM_ROOT_SEAT", BOTH)
+    assert seat_of("hub", "dot-keeper") == RootSeat("dot-keeper", "dot", "DOT")
+    assert seat_of("hub", "duet-keeper") == RootSeat("duet-keeper", "claude-duet", "Duet")
+    assert seat_of("hub", "claude-duet") is None and seat_of("hub", "codex") is None
+
+
+@pytest.mark.parametrize("raw", [
+    "dot-keeper", "dot-keeper:dot", "dot-keeper:dot:", "dot:dot:DOT", "Keeper:dot:DOT", ":dot:DOT", "dot-keeper::DOT",
+    "dot-keeper:dot:" + "s" * 129,
+    SEAT + ",",  # an empty entry
+    SEAT + ",duet-keeper:claude-duet",  # one damaged entry closes the other too
+    SEAT + ",dot-keeper:claude-duet:Duet",  # one agent would keep two sessions
+    SEAT + ",other-keeper:dot:dot",  # one session would have two keepers
+    SEAT + ",dot:claude-duet:Duet",  # the shared account of developers would become a keeper
+    ",".join(f"keeper-{n}:dot:S{n}" for n in range(5)),  # more entries than the limit
+])
+def test_a_damaged_setting_closes_every_entry(monkeypatch, raw):
     monkeypatch.setenv("ROOM_ROOT_SEAT", raw)
-    assert root_seat() is None and seat_of("hub", "dot-keeper") is None
+    assert root_seats() == () and seat_of("hub", "dot-keeper") is None
 
 
 def test_only_the_middleware_value_counts():
@@ -72,7 +94,7 @@ def test_only_the_middleware_value_counts():
     assert attested_session_of(SimpleNamespace(request_context=SimpleNamespace(request=None))) is None
 
 
-async def _through(token: str, agent: str | None) -> dict:
+async def _through(token: str, agent: str | None, path: str = "/mcp") -> dict:
     seen: dict = {}
 
     async def app(scope, receive, send):
@@ -81,7 +103,7 @@ async def _through(token: str, agent: str | None) -> dict:
     headers = [(b"authorization", f"Bearer {token}".encode())]
     if agent:
         headers.append((HUB_AGENT_HEADER, agent.encode()))
-    await BearerAuthMiddleware(app)({"type": "http", "path": "/mcp", "headers": headers}, None, None)
+    await BearerAuthMiddleware(app)({"type": "http", "path": path, "headers": headers}, None, None)
     return seen
 
 
@@ -101,6 +123,38 @@ async def test_the_hub_login_of_the_keeper_becomes_the_account_with_its_session(
     monkeypatch.setenv("ROOM_ROOT_SEAT", "")
     off = await _through(HUB_TOKEN, "dot-keeper")
     assert off[CLIENT_SCOPE_KEY] == "dot-keeper" and ROOT_SEAT_SCOPE_KEY not in off
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/mcp", "/mcp/memory"])
+async def test_each_keeper_is_its_account_in_the_memory_and_the_pult_too(monkeypatch, path):
+    monkeypatch.setenv("MCP_TOKENS", f"hub:{HUB_TOKEN},codex:{DEV_TOKEN}")
+    monkeypatch.delenv("ROOM_TOKENS", raising=False)
+    monkeypatch.delenv("MCP_TOKEN", raising=False)
+    monkeypatch.setenv("HUB_DELEGATE_CLIENTS", "hub")
+    monkeypatch.setenv("ROOM_ROOT_SEAT", BOTH)
+    for agent, name, kept in (("dot-keeper", "dot", "DOT"), ("duet-keeper", "claude-duet", "Duet")):
+        seen = await _through(HUB_TOKEN, agent, path)
+        assert (seen[CLIENT_SCOPE_KEY], seen[ROOT_SEAT_SCOPE_KEY], seen[REALM_SCOPE_KEY]) == (name, kept, VERA_REALM)
+    for token, agent, name in ((HUB_TOKEN, "dot", "dot"), (HUB_TOKEN, None, "hub"), (DEV_TOKEN, "dot-keeper", "codex")):
+        seen = await _through(token, agent, path)
+        assert seen[CLIENT_SCOPE_KEY] == name and ROOT_SEAT_SCOPE_KEY not in seen, (agent, name)
+
+
+@pytest.mark.asyncio
+async def test_the_keeper_names_its_session_to_the_pult_without_a_handle(monkeypatch):
+    seen = []
+
+    def refuse(actor, payload, seat=None):
+        seen.append((actor, seat))
+        raise PermissionError
+
+    monkeypatch.setattr(pult_tools, "encode_call", refuse)
+    for ctx in (_ctx("dot", "DOT"), _ctx("dot")):
+        ctx.request_context.request.scope[REALM_SCOPE_KEY] = VERA_REALM
+        with pytest.raises(ToolError):
+            await pult_tools.pult_catalog(ctx)
+    assert seen == [("dot", {"session": "DOT"}), ("dot", None)]
 
 
 @pytest.mark.asyncio

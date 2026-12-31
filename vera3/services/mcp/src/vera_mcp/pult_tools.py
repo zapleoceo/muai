@@ -14,6 +14,7 @@ from vera_shared.room.lease_check import SEPARATOR, StaleInstance, instance_prof
 
 from vera_mcp.auth import REALM_SCOPE_KEY, VERA_REALM, client_of
 from vera_mcp.room_common import Instance
+from vera_mcp.root_seat import attested_session_of
 
 log = logging.getLogger(__name__)
 _REFUSED = "Пульт отказал в доступе."
@@ -39,6 +40,9 @@ async def _invoke(ctx: Context, payload: dict[str, Any], instance: str | None = 
         raise ToolError("Нет доступа к Пульту.")
     actor = client_of(ctx)
     seat = await _seat(actor.removeprefix("hub/"), instance) if instance else None
+    # The keeper's login through the hub already proves the session: no handle is needed to name it.
+    if seat is None and (kept := attested_session_of(ctx)):
+        seat = {"session": kept}
     try:
         data, signature = encode_call(actor, payload, seat)
     except PermissionError:

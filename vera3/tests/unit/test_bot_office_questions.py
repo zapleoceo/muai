@@ -128,7 +128,8 @@ async def test_only_direct_reply_in_owner_chat_bypasses_brain(sqlite_db, monkeyp
     monkeypatch.setattr(bot.bot, "send_message", send)
     await office.send_next(lambda h, p: bot.send_to_owner(h, p, question=True), OWNER, BOT)
     assert send.await_args.args[0] == OWNER
-    assert send.await_args.kwargs["reply_markup"].force_reply
+    assert "reply_markup" not in send.await_args.kwargs  # the chat must not open in reply mode
+    assert send.await_args.kwargs["link_preview_options"].is_disabled
     for msg in (reply(owner=1), reply(sender=44), reply(chat=2), reply(kind="group")):
         assert not await office.handle_reply(msg, OWNER, BOT)
         msg.reply.assert_not_awaited()
