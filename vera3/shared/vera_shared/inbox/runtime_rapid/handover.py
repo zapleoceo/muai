@@ -16,7 +16,7 @@ from vera_shared.inbox.answer_intent import is_no_task_answer
 from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.read_policy import NAMES, Row, channel
 from vera_shared.inbox.routing import JIRA_ONLY as JIRA_ONLY
-from vera_shared.inbox.runtime_rapid import context, handover_card, owner_question
+from vera_shared.inbox.runtime_rapid import case_links, context, handover_card, owner_question
 from vera_shared.inbox.runtime_rapid.alarm_context import (
     describe_alarm,
     describe_urgent,
@@ -36,8 +36,10 @@ from vera_shared.inbox.runtime_rapid.mark_read_gate import _PROVIDER_DONE, _rece
 from vera_shared.ingest.envelope import parse_content
 from vera_shared.office import chat_answer
 from vera_shared.office.intake_common import office_room
+from vera_shared.room.task_events import record_event
 from vera_shared.room.task_status import LIVE_STATUSES
 from vera_shared.timeutil import owner_local, utc_naive_now
+from vera_shared.voice_help.attest_state import attestation_for
 
 # Only DOT and Duet may take a card of this project (room.personal.private_recipient).
 ALARM_WINDOW = timedelta(days=1)
@@ -178,32 +180,45 @@ async def outcome(db: AsyncSession, ticket: Row, row: Row, result: Row, route: s
 
 
 async def open_repeat(db: AsyncSession, row: Row) -> Task | None:
-    """An open card «Нужно решение» about the same words in the same chat, locked. None: this is not a repeat.
-
-    The rule of a repeated notice (`_talk` and `_text`): the same dialog and the same words. A bare attachment is
-    never a repeat. The newest cards are looked at first. A card closed while it was being locked is not joined:
-    the lock reads it again (`populate_existing`) and its status is checked once more."""
+    """Lock a live card with identical words or a confirmed reply edge in the same participant scope."""
     text = _text(row)
     if not text:
         return None
-    talk, own = _talk(row), f"vera-inbox-{row['id']}"
+    own = f"vera-inbox-{row['id']}"
     cards = await db.scalars(select(Task).where(
         Task.room == office_room(), Task.task_id.startswith("vera-inbox-"), Task.task_id != own,
         Task.status.in_(LIVE_STATUSES), Task.title.startswith(handover_card._TITLES[OWNER] + " · "),
         Task.created_at >= utc_naive_now() - REPEAT_WINDOW).order_by(Task.created_at.desc()).limit(REPEAT_CARDS))
     for card in list(cards):
-        ident = next((ref.get("ref") for ref in card.refs or [] if isinstance(ref, dict) and ref.get("kind") == "event"),
-                     None)
-        event = await db.get(EventRow, int(ident)) if str(ident or "").isdigit() else None
-        if event is None or event.source != row.get("source"):
-            continue
-        earlier = {"id": event.id, "source": event.source, "account": event.account, "meta": event.metadata_ or {},
-                   "content": event.content_text}
-        if _talk(earlier) == talk and _text(earlier) == text:
-            locked = await db.get(Task, (card.room, card.task_id), with_for_update=True, populate_existing=True)
-            if locked is not None and locked.status in LIVE_STATUSES:
-                return locked
+        for ref in card.refs or []:
+            ident = ref.get("ref") if isinstance(ref, dict) and ref.get("kind") == "event" else None
+            event = await db.get(EventRow, int(ident)) if str(ident or "").isdigit() else None
+            if event is None or event.source != row.get("source"):
+                continue
+            earlier = {"id": event.id, "source": event.source, "account": event.account,
+                       "meta": event.metadata_ or {}, "content": event.content_text,
+                       "triage": event.triage_metadata or {}}
+            same = case_links.same_scope(earlier, row)
+            if same and (_text(earlier) == text or case_links.reply_link(earlier, row)):
+                locked = await db.get(Task, (card.room, card.task_id), with_for_update=True, populate_existing=True)
+                if (locked is not None and locked.status in LIVE_STATUSES
+                        and not await attestation_for(db, locked.room, locked.task_id)):
+                    await link_repeat(db, locked, row)
+                    return locked
     return None
+
+
+async def link_repeat(db: AsyncSession, task: Task, row: Row) -> None:
+    """Preserve every source without replacing a coordinator's current instructions."""
+    ident = str(row["id"])
+    if any(ref.get("kind") == "event" and str(ref.get("ref")) == ident for ref in task.refs or []):
+        return
+    task.refs = [*(task.refs or []), {"kind": "event", "ref": ident}]
+    await record_event(
+        db, room=task.room, task_id=task.task_id, kind="metadata_updated", agent="office_dashboard",
+        source_kind="service", text="Контекст темы дополнен",
+        data={"event_id": row["id"]},
+    )
 
 
 async def open_card(db: AsyncSession, row: Row, result: Row, kind: str) -> str:
