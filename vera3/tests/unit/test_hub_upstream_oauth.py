@@ -44,11 +44,16 @@ async def test_meta_ads_oauth_requests_only_read_permissions():
                     "token_endpoint": "https://graph.facebook.com/v27.0/oauth/access_token",
                     "registration_endpoint": registration, "token_endpoint_auth_methods_supported": ["none"],
                     "code_challenge_methods_supported": ["S256"],
+                    "grant_types_supported": ["authorization_code"],
                     "scopes_supported": ["ads_management", "ads_read", "business_management", "ads_mcp_management"],
                 })
             case url if url == registration:
                 assert request.method == "POST"
-                assert json.loads(request.content)["scope"] == "ads_mcp_management ads_read"
+                form = json.loads(request.content)
+                assert form["scope"] == "ads_mcp_management ads_read"
+                assert form["grant_types"] == ["authorization_code"]
+                assert form["response_types"] == ["code"]
+                assert form["token_endpoint_auth_method"] == "none"
                 return httpx.Response(201, json={"client_id": "test-public-client"})
             case _:
                 pytest.fail(f"Unexpected OAuth request: {request.method} {request.url}")
@@ -59,6 +64,32 @@ async def test_meta_ads_oauth_requests_only_read_permissions():
     params = httpx.URL(oauth.authorize_url(server, client, "state", "verifier")).params
     assert params["scope"] == "ads_mcp_management ads_read"
     assert params["resource"] == resource
+    assert params["code_challenge_method"] == "S256"
+    assert client["method"] == "none" and client["secret"] == ""
+
+
+@pytest.mark.parametrize("metadata", [
+    {},
+    {"grant_types_supported": None},
+    {"grant_types_supported": ["refresh_token", "client_credentials", "authorization_code"]},
+])
+async def test_registration_retains_refresh_for_other_compatible_metadata(metadata: dict) -> None:
+    fake = FakeOAuth()
+    fake.meta.update(metadata)
+    async with fake.client() as http:
+        server = await oauth.discover(http, URL)
+        await oauth.register_client(http, server, "https://vera.example/callback")
+    assert fake.registered[0]["grant_types"] == ["authorization_code", "refresh_token"]
+
+
+@pytest.mark.parametrize("grants", [[], ["refresh_token"], ["client_credentials", "implicit"]])
+async def test_discovery_rejects_an_explicit_array_without_authorization_code(grants: list[str]) -> None:
+    fake = FakeOAuth()
+    fake.meta["grant_types_supported"] = grants
+    async with fake.client() as http:
+        with pytest.raises(oauth.OAuthError, match="unsupported"):
+            await oauth.discover(http, URL)
+    assert fake.registered == []
 
 
 @pytest.fixture

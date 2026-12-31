@@ -19,6 +19,7 @@ EARLY_S = 120
 CLIENT_NAME = "Vera MCP hub"
 # порядок выбора: у клиента с секретом сервер сообщает срок регистрации
 _METHODS = ("client_secret_basic", "client_secret_post", "none")
+_REGISTRATION_GRANTS = ("authorization_code", "refresh_token")
 _TEMPORARY = {"temporarily_unavailable", "server_error", "slow_down"}
 META_ADS_URL = "https://mcp.facebook.com/ads"
 META_ADS_ISSUER = "https://www.facebook.com/ads"
@@ -45,6 +46,7 @@ class AuthServer:
     scopes: tuple[str, ...] = ()
     resource: str = ""
     iss_required: bool = False
+    registration_grants: tuple[str, ...] = _REGISTRATION_GRANTS
 
 
 def _json(response: httpx.Response) -> dict[str, Any]:
@@ -109,6 +111,12 @@ async def discover(http: httpx.AsyncClient, url: str) -> AuthServer:
     method = next((m for m in _METHODS if m in offered), None)
     if method is None or "S256" not in _strings(meta.get("code_challenge_methods_supported")):
         raise OAuthError("unsupported")
+    grants = _REGISTRATION_GRANTS
+    if isinstance(advertised := meta.get("grant_types_supported"), list):
+        supported = _strings(advertised)
+        grants = tuple(grant for grant in _REGISTRATION_GRANTS if grant in supported)
+        if "authorization_code" not in grants:
+            raise OAuthError("unsupported", stage="discovery")
     scopes = _strings(meta.get("scopes_supported")) or _strings(protected.get("scopes_supported"))
     if parts.hostname == "mcp.facebook.com" and path == "/ads":
         if issuer.rstrip("/") != META_ADS_ISSUER or resource.rstrip("/") != META_ADS_URL:
@@ -122,6 +130,7 @@ async def discover(http: httpx.AsyncClient, url: str) -> AuthServer:
         registration_endpoint=_https(meta.get("registration_endpoint")), auth_method=method,
         scopes=scopes,
         resource=resource,
+        registration_grants=grants,
         iss_required=meta.get("authorization_response_iss_parameter_supported") is True)
 
 
@@ -129,7 +138,7 @@ async def register_client(http: httpx.AsyncClient, server: AuthServer,
                           redirect_uri: str) -> dict[str, Any]:
     body: dict[str, Any] = {
         "client_name": CLIENT_NAME, "redirect_uris": [redirect_uri],
-        "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+        "grant_types": list(server.registration_grants), "response_types": ["code"],
         "token_endpoint_auth_method": server.auth_method}
     if server.scopes:
         body["scope"] = " ".join(server.scopes)

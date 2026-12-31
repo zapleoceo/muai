@@ -88,8 +88,10 @@ async def vera_hub_login(body: LoginBody, request: Request) -> dict[str, str]:
             if not oauth.client_fits(client, server, back):
                 client = await oauth.register_client(http, server, back)
         state, verifier = f"{row.id}.{secrets.token_urlsafe(32)}", secrets.token_urlsafe(48)
+        server_state = asdict(server)
+        server_state.pop("registration_grants")  # Registration is complete; keep older callback workers compatible.
         pending = {"state": _digest(state), "verifier": verifier, "sid": request.state.console_sid,
-                   "at": int(time.time()), "url": row.url, "server": asdict(server)}
+                   "at": int(time.time()), "url": row.url, "server": server_state}
         saved = await _store(name, generation, {"client": client, "pending": pending})
     except HubKeyMissing as error:
         raise HTTPException(503, "Ключ шифрования хаба не настроен") from error
