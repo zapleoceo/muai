@@ -41,6 +41,7 @@ from vera_shared.token_lists import (
 
 from vera_mcp.hub_delegate import delegated_client, hub_clients
 from vera_mcp.room_source_kind import static_source_kind
+from vera_mcp.root_seat import ROOT_SEAT_SCOPE_KEY, seat_of
 
 log = logging.getLogger(__name__)
 
@@ -274,7 +275,12 @@ class BearerAuthMiddleware:
         # если env сменили на лету — побеждает узкий мир комнаты, не личная память.
         headers = scope.get("headers", [])
         if room_client is not None:
-            scope[CLIENT_SCOPE_KEY] = delegated_client(room_client, headers)
+            name = delegated_client(room_client, headers)
+            # The dedicated agent of the hub is the keeper of one session: it works as that account.
+            seat = seat_of(room_client, name)
+            if seat is not None:
+                name, scope[ROOT_SEAT_SCOPE_KEY] = seat.principal, seat.session
+            scope[CLIENT_SCOPE_KEY] = name
             scope[REALM_SCOPE_KEY] = ROOM_REALM
         else:
             scope[CLIENT_SCOPE_KEY] = delegated_client(client or DEFAULT_CLIENT, headers)

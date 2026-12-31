@@ -30,10 +30,12 @@ from vera_shared.office.executors.broker_lease import lease_held, release_run
 from vera_shared.office.executors.broker_model import (
     NOT_ALLOWED,
     AstraUnavailable,
+    ModelsBusy,
     pick_codex,
     pick_model,
     unsafe_replay,
 )
+from vera_shared.office.executors.broker_model_limits import busy_models
 from vera_shared.office.executors.broker_port import (
     MAX_CONFLICTS,
     BrokerJobs,
@@ -192,6 +194,8 @@ async def _place(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, run: Act
             return await _place(who, w, broker, run, replace(req, session_id=None), allow_fallback)
         if not allow_fallback or exc.code != "not_allowed" or run.pick is None or req.model == w.model:
             raise
+        if w.model in await busy_models(w, run.room, run.task_id):
+            raise
     run.pick = replace(run.pick, launched=w.model, why=NOT_ALLOWED)
     run.request = replace(req, model=w.model)
     await journal(who, run, "submitting")
@@ -262,7 +266,7 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
             capability=w.capability, account_id=w.account_id, project_key=project,
             task_id=task.task_id, prompt="\n\n".join(p for p in parts if p),
             idempotency_key=run.key, model=run.pick.launched,
-            wall_timeout_s=w.wall_timeout_s, idle_timeout_s=w.idle_timeout_s, effort=w.effort,
+            wall_timeout_s=w.wall_timeout_s, idle_timeout_s=w.wall_timeout_s,  # тишина прогон не обрывает
             publish_message=publish_message(task.task_id),
             base_branch=run.rework.branch if run.rework else None,
             base_sha=run.rework.sha if run.rework else None,
@@ -276,6 +280,9 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
         await journal(who, run, "submitting")
         placed = True
         run.run_id = await _place(who, w, broker, run, run.request, allow_fallback=prior is None and not strict)
+    except ModelsBusy as exc:  # место заняли между взятием карточки и постановкой
+        await release_run(who, run, "open", f"checkpoint: {exc}", "busy")
+        return "no_room", None
     except (StaleLease, TaskNotFound) as exc:
         await _lost(who, run, exc, placed)
         return "lost", None
