@@ -4,7 +4,22 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import urlsplit
 
+from vera_shared import outgoing_editor, outgoing_format
 from vera_shared.threads.api import ThreadsAPI, ThreadsError
+
+
+def prepare_text(text: str, *, reply: bool, locked: bool = False) -> str:
+    try:
+        outgoing_format.require_linkless(text)
+        prepared = text if locked else outgoing_editor.prepare(
+            text, channel="threads", audience="public", purpose="reply" if reply else "post")
+        if prepared != text:
+            outgoing_format.require_linkless(prepared)
+    except ValueError:
+        raise ThreadsError("Подготовьте текст Threads без ссылок. У этого инструмента нет поля для адреса.") from None
+    if not prepared.strip():
+        raise ThreadsError("Подготовьте непустой текст Threads")
+    return prepared
 
 
 def _image(value: Any) -> str:
@@ -16,7 +31,7 @@ def _image(value: Any) -> str:
     return value
 
 
-async def publish(api: ThreadsAPI, token: str, args: dict[str, Any]) -> dict[str, Any]:
+async def publish(api: ThreadsAPI, token: str, args: dict[str, Any], *, locked: bool = False) -> dict[str, Any]:
     text, images, reply = args.get("text", ""), args.get("images", []), args.get("reply_to_id")
     if not isinstance(text, str) or not isinstance(images, list):
         raise ThreadsError("text must be a string and images an array")
@@ -25,6 +40,8 @@ async def publish(api: ThreadsAPI, token: str, args: dict[str, Any]) -> dict[str
         raise ThreadsError("Supply text or images")
     if reply is not None and (not isinstance(reply, str) or not reply.isdigit()):
         raise ThreadsError("reply_to_id must be a numeric post ID")
+    if text:
+        text = prepare_text(text, reply=bool(reply), locked=locked)
     values: dict[str, Any] = {"text": text, "media_type": "TEXT"}
     if reply:
         values["reply_to_id"] = reply

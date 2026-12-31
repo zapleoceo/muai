@@ -55,6 +55,7 @@ class AssignmentView(BaseModel):
     tool: str | None = None
     reason: str | None = None
     result: str | None = None
+    result_parts: list[tuple[str, str | None]] | None = None
     error: str | None = None
 
 

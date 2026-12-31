@@ -66,8 +66,9 @@ async def serve(connector: StdioTools) -> None:
         reply = await connector.handle(msg)
         if reply is not None:
             async with lock:
-                sys.stdout.write(encode_line(reply))
-                sys.stdout.flush()
+                # MCP uses UTF-8 even when the Windows pipe defaults to a legacy code page.
+                sys.stdout.buffer.write(encode_line(reply).encode("utf-8"))
+                sys.stdout.buffer.flush()
 
     while line := await asyncio.to_thread(sys.stdin.readline):
         try:

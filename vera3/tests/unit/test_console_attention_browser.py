@@ -132,3 +132,26 @@ async def test_phone_section_list_shows_counts(served, chromium):
     assert await option.text_content() == "Задачи · 3 вопроса, 2 блокировки"
     assert await browser.no_sideways_scroll(page)
     await browser.shot(page, "375-attention-menu")
+
+
+async def test_signals_within_the_pause_become_one_read_at_its_end(served, chromium):
+    """Десяток событий подряд: первое чтение сразу, второе одно, в конце паузы, и оно видит последнее изменение."""
+    page = await open_with(chromium, served, 1280, {"body": sections()})
+    await page.locator("#dock [data-id='office']").wait_for()
+    seen = await page.evaluate("""async () => {
+      const {store} = await import(new URL('store.js', document.querySelector('script[type=module]').src));
+      const rest = ms => new Promise(done => setTimeout(done, ms));
+      let now = 0, reads = 0;
+      store.define('paused-test', {topics: ['paused-test'], pauseMs: 400, keyOf: () => '',
+        load: async () => { reads += 1; return {meta: now}; }});
+      store.subscribe('paused-test', () => {});
+      await store.current('paused-test');
+      await rest(450);
+      for (now = 1; now < 10; now += 1) store.topic('paused-test', now);
+      now = 9;
+      await rest(100);
+      const during = reads;
+      await rest(700);
+      return [during, reads, store.get('paused-test').meta];
+    }""")
+    assert seen == [2, 3, 9]

@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vera_shared import outgoing_editor
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Document
 from vera_shared.llm import prompt_history as history
@@ -27,9 +28,10 @@ from vera_shared.redact_view import redact_view
 KIND = "broker_agent_prompt"
 ROLE_KIND = "broker_employee_prompt"
 INHERIT = "inherit"  # an ordinary edit keeps the template its text came from
-TEMPLATES = {**CORE, **DASHBOARD, **GRAPH, **SEARCH}
+TEMPLATES = {**CORE, **DASHBOARD, **GRAPH, **SEARCH, outgoing_editor.AGENT: outgoing_editor.STYLE}
 # Stable agent id -> display name, accounting workflow, explicitly selected queue.
 CATALOG = {
+    outgoing_editor.AGENT: ("Редактура исходящих сообщений", "office.editor", None),
     "nightly-analyst": ("Ночной анализ замечаний", "office.nightly", "agent.office.nightly"),
     "draft": ("Составление и редактирование текста", "office.draft", None),
     "choose-tool": ("Выбор инструмента", "office.tool-choice", None),
@@ -214,12 +216,17 @@ async def get_agent(agent: str, *, runtime: bool = False) -> dict:
             row = await db.get(Document, (KIND, agent))
             return _entry(agent, row.body if row else None)
         role = ROLE_BY_TOOL[agent]
-        # Read both revisions in one statement, including where tool and role share an id.
-        rows = await db.execute(select(Document.kind, Document.body).where(
-            ((Document.kind == KIND) & (Document.id == agent))
+        # Include the current editorial style in the same snapshot as the role and tool.
+        keys = (agent, outgoing_editor.AGENT) if agent in outgoing_editor.EMBED else (agent,)
+        rows = await db.execute(select(Document.kind, Document.id, Document.body).where(
+            ((Document.kind == KIND) & Document.id.in_(keys))
             | ((Document.kind == ROLE_KIND) & (Document.id == role))))
-        by_kind = dict(rows.all())
-    entry = _runtime(_entry(agent, by_kind.get(KIND)), _role(role, by_kind.get(ROLE_KIND)))
+        stored = {(kind, key): body for kind, key, body in rows}
+    entry = _runtime(_entry(agent, stored.get((KIND, agent))), _role(role, stored.get((ROLE_KIND, role))))
+    if agent in outgoing_editor.EMBED:
+        editor = stored.get((KIND, outgoing_editor.AGENT))
+        entry["editor_style"] = editor["prompt"] if editor else outgoing_editor.STYLE
+        entry["editor_version"] = editor["version"] if editor else 0
     if generation == _generation:
         _runtime_cache[agent] = (time.monotonic(), entry)
     return {**entry, "fields": list(entry["fields"])}
@@ -308,6 +315,21 @@ async def prepare_payload(agent: str, payload: dict, *,
         raise ValueError("A non-empty user task is required")
     entry = await get_agent(agent, runtime=True)
     labels = dict(payload.get("labels") or {})
+    labels.pop("editor_version", None)
+    first = messages[0].get("content")
+    if (agent in outgoing_editor.EMBED and not payload.get("response_format")
+            and isinstance(first, str) and messages[0].get("role") == "system"):
+        default = outgoing_editor.EMBED[agent]
+        marker = outgoing_editor.STYLE + " " + outgoing_editor.BOUNDARY
+        if default or marker in first:
+            style = entry["editor_style"]
+            if redact_input:
+                style = redact_view(style)
+            content = first if marker in first else first + "\n\n" + default
+            content = content.replace(marker, style + " " + outgoing_editor.BOUNDARY, 1)
+            messages = [{**messages[0], "content": MaskedText(content) if isinstance(first, MaskedText) else content},
+                        *messages[1:]]
+            labels["editor_version"] = str(entry["editor_version"])
     labels["prompt_version"] = str(entry["version"])
     labels["employee"] = entry["employee"]
     labels["employee_version"] = str(entry["employee_version"])

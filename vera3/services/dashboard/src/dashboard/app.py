@@ -7,6 +7,7 @@ bootstrap, favicon serving, and mounting every router.
 from __future__ import annotations
 
 import asyncio
+import gc
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -49,6 +50,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # PULT_LOOPS=service — циклы ведёт vera3-pult-worker
     loops = Owner(lambda: background.specs(app.state.bybit_wake)) if background.runs_in_console() else None
     recovery = asyncio.create_task(assignments.recovery_loop(), name="assignment-recovery")
+    # Загруженный код и модели живут до остановки. Без этого полная сборка мусора обходит их при каждом
+    # десятке чтений и держит поток сотни миллисекунд.
+    gc.collect()
+    gc.freeze()
     try:
         yield
     finally:

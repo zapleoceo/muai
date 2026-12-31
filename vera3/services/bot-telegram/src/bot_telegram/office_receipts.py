@@ -32,6 +32,8 @@ from vera_shared.voice_help.send_policy import (
     stamp,
 )
 
+from bot_telegram.office_links import incoming_message
+
 KIND = DELIVERY
 REPLY = "office_tg_reply"
 HEADER = "Вопрос Офиса №"
@@ -101,13 +103,8 @@ async def claim_incoming(db: AsyncSession, now: str) -> Delivery | None:
     item.body = {**item.body, **carried(item)}
     note = REPEAT_NOTE if item.body.get(REPEATED) else ""
     channel = {"gmail": "Gmail", "telegram": "Telegram", "whatsapp": "WhatsApp", "zalo": "Zalo"}[event.source]
-    link = source_link(event)
-    origin = f"Сообщение в Пульте — https://my.zapleo.com/#event:{ident}"
-    if link:
-        origin = f"Письмо в Gmail — {link}" if channel == "Gmail" else f"Сообщение в Telegram — {link}"
-    return reserve(item, f"{channel}\n{note}{summary}\n{prompt}\n\n{origin}\n"
-                   f"Вопрос в Пульте — https://my.zapleo.com/#inbox:{ident}\n"
-                   "Ответьте на это сообщение.")
+    html, plain, visible = incoming_message(channel, f"{note}{summary}\n{prompt}", ident, source_link(event))
+    return reserve(item, plain, html=html, visible=visible)
 
 
 async def _link(db: AsyncSession, item: Item, key: str, mid: int) -> None:
@@ -173,8 +170,8 @@ async def settle_unclear(now: datetime) -> None:
 async def recover(key: str, original: str) -> None:
     """A direct reply to the exact message sent by our bot proves ambiguous delivery."""
     match = re.match(rf"({HEADER}|{INCOMING})([1-9][0-9]{{0,18}}) · ", original)
-    if not match and original.partition("\n")[0] in {"Gmail", "Telegram", "WhatsApp"}:
-        match = re.search(r"\n(Вопрос в Пульте — )https://my\.zapleo\.com/#inbox:([1-9]\d{0,18})"
+    if not match and original.partition("\n")[0] in {"Gmail", "Telegram", "WhatsApp", "Zalo"}:
+        match = re.search(r"\n(Вопрос в Пульте (?:— https://my\.zapleo\.com/#inbox:|№))([1-9]\d{0,18})"
                           r"\nОтветьте на это сообщение\.\Z", original)
     if not match:
         return

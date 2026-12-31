@@ -16,6 +16,7 @@ from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTas
 from vera_shared.room import questions, task_progress, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.owner_actions import pause_by_owner
+from vera_shared.room.owner_block import BY_OWNER, pause_state
 from vera_shared.room.owner_task_actions import cancel_by_owner, snooze_by_owner
 from vera_shared.timeutil import utc_naive_now
 
@@ -58,16 +59,29 @@ async def test_owner_decisions_are_not_agent_timeouts(sqlite_db):
         row.waiting_decision_owner = "owner"  # no actual owner question or pause
         planning = await db.get(RoomTaskRow, ("main", "review"))
         planning.waiting_until = utc_naive_now() + timedelta(minutes=30)
+        paused = await db.get(RoomTaskRow, ("main", "paused"))
+        paused.auto_pickup = False
+        before_pause = (paused.status, paused.lease_holder, paused.lease_until,
+                        paused.fencing_token, paused.auto_pickup)
     now = utc_naive_now() + timedelta(minutes=4)
     assert await pm.reconcile_office(now) == ["agent"]
     assert not await pm.reconcile_office(now)
     after = set(await pm.reconcile_office(now + timedelta(hours=2)))
-    # The owner's wait, pause and question ran out meanwhile: those cards went back to the queue by themselves.
+    # A finite wait can expire; an explicit owner pause still requires an owner decision.
     assert after == {"later", "review"}
     async with get_session() as db:
-        for key in ("agent", "ask", "paused"):
+        for key in ("agent", "ask"):
             row = await db.get(RoomTaskRow, ("main", key))
             assert row.status == "open" and not row.lease_holder and not row.waiting_decision_owner
+        paused = await db.get(RoomTaskRow, ("main", "paused"))
+        assert (paused.status, paused.lease_holder, paused.lease_until,
+                paused.fencing_token, paused.auto_pickup) == before_pause
+        assert (await pause_state(db, "main", "paused"))[BY_OWNER]
+        assert not list(await db.scalars(select(RoomTaskEventRow).where(
+            RoomTaskEventRow.task_id == "paused",
+            RoomTaskEventRow.kind.in_(("resumed", "watchdog_action", "lease_expired", "handoff_offer")),
+        )))
+        assert not list(await db.scalars(select(RoomMessageRow).where(RoomMessageRow.task_id == "paused")))
 
 
 async def test_unassigned_expired_and_failed_signal_retry(sqlite_db, monkeypatch):

@@ -8,12 +8,13 @@ import logging
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.telegram_send import classify_send_error
 from vera_shared.timeutil import utc_naive_now
+from vera_shared.voice_help.chat_echo import visible_text
 from vera_shared.voice_help.delivery_claim import claim, settle
 from vera_shared.voice_help.owner_notice import queue_notice
 from vera_shared.voice_help.sent_echo import remember_sent
 
 from bot_telegram.brain import BrainAnswer
-from bot_telegram.formatting import format_reply, plain_fallback
+from bot_telegram.formatting import format_reply
 
 log = logging.getLogger(__name__)
 
@@ -29,7 +30,8 @@ async def deliver_answer(send, row: VoiceCommandRow, answer: BrainAnswer) -> int
     if row.help_state:
         # The executor owns help finals even before accepting a handoff.
         return None
-    now, plain = utc_naive_now(), plain_fallback(answer.raw, answer.provider)
+    html = format_reply(answer.raw, answer.provider, answer.cost_usd, answer.n_results, answer.n_history)
+    now, plain = utc_naive_now(), visible_text(html)
     lost = await claim(row.command_id, "brain", now)
     if lost is not None:
         if lost["owner"] == "brain" and lost["state"] in ("claimed", "unknown"):
@@ -39,7 +41,6 @@ async def deliver_answer(send, row: VoiceCommandRow, answer: BrainAnswer) -> int
         log.info("voice-worker: %s — заявка у %s (%s), ответ мозга не шлю",
                  row.command_id, lost["owner"], lost["state"])
         return None
-    html = format_reply(answer.raw, answer.provider, answer.cost_usd, answer.n_results, answer.n_history)
     await remember_sent(row.command_id, html, plain, now)
     try:
         msg_id = await send(html, plain)

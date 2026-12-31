@@ -6,6 +6,13 @@ import { knownName } from "../names.js";
 const POLL_MS = 4000;
 const STATES = {running:["Выполняется","accent"],done:["Готово","good"],failed:["Не выполнено","critical"]};
 
+function resultPart([words, href]) {
+  if (!href || !URL.canParse(href)) return words;
+  const url = new URL(href);
+  if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) return words;
+  return h("a", {href, target:"_blank", rel:"noopener noreferrer"}, words);
+}
+
 /** roles — реестр должностей для названий; onfail(id) — поручение закончилось неудачей. */
 export function assignmentLog(roles, onfail) {
   const list = h("div", {class:"stack","aria-live":"polite"}), status = h("div", {role:"status",class:"role-note"});
@@ -26,7 +33,7 @@ export function assignmentLog(roles, onfail) {
       box("stack",sub(stamp(row.at)+(row.by ? " · поручил агент "+(knownName(row.by) || row.by) : "")),
         sub(row.task),
         row.state==="done" && sub(row.reason || "Причина выбора не записана"),
-        row.state==="done" && h("p",{},row.result || "Ответ без текста"),
+        row.state==="done" && h("p",{},...(row.result_parts?.map(resultPart) || [row.result || "Ответ без текста"])),
         row.state==="failed" && h("p",{},row.error)));
   }
   function paint(next) {

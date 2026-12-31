@@ -302,6 +302,10 @@ it's unit-testable (`tests/unit/test_db_engine.py`) without needing a
 real Postgres connection — the branch that calls it is skipped entirely
 for SQLite, which is what the test suite runs on.
 
+`pool_pre_ping` выключен: он проверял каждую выдачу, а это BEGIN, запрос и ROLLBACK, половина обменов с базой у
+короткого чтения. `_ping_idle` проверяет только соединение, которое простаивало `PING_IDLE_S` (5 с) или уже закрыто.
+У Пульта пул 10 + 0 вместо 3 + 7: предел тот же, но при каждом открытии экрана соединения не создаются заново.
+
 ## Сроки запросов к Postgres
 
 Каждое соединение `init_engine` получает сроки через `server_settings` asyncpg

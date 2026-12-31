@@ -19,6 +19,7 @@ from aiogram.types import (
     Message,
     ReplyParameters,
 )
+from vera_shared.office.chat_answer import question as needs_verification
 from vera_shared.office.dispatch import live as office_dispatch
 from vera_shared.office.dispatch.mode import dispatch_mode
 from vera_shared.office.dispatch.wiring import pick_router
@@ -27,6 +28,7 @@ from vera_shared.telegram_react import settings as react_settings
 
 from bot_telegram import (
     architecture_approval,
+    chat_answer,
     dispatcher,
     duet_approval,
     office_alarms,
@@ -130,6 +132,9 @@ async def on_message(message: Message):
 
     # Сохраняем вопрос Димы как событие (попадёт в триаж/embed/search)
     private = message.chat.type == "private" and chat_id == OWNER_ID
+    if private and message.forward_origin is None and needs_verification(query):
+        await chat_answer.begin(message, query)
+        return
     original = message.reply_to_message
     await save_event(chat_id, message.message_id, "user", query,
                      sender_id=user_id, occurred_at=message.date, private=private,
@@ -155,9 +160,8 @@ async def on_message(message: Message):
             # case юникода/лимитов) — шлём без всякого форматирования,
             # чтобы Дима гарантированно получил ответ, а не тишину.
             log.warning("HTML reply rejected by Telegram (%s) — plain fallback", e)
-            sent = await placeholder.edit_text(
-                plain_fallback(raw_answer, provider), parse_mode=None,
-            )
+            text, options = plain_fallback(reply_text)
+            sent = await placeholder.edit_text(text, parse_mode=None, **options)
 
         # Сохраняем ответ Веры тоже как событие (сырой текст, без escape)
         reply_msg_id = sent.message_id if hasattr(sent, "message_id") else placeholder.message_id
@@ -172,10 +176,12 @@ async def on_message(message: Message):
 
 
 async def send_to_owner(html: str, plain: str, *, question: bool = False, preview: bool = True,
-                        reply_to: int | None = None) -> int:
+                        reply_to: int | None = None, edit_id: int | None = None) -> int:
     """Единственный путь, которым бот пишет первым, — и только владельцу."""
     if OWNER_ID == 0:
         raise RuntimeError("OWNER_TELEGRAM_ID not set — refusing to send")
+    if edit_id and reply_to:
+        return await chat_answer.verified(bot, OWNER_ID, edit_id, reply_to, html, plain)
     options: dict[str, Any] = {}
     if reply_to:
         options["reply_parameters"] = ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)
@@ -187,7 +193,8 @@ async def send_to_owner(html: str, plain: str, *, question: bool = False, previe
         sent = await bot.send_message(OWNER_ID, html, **options)
     except TelegramBadRequest as e:
         log.warning("HTML message rejected by Telegram (%s) — plain fallback", type(e).__name__)
-        sent = await bot.send_message(OWNER_ID, plain, parse_mode=None, **options)
+        text, links = plain_fallback(html)
+        sent = await bot.send_message(OWNER_ID, text if links else plain, parse_mode=None, **options, **links)
     return sent.message_id
 
 

@@ -72,7 +72,9 @@ async def test_hello_with_an_unknown_model_leads_to_work_and_is_shown_as_unknown
         assert reg.model["declared"] == "unknown" and OAUTH_CLIENT_KEY not in inst.client_info
         [row] = await registrations(db, utc_naive_now())
         assert row.configured_model == WORDS and "model" in agents_screen.missing_passport(row)
-        shown = executor_passports._view(inst.principal, inst.label, "Visit", inst.client_info, reg)
+        shown = executor_passports._view(SimpleNamespace(
+            principal=inst.principal, label=inst.label, session="Visit", stated=inst.client_info.get("executor_model"),
+            model=reg.model, hardware=reg.hardware, machine=reg.machine))
         assert shown.model == WORDS
 
 

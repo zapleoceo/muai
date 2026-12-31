@@ -449,9 +449,8 @@ async def test_inbox_lists_cut_long_text_after_the_mask(sqlite_db):
 def _count_masks(monkeypatch) -> list[str]:
     """Тексты, прошедшие через `redact_view`, каким бы именем её ни вызвали."""
     calls = []
-    first = redact_view_module.redact_passwords
-    monkeypatch.setattr(redact_view_module, "redact_passwords",
-                        lambda text, mask: calls.append(text) or first(text, mask))
+    first = redact_view_module._fold  # один раз на каждый непустой текст, даже без опорных слов
+    monkeypatch.setattr(redact_view_module, "_fold", lambda text: calls.append(text) or first(text))
     return calls
 
 

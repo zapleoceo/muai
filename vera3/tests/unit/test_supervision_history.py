@@ -27,6 +27,7 @@ from supervision_kit import (
 )
 from vera_shared.db import engine as engine_mod
 from vera_shared.room.attention import Attention
+from vera_shared.room.owner_block import BY_OWNER, pause_state
 
 WORKER = "office-qa"  # the author of the records of the removed code review
 
@@ -81,9 +82,12 @@ async def test_decisions_do_not_change(sqlite_db, monkeypatch) -> None:
     assert made["taken"][:2] == FIRST
     warned = {key for key, *_ in made["events"]}
     assert {"wait", "waited", "question", "block", "again", "known", "review"} <= warned
-    assert "paused" in warned and "old" not in warned
+    assert "paused" not in warned and "old" not in warned
+    assert all(message[0] != "paused" for message in made["messages"])
     states = {row[0]: row[1] for row in made["cards"]}
-    assert states["paused"] == states["question"] == "open"
+    assert states["paused"] == "blocked" and states["question"] == "open"
+    async with engine_mod.get_session() as db:
+        assert (await pause_state(db, "main", "paused"))[BY_OWNER]
 
 
 @pytest.mark.parametrize("seed", range(4))

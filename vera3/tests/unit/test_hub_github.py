@@ -279,13 +279,17 @@ async def test_duet_and_dot_use_github_through_hub(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_stdio_process_speaks_mcp_without_token():
-    boot = f"import sys; sys.path.insert(0, {str(SRC)!r}); from vera_hub.github_mcp import main; main()"
+    shared = Path(__file__).resolve().parents[2] / "shared"
+    boot = f"import sys; sys.path[:0] = [{str(SRC)!r}, {str(shared)!r}]; from vera_hub.github_mcp import main; main()"
     windows = {k: os.environ[k] for k in ("SYSTEMROOT",) if k in os.environ}
+    windows["PYTHONIOENCODING"] = "cp1252"
     # одной строкой, как легко вписать в форму хаба: коннектор всё равно должен подняться
     client = StdioUpstream([sys.executable, "-c", boot, f"{DELETE_FLAG} vera-hub-probe"], windows)
     try:
-        tools = (await client.request("tools/list", {}))["tools"]
+        tools = (await asyncio.wait_for(client.request("tools/list", {}), timeout=10))["tools"]
         assert {t["name"] for t in tools} == {t.name for t in READ_TOOLS + WRITE_TOOLS}
+        comment = next(t for t in tools if t["name"] == "issue_comment")
+        assert "До согласования" in comment["inputSchema"]["properties"]["body"]["description"]
         result = await client.request("tools/call", {"name": "repos_list", "arguments": {}})
         assert result["isError"] and TOKEN_ENV in result["content"][0]["text"]
         broken = await client.request("tools/call", {"name": "repo_get",

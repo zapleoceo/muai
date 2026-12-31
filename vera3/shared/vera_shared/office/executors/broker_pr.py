@@ -76,16 +76,33 @@ def _pr_url(item: Any) -> str | None:
     return url if isinstance(url, str) and url.startswith("https://") else None
 
 
-async def _find_open(client: httpx.AsyncClient, repo: str, branch: str) -> str | None:
+async def _find_open(client: httpx.AsyncClient, repo: str, branch: str) -> PullRequest:
     r = await client.get(f"{API}/repos/{repo}/pulls",
                          params={"state": "open", "head": f"{repo.split('/')[0]}:{branch}"})
-    items = r.json() if r.status_code == 200 else None
-    for item in items if isinstance(items, list) else ():
-        # GitHub ignores a head filter it cannot parse and lists every open PR.
+    unknown = PullRequest(None, "github_lookup_unknown")
+    if r.status_code != 200:
+        return unknown
+    items = r.json()
+    if not isinstance(items, list):
+        return unknown
+    uncertain = "next" in r.links
+    for item in items:
         head = item.get("head") if isinstance(item, dict) else None
-        if isinstance(head, dict) and head.get("ref") == branch:
-            return _pr_url(item)
-    return None
+        if not isinstance(head, dict) or not isinstance(head.get("ref"), str):
+            uncertain = True
+            continue
+        if head["ref"] != branch:
+            continue
+        source = head.get("repo")
+        name = source.get("full_name") if isinstance(source, dict) else None
+        if not isinstance(name, str):
+            uncertain = True
+        elif name.casefold() == repo.casefold():
+            url = _pr_url(item)
+            if _number(url, repo):
+                return PullRequest(url)
+            uncertain = True
+    return unknown if uncertain else PullRequest(None, "github_pr_absent")
 
 
 async def _create(client: httpx.AsyncClient, repo: str, body: dict[str, Any]) -> PullRequest:
@@ -179,7 +196,8 @@ async def open_pull_request(published: dict, base_branch: str, task_id: str,
                 "title": publish_message(task_id), "head": branch, "base": base_branch,
                 "body": pull_request_body(task_id, notice, old), "draft": False})
             if pr.url is None and pr.reason in LOOKUP_REASONS:
-                pr = PullRequest(await _find_open(client, repo, str(branch)), pr.reason)
+                pr = PullRequest(None, "github_lookup_unknown")
+                pr = await _find_open(client, repo, str(branch))
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
         log.warning("office PR lookup failed: %s", type(exc).__name__)
     if pr.url:

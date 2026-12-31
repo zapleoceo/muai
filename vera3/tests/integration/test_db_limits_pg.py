@@ -12,7 +12,7 @@ from dashboard.console.studio_team import repo as studio_repo
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from vera_shared.db.engine import _connect_args, allow_longer
+from vera_shared.db.engine import _connect_args, _ping_idle, allow_longer
 
 URL = os.environ.get("TEST_DATABASE_URL", "postgresql+asyncpg://vera:test@localhost:5433/vera_test")
 DSN = URL.replace("postgresql+asyncpg:", "postgresql:", 1)
@@ -53,6 +53,23 @@ async def test_every_connection_gets_the_limits(engine):
                 " current_setting('lock_timeout'),"
                 " current_setting('idle_in_transaction_session_timeout')"))).one()
         assert tuple(got) == ("vera3-limits-test", "600ms", "300ms", "1min")
+    finally:
+        await engine.dispose()
+
+
+async def test_a_connection_lost_in_the_pool_is_replaced(engine):
+    _ping_idle(engine)
+    try:
+        async with engine.connect() as conn:
+            lost = await conn.scalar(text("SELECT pg_backend_pid()"))
+        async with engine.connect() as conn:
+            assert await conn.scalar(text("SELECT pg_backend_pid()")) == lost
+        killer = await asyncpg.connect(DSN)
+        await killer.execute("SELECT pg_terminate_backend($1)", lost)
+        await killer.close()
+        await asyncio.sleep(0.2)
+        async with engine.connect() as conn:
+            assert await conn.scalar(text("SELECT pg_backend_pid()")) != lost
     finally:
         await engine.dispose()
 

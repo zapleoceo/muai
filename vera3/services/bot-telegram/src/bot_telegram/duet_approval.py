@@ -79,7 +79,8 @@ def expired_html(item: pending.Pending) -> str:
 def preview_html(item: pending.Pending, *, repeat: bool = False) -> str:
     author = _author(item)
     return card(f"{author} просит отправить от твоего имени", _fields(item), [Quote(item.text or "")],
-                note=f"{REPEAT_NOTE if repeat else ''}Кнопки действуют до {clock(item.expires_at)}.")
+                note=f"{REPEAT_NOTE if repeat else ''}Кнопки действуют до {clock(item.expires_at)}.",
+                purpose="approval")
 
 
 def direct_notice_html(item: pending.Pending, *, repeat: bool = False) -> str:

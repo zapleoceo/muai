@@ -5,7 +5,10 @@ from functools import partial
 from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import Context
+from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
+from vera_shared import outgoing_editor, outgoing_format
+from vera_shared.db.engine import get_session
 from vera_shared.office import (
     outbound,
     outbound_journal,
@@ -18,6 +21,8 @@ from vera_shared.text_limits import MAX_TEXT_CHARS
 from vera_mcp import whatsapp_send, zalo_send
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import Ident, Instance, Room, _room
+from vera_mcp.room_message_format import size_issue
+from vera_mcp.room_prepare_message import room_task_prepare_message
 from vera_mcp.whatsapp_read_tool import require_reader
 
 Step = Literal["prepare", "show", "ok", "reject", "start", "sent", "failed", "unknown"]
@@ -53,12 +58,43 @@ async def _deliver(channel: str, recipient: str, text: str) -> whatsapp_send.Res
     return whatsapp_send.Result(await zalo_send.send(recipient, text))
 
 
+async def _delivery_text(room: str, task_id: str, channel: str, recipient: str,
+                         text: str, locked: bool, request_id: str | None, step: Step) -> str:
+    """Only the local editor runs here. Older journal entries retain their original bytes."""
+    if channel == whatsapp_send.CHANNEL and whatsapp_send.target_of(recipient).mode == whatsapp_send.REACT:
+        return text
+    try:
+        outgoing_format.require_linkless(text)
+        prepared = outgoing_editor.prepare(text, channel=channel, audience="external", purpose="reply", locked=locked)
+        issue = size_issue(prepared, channel, recipient=recipient)
+    except ValueError:
+        prepared = text
+        issue = ("В этом канале ссылки прикрепляются отдельно. Подготовь текст и поля ссылок "
+                 "через room_task_prepare_message. Доставка не начата.")
+    if prepared != text or issue:
+        key = outbound_message.message_digest(channel, recipient, text)
+        async with get_session() as db:
+            prior = await outbound_journal._last(db, room, task_id, key)
+        # Keep the original digest of a pending, uncertain or delivered request. The journal
+        # still checks identity, fingerprint and the final outcome under the card lock.
+        if prior and (not issue or step not in ("prepare", "start") or (
+                prior.get("request_id") == request_id and prior["step"] in ("sent", "started", "unknown"))):
+            return text
+    if issue:
+        raise ToolError(issue)
+    if not prepared.strip() or len(prepared) > MAX_TEXT_CHARS:
+        raise ToolError("Проверь длину и содержание готового сообщения.")
+    return prepared
+
+
 async def room_task_outgoing(task_id: Ident, step: Step, channel: Channel, recipient: Recipient,
                              text: MessageText, ctx: Context, to: Label = "",
                              note: Reason | None = None, link: Link | None = None,
                              room: Room = "main",
-                             instance: Instance = None, request_id: RequestId | None = None) -> dict[str, Any]:
+                             instance: Instance = None, request_id: RequestId | None = None,
+                             locked: bool = False) -> dict[str, Any]:
     """Журнал писем и сообщений: кому, по какой карточке и отпечаток содержания. Подтверждение владельца или координатора не требуется. Для своего коннектора после доставки вызови sent с recipient, text и коротким to; failed или unknown записывают другой исход. Подготовка и проверка необязательны, прежние шаги сохранены для совместимости.
+    Перед внешней отправкой подготовь текст через room_task_prepare_message. Передавай готовый или согласованный текст с locked=true на всех шагах. to — только короткое имя для журнала. Проверь адрес recipient отдельно.
     Для channel=zalo и channel=whatsapp шаг start отправляет сообщение сервером и записывает итог. Личный WhatsApp доступен только DOT и Дуэту. request_id привязывает одну доставку к точному получателю и тексту; повтор возвращает сохранённый итог. После неизвестного исхода проверь переписку перед повтором. Сервисные права, форматы адресов и лимиты каналов сохраняются. Полный текст и адрес в журнале не сохраняются, только отпечаток, имя получателя, канал, время и ссылка."""
     room, me = _room(room), await _actor(ctx, instance)
     zalo = channel == zalo_send.CHANNEL
@@ -72,6 +108,8 @@ async def room_task_outgoing(task_id: Ident, step: Step, channel: Channel, recip
         await require_reader(me.agent, instance)
         await whatsapp_send.require_known(recipient, text)
         ready = partial(whatsapp_send.require_ready, recipient)
+    if server_sent:
+        text = await _delivery_text(room, task_id, channel, recipient, text, locked, request_id, step)
     key = outbound_message.message_digest(channel, recipient, text)
     # Заявка с request_id привязана к тексту ровно как он уйдёт; ключ и риск остаются по прежнему хэшу.
     exact = outbound_message.request_fingerprint(channel, recipient, text) if request_id else None
@@ -109,4 +147,4 @@ async def room_task_outgoing(task_id: Ident, step: Step, channel: Channel, recip
     return _answer(task_id, done)
 
 
-OUTGOING_TOOLS = (room_task_outgoing,)
+OUTGOING_TOOLS = (room_task_outgoing, room_task_prepare_message)

@@ -29,6 +29,7 @@ from vera_hub.github_args import (
 )
 from vera_hub.github_checks import head_checks
 from vera_hub.github_shapes import pick
+from vera_hub.message_hints import GITHUB_BODY, GITHUB_REPLY
 
 DIFF = "application/vnd.github.diff"
 MAX_COMMENT = 60_000
@@ -122,11 +123,11 @@ TOOLS = (
          build=lambda a: Request("GET", f"{_url(a)}/comments", page_args(a)),
          view="line_comments"),
     Tool("pr_create", "Open a pull request from head branch into base branch.",
-         obj_schema({"repo": REPO, "title": STR, "head": STR, "base": STR, "body": STR,
+         obj_schema({"repo": REPO, "title": STR, "head": STR, "base": STR, "body": GITHUB_BODY,
                      "draft": FLAG}, ("repo", "title", "head", "base")), _WRITE,
          build=_create, view="pr", write=True),
     Tool("pr_edit", "Change title, body or base of a pull request; state closes or reopens it.",
-         obj_schema({**_ONE, "title": STR, "body": STR, "base": STR,
+         obj_schema({**_ONE, "title": STR, "body": GITHUB_BODY, "base": STR,
                      "state": {"enum": ["open", "closed"]}}, _KEY), _WRITE,
          build=_edit, view="pr", write=True),
     Tool("pr_update_branch", "Merge the base branch into the pull request branch. `sha` is the "
@@ -134,13 +135,13 @@ TOOLS = (
          build=lambda a: Request("PUT", f"{_url(a)}/update-branch",
                                  body={"expected_head_sha": sha_arg(a)}), view="note", write=True),
     Tool("pr_comment", "Add a conversation comment to a pull request.",
-         obj_schema({**_ONE, "body": STR}, (*_KEY, "body")), _WRITE, build=_comment,
+         obj_schema({**_ONE, "body": GITHUB_REPLY}, (*_KEY, "body")), _WRITE, build=_comment,
          view="comment", write=True),
     Tool("pr_review", "Submit a review: APPROVE, REQUEST_CHANGES or COMMENT (body needed except "
          "for APPROVE). The hub works as the owner's account, and GitHub refuses APPROVE and "
          "REQUEST_CHANGES on that account's own pull requests: use COMMENT there.",
          obj_schema({**_ONE, "event": {"enum": ["APPROVE", "REQUEST_CHANGES", "COMMENT"]},
-                     "body": STR}, (*_KEY, "event")), _WRITE, build=_review, view="review",
+                     "body": GITHUB_REPLY}, (*_KEY, "event")), _WRITE, build=_review, view="review",
          write=True),
     Tool("pr_merge", "Merge a pull request. `sha` must be the head you checked. Refused while any "
          "check on that head is failed or unfinished; the answer names them. checks_passed: 0 "

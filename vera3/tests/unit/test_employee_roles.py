@@ -10,6 +10,7 @@ from vera_shared.llm.employee_roles import (
     ROLES,
     role_for_tool,
 )
+from vera_shared.outgoing_editor import EMBED
 
 pytestmark = pytest.mark.asyncio
 PATH = "/console/api/agents/roles"
@@ -37,7 +38,10 @@ async def test_api_only_owner_can_edit_one_role_and_never_the_tool(sqlite_db):
     async with client(app) as api:
         page = await api.get(PATH)
         assert page.headers["cache-control"].startswith("no-store")
-        assert len(page.json()["items"]) == 9
+        roles = page.json()["items"]
+        assert len(roles) == len(ROLES) == 10
+        assert {row["id"] for row in roles} == set(ROLES)
+        assert [t["id"] for row in roles if row["id"] == "editor" for t in row["tools"]] == ["outgoing-editor"]
         assert (await api.post(PATH, json=update, headers={"origin": "https://invalid.example"})).status_code == 403
         for bad in [{"project": "sniffer"}, {"project": "sim"}, {"tools": []}, {"id": "../role"},
                     {"prompt": " "}, {"prompt": "x" * 20001}, {"expected_version": True}]:
@@ -84,6 +88,8 @@ async def test_selected_tool_receives_its_employee_and_the_actual_task(sqlite_db
                 {"role": "user", "content": "Задание владельца"}]
     sent = await registry.prepare_payload(tool, {"messages": messages})
     suffix = "" if tool == "choose-tool" else "\n\n" + READER_RULES
+    if tool in EMBED:
+        suffix += "\n\n" + EMBED[tool]
     assert sent["messages"][0]["content"] == ROLES[role][1] + "\n\n" + registry.TEMPLATES[tool] + suffix
     assert sent["messages"][1] == messages[1]
     assert sent["labels"]["employee"] == role and sent["labels"]["agent"] == tool

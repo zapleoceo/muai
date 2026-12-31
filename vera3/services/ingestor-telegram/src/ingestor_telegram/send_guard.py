@@ -4,6 +4,11 @@ from __future__ import annotations
 import hmac
 from typing import Any
 
+from vera_shared import outgoing_editor
+from vera_shared.telegram_text import utf16_len
+
+from ingestor_telegram.duet_dialogs import linked
+
 MAX_TEXT = 4096
 
 
@@ -24,7 +29,7 @@ def check_send_request(
         return 400, "chat_id must be an integer"
     if not isinstance(text, str) or not text.strip():
         return 400, "text is empty"
-    if len(text) > MAX_TEXT:
+    if utf16_len(text) > MAX_TEXT:
         return 400, f"text longer than {MAX_TEXT}"
     return None
 
@@ -46,5 +51,10 @@ async def send_to_chat(client: Any, chat_id: int, text: str) -> int:
                 break
         if entity is None:
             raise LookupError(f"chat {chat_id} not found among dialogs") from None
-    msg = await client.send_message(entity, text)
+    prepared = outgoing_editor.prepare(text, channel="telegram_user", audience="external",
+                                       purpose="report", markup="markdown")
+    plain, links = linked(prepared)
+    if not plain.strip() or utf16_len(plain) > MAX_TEXT:
+        raise ValueError("invalid Telegram report length")
+    msg = await client.send_message(entity, plain, **links)
     return int(msg.id)

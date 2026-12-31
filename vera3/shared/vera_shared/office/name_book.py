@@ -3,6 +3,7 @@
 Запись переживает удаление регистрации, поэтому старые карточки сохраняют понятное имя."""
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
 from collections.abc import Iterable
 from datetime import datetime
@@ -22,6 +23,7 @@ from vera_shared.room.personal import is_personal
 
 KIND = "executor_name"
 HINT_WORDS = 5
+YIELD_EVERY = 200  # имён подряд: дальше поток отдаётся другим запросам
 UNKNOWN = "Неизвестный исполнитель"
 Facts = dict[str, str | None]
 
@@ -44,29 +46,30 @@ async def remember_name(s: AsyncSession, principal: str, session: str | None, **
         row.body = {**row.body, **known}
 
 
-def _place(reg: Reg | None) -> str | None:
-    return ((reg.hardware or {}).get("name") or reg.machine) if reg else None
+def _place(hardware: dict | None, machine: str | None) -> str | None:
+    return (hardware or {}).get("name") or machine
 
 
 async def remember_place(s: AsyncSession, reg: Reg) -> None:
     """Компьютер из паспорта. Метку сессии берём у самой регистрации."""
     inst = await s.get(Instance, reg.executor_id)
     session = (inst.client_info or {}).get("session") if inst else None
-    await remember_name(s, reg.principal, session, place=_place(reg))
+    await remember_name(s, reg.principal, session, place=_place(reg.hardware, reg.machine))
 
 
 async def _facts(s: AsyncSession) -> dict[str, Facts]:
     """Книга, поверх неё нынешние регистрации: последний вход побеждает."""
     book: dict[str, Facts] = {ident: {**body, "label": redact_view(body.get("label") or "")} for ident, body in await s.execute(
         select(Item.id, Item.body).where(Item.kind == KIND))}
-    rows = await s.execute(select(Instance, Reg).outerjoin(
+    # Только нужные столбцы: целых записей реестра тысяча, а книга читается каждым открытием Пульта.
+    rows = await s.execute(select(Instance.principal, Instance.client_info, Instance.label, Reg.hardware, Reg.machine).outerjoin(
         Reg, (Reg.executor_id == Instance.instance_id) & (Reg.epoch == Instance.epoch)
         & (Reg.principal == Instance.principal)).order_by(Instance.last_seen_at))
-    for inst, reg in rows:
-        session = (inst.client_info or {}).get("session")
+    for principal, info, label, hardware, machine in rows:
+        session = (info or {}).get("session")
         if isinstance(session, str) and session:
-            fresh = {"label": redact_view(inst.label or ""), "place": _place(reg)}
-            key = name_key(inst.principal, session)
+            fresh = {"label": redact_view(label or ""), "place": _place(hardware, machine)}
+            key = name_key(principal, session)
             book[key] = {**book.get(key, {}), **{k: v for k, v in fresh.items() if v}}
     return book
 
@@ -93,13 +96,18 @@ async def known_names(s: AsyncSession) -> dict[str, str]:
         select(Event.agent, Event.session), select(Message.from_agent, Message.from_session),
         select(Task.lease_holder, Task.holder_session), select(Instance.principal, Instance.label))) if agent}
     names = {key: agent_name(key) for key in PRINCIPALS}
-    for agent, session in sorted(actors, key=lambda pair: (pair[0], pair[1] or "")):
+    for n, (agent, session) in enumerate(sorted(actors, key=lambda pair: (pair[0], pair[1] or "")), 1):
+        if n % YIELD_EVERY == 0:
+            await asyncio.sleep(0)
         fact = book.get(name_key(agent, session)[:128], {})
         names[name_key(agent, session)] = agent_name(agent, session, fact.get("label"), fact.get("place"))
-        names.setdefault(name_key(agent), agent_name(agent))
+        if (alone := name_key(agent)) not in names:
+            names[alone] = agent_name(agent)
     for key, fact in book.items():
+        if key in names:
+            continue
         agent, _, session = key.removeprefix("hub/").partition("/")
-        names.setdefault(key, agent_name(agent, session, fact.get("label"), fact.get("place")))
+        names[key] = agent_name(agent, session, fact.get("label"), fact.get("place"))
     return names
 
 
@@ -128,8 +136,8 @@ async def executor_names(s: AsyncSession, now: datetime) -> dict[str, str]:
     names = _by_text(tell_apart(names, [(name_key(row.lease_holder, row.holder_session),
                                          "" if is_personal(row) else redact_view(row.title or "")) for row in holders]))
     for text in await s.scalars(union(select(Task.responsible), select(Task.created_by), select(Task.owner))):
-        if text:
-            names.setdefault(text.casefold(), agent_name("", text))
+        if text and text.casefold() not in names:
+            names[text.casefold()] = agent_name("", text)
     return names
 
 

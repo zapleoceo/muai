@@ -11,6 +11,7 @@ from vera_shared.llm.prompt_json import unfenced
 from dashboard.console.department import (
     documents,
     economy,
+    editor_text,
     factories,
     routing,
     sending,
@@ -130,7 +131,8 @@ def validate_actions(reply: Decision, grants: st.Row, row: st.Row) -> list[st.Ro
     for action in reply.actions:
         if action.tool not in grants["tools"]:
             raise HTTPException(403, "Инструмент не назначен этому агенту")
-        args = factories.validate(action.tool, action.args, document_ids=grants["documents"])
+        draft = editor_text.prepare(action.tool, action.args)
+        args = factories.validate(action.tool, draft, document_ids=grants["documents"])
         if factories.is_write(action.tool) and any(a["tool"] == action.tool and a["args"] == args
                                         for a in [*row["actions"], *actions]):
             raise HTTPException(409, "Агент повторил ту же операцию. Повтор не отправлен")

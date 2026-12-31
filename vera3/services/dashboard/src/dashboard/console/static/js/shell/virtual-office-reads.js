@@ -5,7 +5,7 @@ import { hubData, overviewData, store } from "../store.js";
 import { inboxEntries } from "./virtual-office-flow.js";
 
 // Источник старше двух минут считается неизвестным, поэтому перечитывается раньше.
-const WAIT = 12_000, INBOX_WAIT = 15_000, BACKOFF = 5_500, REREAD = 60_000;
+const WAIT = 12_000, INBOX_WAIT = 15_000, BACKOFF = 15_000, REREAD = 60_000;
 // Чуть меньше двух шагов таймера: иначе полное чтение доски приходилось бы на третий.
 const BOARD_REREAD = 55_000;
 

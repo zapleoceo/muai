@@ -15,6 +15,8 @@ import { homeView } from "../views/home.js";
 import { inboxFeedWidget } from "../views/inbox-feed.js";
 import { accountHeader, accountOf, confirmedExecutors, connectedSession, linkedExecutors } from "./accounts.js";
 
+// Плитки, исполнители и Гант: событий бывает по два десятка в минуту, перечитывать их на каждое незачем.
+const STATS_MS = 15_000;
 const clock = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
 const stamp = iso => new Date(/[Z+]|-\d\d:\d\d$/.test(iso) ? iso : iso + "Z");
 
@@ -123,6 +125,7 @@ export function widgets(ctx) {
 
   let version = 0;
   let lastStats = 0;
+  let statsTimer = null;
   let rosterVersion = 0;
   let home;
   function visible() { return !document.hidden && !root.hidden; }
@@ -208,11 +211,19 @@ export function widgets(ctx) {
       home = homeView(asks);
     }
     else home.refresh({ keepInput: true });
-    if (Date.now() - lastStats > 5000) {
-      lastStats = Date.now();
-      updateStats(lastStats);
-    }
+    statsSoon();
     return updateFeed(current);
+  }
+  /** Первый раз сразу, дальше не чаще STATS_MS. Событие внутри паузы не теряется: чтение будет в её конце. */
+  function statsSoon() {
+    if (statsTimer !== null) return;
+    const wait = lastStats + STATS_MS - Date.now();
+    if (wait > 0) {
+      statsTimer = setTimeout(() => { statsTimer = null; if (visible()) statsSoon(); }, wait);
+      return;
+    }
+    lastStats = Date.now();
+    updateStats(lastStats);
   }
   /** У исполнителей свой счётчик: их перечитывают чаще, чем плитки сводки, и ответ плиток не должен пропасть. */
   function refreshRoster() {
@@ -266,5 +277,11 @@ export function widgets(ctx) {
     if (!visible()) return;
     return Promise.all([officeMap.presenceChanged(), refreshRoster().catch(() => {})]);
   }
-  return {show,changed,presenceChanged,refreshHub,inboxChanged:()=>officeMap.refresh()};
+  /** Пришли недостающие имена: график берёт прежние данные из кэша. */
+  function renamed() {
+    if (!visible()) return;
+    schedule.refresh();
+    return changed();
+  }
+  return {show,changed,renamed,presenceChanged,refreshHub,inboxChanged:()=>officeMap.refresh()};
 }

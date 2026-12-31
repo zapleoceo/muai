@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
+from html import unescape
 
 sys.path.insert(0, os.path.join(
     os.path.dirname(__file__), "..", "..",
@@ -38,11 +39,9 @@ class TestFormatReplyEscaping:
         result = format_reply("ok", "prov<x>", 0.0, 1, 0)
         assert "<x>" not in result
 
-    def test_footer_italic_tags_survive(self):
-        # Собственные <i> теги footer'а — не экранируются, это разметка бота
+    def test_no_service_footer(self):
         result = format_reply("ok", "cerebras", 0.001, 5, 2)
-        assert "<i>via cerebras" in result
-        assert result.endswith("</i>")
+        assert result == "ok"
 
 
 class TestFormatReplyContent:
@@ -50,15 +49,15 @@ class TestFormatReplyContent:
         result = format_reply("", "p", 0.0, 0, 0)
         assert "(пустой ответ)" in result
 
-    def test_none_provider_shows_dash(self):
+    def test_none_provider_needs_no_placeholder(self):
         result = format_reply("ok", None, 0.0, 1, 0)
-        assert "via —" in result
+        assert result == "ok"
 
-    def test_cost_and_counts_present(self):
-        result = format_reply("ok", "cerebras", 0.1234, 15, 9)
-        assert "$0.1234" in result
-        assert "15 событий" in result
-        assert "9 реплик контекста" in result
+    def test_cost_and_counts_only_in_diagnostics(self, caplog):
+        with caplog.at_level("DEBUG", logger="bot_telegram.formatting"):
+            result = format_reply("synthetic answer", "cerebras", 0.1234, 15, 9)
+        assert result == "synthetic answer" and result not in caplog.text
+        assert "provider='cerebras' cost_usd=0.1234 results=15 history=9" in caplog.text
 
 
 class TestFormatReplyLength:
@@ -77,32 +76,34 @@ class TestFormatReplyLength:
         assert "…" in result
 
     def test_escaping_before_truncation_stays_within_limit(self):
-        # Много '<' — после escape каждый раздувается в 4 символа ('&lt;').
-        # Обрезка должна учитывать длину УЖЕ экранированного текста.
+        # Telegram counts visible characters after resolving complete entities.
         result = format_reply("<" * 5000, "cerebras", 0.0, 1, 0)
-        assert len(result) <= TELEGRAM_MAX_CHARS
+        assert len(unescape(result)) == TELEGRAM_MAX_CHARS
         # И не должно быть "разорванной" сущности вроде "&l" на границе среза
         assert "&l…" not in result and "&lt…" not in result
 
 
 class TestPlainFallback:
     def test_no_html_tags_in_output(self):
-        result = plain_fallback("текст <b>с тегами</b> & амперсандом", "cerebras")
-        # plain_fallback НЕ экранирует — он для parse_mode=None, где теги
-        # и так не интерпретируются Telegram'ом
-        assert "via cerebras" in result
+        raw = "текст <b>с тегами</b> & амперсандом"
+        assert plain_fallback(format_reply(raw, "cerebras", 0, 1, 0)) == (raw, {})
 
-    def test_truncates_to_4000(self):
-        result = plain_fallback("а" * 10_000, "p")
-        assert len(result) <= 4000 + 20  # + "\n\nvia p"
+    def test_truncation_never_splits_link_targets_or_exposes_urls(self):
+        target = "https://example.org/doc/(plan)?a=1&b=2"
+        body = f"📎 [План]({target}) " + "я" * 9000 + f"[Итог]({target})"
+        html = format_reply(body, "p", 0, 0, 0)
+        text, options = plain_fallback(html)
+        assert html.count("<a ") == html.count("</a>") == 1
+        assert text.endswith("…") and "https:" not in text
+        assert len(text.encode("utf-16-le")) <= 2 * TELEGRAM_MAX_CHARS
+        assert options == {"entities": [{"type": "text_link", "offset": 3, "length": 4, "url": target}]}
 
-    def test_none_provider(self):
-        result = plain_fallback("ok", None)
-        assert "via —" in result
+    def test_link_at_cutoff_is_atomic(self):
+        text, options = plain_fallback(format_reply("x" * 4093 + "[план](https://example.org)", None, 0, 0, 0))
+        assert text == "x" * 4093 + "…" and not options
 
     def test_empty_answer(self):
-        result = plain_fallback("", "p")
-        assert "(пустой ответ)" in result
+        assert plain_fallback(format_reply("", "p", 0, 0, 0)) == ("(пустой ответ)", {})
 
 
 class TestFormatError:
