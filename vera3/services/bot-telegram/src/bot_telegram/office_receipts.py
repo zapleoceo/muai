@@ -104,7 +104,7 @@ async def claim_incoming(db: AsyncSession, now: str) -> Delivery | None:
                 db, event, project, verified=item.body.get(VERIFIED_OWNER_PROJECT) is True,
             ))
             or not await telegram_allowed(db, event, prompt, project, utc_naive_now())):
-        if item.body.get("delivery") == "unknown":
+        if item.body.get(FAST_OWNER_ROUTE) and item.body.get("delivery") == "unknown":
             # An earlier attempt could have arrived. Keep its receipt state for reconciliation.
             item.body = {key: value for key, value in item.body.items() if key != REPEAT_AT}
         elif not await owner_fallback.hand_over(db, item):
