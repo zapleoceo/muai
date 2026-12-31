@@ -106,24 +106,24 @@ async def _state(ref: str, group: str, stamp: str, decision: str, reason: str) -
 async def schedule() -> None:
     """One new bounded investigation per existing daily pass; no model call from UI reads."""
     from dashboard.console.finance import (
-        budget_agent,
         bybit_setup,
         evidence_links,
         letter_query,
         review_queue,
     )
+    from dashboard.console.financier import pair_pending
 
     if not flag.enabled() or not any(source == "gmail" for source, _ in letter_query._scope()):
         return
     async with bybit_setup.active(optional=True):
         page = await review_queue.latest()
         book = await st.rows(ledger.STORE)
-        evidence = await budget_agent.BudgetAgent.review(page["month"], size=None, rows=book)
+        remembered = await pair_pending.discover(page["month"], book)
     docs = await st.rows(same_purchase.STORE)
     proven = {saved["id"] for saved, _, _ in await evidence_links.read(book, docs)}
     pending = [{**r, "asks": "pair"} for r in book
-               if r["id"] in evidence.get("merchant_evidence_refs", ()) and r["id"] not in proven]
-    for row in [*page["items"], *pending]:
+               if r["id"] in remembered and r["id"] not in proven]
+    for row in [*pending, *page["items"]]:
         if row["id"] in proven or not eligible(row):
             continue
         ref, group = row["id"], group_mark(row)
@@ -181,6 +181,9 @@ async def apply(row: Row, answer: roles.Answer) -> roles.Done:
         return _state_done(data, "Финансист не смог доказать предложенную связь: требуется решение владельца.")
 
     async def effect() -> None:
+        state = await st.find(STATE, state_key(data["ref"]))
+        if state and state.get("stamp") == data["stamp"] and state.get("decision") == "confirmed":
+            return
         fresh = await load(data["ref"], data["options"])
         proof = (pair_proof.validate(fresh.saved, fresh.documents, reply, fresh.book, fresh.docs)
                  if fresh is not None and fresh.stamp == data["stamp"] else None)
