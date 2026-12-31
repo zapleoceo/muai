@@ -1,6 +1,8 @@
 """One Office plan keeps real card links, adapts the room and exposes factual states."""
 from __future__ import annotations
 
+import re
+
 import pytest
 import test_virtual_office_browser as office_fixture
 from playwright.async_api import Browser, expect
@@ -154,6 +156,45 @@ async def test_production_corridors_connect_real_trays(
         assert result["missing"] == []
         assert all(p["distance"] >= p["direct"] - 0.01 for p in result["lengths"])
         assert await office_fixture.browser.no_sideways_scroll(page)
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 768, 1280, 1440])
+async def test_card_timing_refresh_keeps_keyboard_focus_and_exact_action(
+    served: str, chromium: Browser, width: int,
+) -> None:
+    page, errors = await office_fixture._open(
+        chromium, served, width, {"inbox_error": False, "scope_board": True},
+    )
+    try:
+        await page.evaluate("""async () => {
+          const {cardView}=await import('./static/js/shell/virtual-office-model.js');
+          const {cardNumbers}=await import('./static/js/shell/virtual-office-details.js');
+          const {patchChildren}=await import('./static/js/patch.js');
+          const host=document.createElement('section'); host.className='vo-office';
+          host.id='timing-fixture'; document.body.replaceChildren(host);
+          const item={room:'main',task_id:'D-synthetic',task_number:73,title:'Синтетическое поручение',
+            board_stage:'work',state:'in_progress',held_since:'2026-12-31T12:00:00',
+            forecast_at:'2027-01-01T01:00:00Z'};
+          window.timingClicks=[];
+          window.timingDraw=forecast=>{
+            patchChildren(host,[cardNumbers([cardView({...item,forecast_at:forecast})],
+              (...target)=>window.timingClicks.push(target),[{room:item.room,task_id:item.task_id}])],true);
+          };
+          window.timingDraw(item.forecast_at);
+        }""")
+        card = page.locator("#timing-fixture [data-vo-card]")
+        await expect(card).to_have_accessible_name(re.compile("№73.*Синтетическое поручение.*Старт.*прогноз"))
+        await card.focus()
+        await page.evaluate("window.timingDraw('2027-01-01T02:00:00Z')")
+        await expect(card).to_be_focused()
+        await expect(card.locator("time").nth(1)).to_have_attribute("datetime", "2027-01-01T02:00:00.000Z")
+        await expect(card).not_to_contain_text("Синтетическое поручение")
+        assert await office_fixture.browser.no_sideways_scroll(page)
+        await card.press("Enter")
+        assert await page.evaluate("window.timingClicks") == [["main", "D-synthetic"]]
         assert not errors
     finally:
         await page.context.close()

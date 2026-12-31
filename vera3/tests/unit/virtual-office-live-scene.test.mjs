@@ -24,9 +24,34 @@ test("card numbers require the exact permitted room and preserve the click targe
   const opened=[],cards=[card("main","42"),card("private","42"),card("main","<script>")];
   const node=cardNumbers(cards,(...target)=>opened.push(target),[{room:"main",task_id:"42"}]);
   const buttons=walk(node).filter(n=>n.tag==="button");
-  assert.equal(buttons.length,1); assert.equal(buttons[0].textContent,"42");
+  assert.equal(buttons.length,1); assert.equal(buttons[0].textContent,"42Старт —Прогноз —");
   buttons[0].onclick(); assert.deepEqual(opened,[["main","42"]]);
   assert.equal(cardNumbers(cards,()=>{}).textContent,"");
+});
+
+test("card numbers and times follow the board without changing the authorized action",async()=>{
+  const {cardView}=await import(root+"virtual-office-model.js");
+  const opened=[], item={room:"main",task_id:"synthetic-task",task_number:73,title:"Синтетическое поручение",
+    board_stage:"work",state:"in_progress",held_since:"2026-12-31T12:00:00",forecast_at:"2027-01-01T01:00:00Z"};
+  const routes=[{room:item.room,task_id:item.task_id}];
+  const draw=row=>walk(cardNumbers([cardView(row)],(...target)=>opened.push(target),routes)).find(n=>n.tag==="button");
+  const first=draw(item), times=walk(first).filter(n=>n.tag==="time");
+  assert.equal(first.children[0].textContent,"№73");
+  assert.deepEqual(times.map(n=>n.dateTime),["2026-12-31T12:00:00.000Z","2027-01-01T01:00:00.000Z"]);
+  assert.doesNotMatch(first.textContent,/Синтетическое поручение|В работе/);
+  assert.match(first.title,/Синтетическое поручение/);
+  assert.match(first.attributes["aria-label"],/Синтетическое поручение/);
+  assert.match(first.attributes["aria-label"],/Старт/);
+  first.onclick(); assert.deepEqual(opened,[[item.room,item.task_id]]);
+  const updated=draw({...item,forecast_at:"2027-01-01T02:00:00Z"});
+  assert.equal(updated.attributes["data-key"],first.attributes["data-key"]);
+  assert.equal(walk(updated).filter(n=>n.tag==="time")[1].dateTime,"2027-01-01T02:00:00.000Z");
+  const missing=draw({...item,task_number:-1,held_since:"bad",forecast_at:null,
+    created_at:item.held_since,waiting_until:item.forecast_at,remaining_hours:1});
+  assert.equal(missing.children[0].textContent,item.task_id);
+  assert.equal(walk(missing).filter(n=>n.tag==="time").length,0);
+  assert.match(missing.textContent,/Старт —Прогноз —/);
+  assert.equal(cardNumbers([cardView(item)],()=>{},[{room:"private",task_id:item.task_id}]).textContent,"");
 });
 
 test("number stacks stay bounded and expose authorized incoming event actions",()=>{
