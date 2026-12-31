@@ -180,8 +180,11 @@ async def test_gantt_layout_period_and_card(served, chromium):
 async def test_visual_journal_shows_blocked_completed_and_unrecorded_cards(served, chromium, width):
     async with await chromium.new_context(viewport={"width": width, "height": 820}, has_touch=width == 375) as context:
         await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(), "url": served}])
+        await context.route("**/console/api/studio/**", browser.studio_api)
         page = await context.new_page()
         errors = browser.errors_of(page)
+        unavailable = []
+        page.on("response", lambda response: unavailable.append(response.url) if response.status >= 500 else None)
         start, middle, now = "2026-12-15T00:00:00Z", "2026-12-15T08:00:00Z", "2026-12-15T12:00:00Z"
         bar = {"start": middle, "end": now, "kind": "blocked", "label": "ждёт ответа или помощи",
                "agent": "codex", "reason": "Нужно окно оператора"}
@@ -212,7 +215,7 @@ async def test_visual_journal_shows_blocked_completed_and_unrecorded_cards(serve
         await expect(tip).to_contain_text("№291 · Выкладка")
         await expect(tip).to_contain_text("Нужно окно оператора")
         await expect(tip).to_contain_text("ждёт ответа или помощи")
-        assert not errors
+        assert not errors, unavailable
 
 
 @pytest.mark.asyncio
