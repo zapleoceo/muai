@@ -3,7 +3,7 @@
  * Состояние записи (поле, фокус, details) возвращается только узлу с тем же устойчивым адресом:
  * звено адреса — ключ объекта (data-key, data-id, id…), имя самого поля или единственный узел
  * своего тега и класса. Узел, найденный лишь по порядку среди одинаковых, состояния не получает. */
-import { scrolledIn } from "./scrolling.js";
+import { noteScrolled, scrolledIn } from "./scrolling.js";
 
 // Пользователь трогал поле или раскрывал блок: только такое состояние принадлежит ему.
 const USER = Symbol("user");
@@ -179,6 +179,7 @@ export function restore(root, snap, { fire = false } = {}) {
   for (const saved of snap.scroll) {
     const el = saved.addr === undefined || within(root, saved.node) ? saved.node : follow(root, saved.addr, looseStep);
     if (!el) continue;
+    noteScrolled(el);
     if (el.scrollTop !== saved.top) el.scrollTop = saved.top;
     if (el.scrollLeft !== saved.left) el.scrollLeft = saved.left;
   }
