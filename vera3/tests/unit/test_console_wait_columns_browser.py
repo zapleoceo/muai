@@ -112,7 +112,7 @@ async def test_board_number_updates_without_covering_title(served, chromium):
     try:
         result = await page.evaluate("""async () => {
           const {kanbanBoard} = await import("./static/js/views/kanban.js");
-          const board = kanbanBoard({open: () => {}});
+          const board = kanbanBoard({open: () => { window.opened = true; }});
           document.body.append(board.root);
           const item = {room:"main", task_id:"own", title:"Длинное название ".repeat(8),
             state:"waiting", attention_reason:"Ждёт закрытия карточки №222222"};
@@ -122,12 +122,14 @@ async def test_board_number_updates_without_covering_title(served, chromium):
           const card = board.root.querySelector(".kcard");
           card.style.width = "220px";
           const number = card.querySelector(".knumber");
+          Object.defineProperty(navigator, "clipboard", {value: {writeText: async text => { window.copied = text; }}});
+          number.click();
           const title = card.querySelector(".title").getBoundingClientRect();
           const box = number.getBoundingClientRect();
           return [empty, number.textContent, title.right <= box.left, box.top < title.bottom,
-            box.right <= card.getBoundingClientRect().right];
+            box.right <= card.getBoundingClientRect().right, window.copied, Boolean(window.opened)];
         }""")
-        assert result == [True, "123456", True, True, True]
+        assert result == [True, "123456", True, True, True, "123456", False]
         assert not errors
     finally:
         await page.close()

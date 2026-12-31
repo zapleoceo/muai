@@ -1,6 +1,7 @@
 /** Лицо карточки на доске: что это, кто делает, старт и оценка, последний апдейт (docs/console-board-cards.md).
  * Всё остальное живёт в открытой карточке. */
 import { batchText } from "../batch-stage.js";
+import { copyNumber } from "../copy-number.js";
 import { h } from "../dom.js";
 import { cardExecutor } from "../executor.js";
 import { hoursLabel } from "../format.js";
@@ -77,8 +78,8 @@ function badge(item, mark, near, pick) {
     onclick: () => pick(taskKey(item)) }, `${mark.name} · ${mark.size}`);
 }
 
-/** Метка связки обрабатывает собственные щелчки и клавиши. */
-const inside = (event) => Boolean(event.target.closest?.(".klink"));
+/** Метка связки и номер обрабатывают собственные щелчки и клавиши. */
+const inside = (event) => Boolean(event.target.closest?.(".klink, .knumber"));
 
 export function boardCard(item, { open, mark, near, pick }) {
   const go = () => open("task", { room: item.room, taskId: item.task_id });
@@ -95,7 +96,7 @@ export function boardCard(item, { open, mark, near, pick }) {
       go();
     },
   }, h("div", { class: "kheading" }, h("p", { class: "title" }, item.title),
-    item.task_number ? h("small", { class: "knumber" }, String(item.task_number)) : null),
+    item.task_number ? copyNumber(item.task_number) : null),
   h("p", { class: "kwho", "data-nobody": person.nobody ? "" : null, title: person.model },
     person.nobody || person.kind === "release" ? null : avatar(person.face, person.model),
     h("span", {}, person.nobody && meta && h("small", {}, meta),
