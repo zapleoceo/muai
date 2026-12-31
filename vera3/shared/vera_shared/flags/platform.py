@@ -36,7 +36,7 @@ FLAGS = (
     Flag("HUB_RESPONSE_CACHE", "toggle", "off", "Кэш ответов хаба", _HUB),
     Flag("HUB_SOURCE_STATS", "toggle", "off", "Статистика полезности источников хаба", _HUB),
     Flag("HUB_INTERNAL_HOSTS", "text", "mcp", "Внутренние адреса, куда хабу можно ходить", _HUB),
-    Flag("HUB_OAUTH_ACTORS", "text", "claude-duet,dot", "Кому владелец может выдать хаб", ("mcp", "mcp-hub")),
+    Flag("HUB_OAUTH_ACTORS", "text", "claude-duet,dot,claude-cloud", "Кому владелец может выдать хаб", ("mcp", "mcp-hub")),
     Flag("HUB_DELEGATE_CLIENTS", "text", "hub", "Клиенты, которые передают имя агента хаба", ("mcp",)),
     Flag("DB_STATEMENT_TIMEOUT_S", "number", "30", "Срок запроса к Postgres, секунд; 0 — без срока", _DB),
     Flag("DB_LOCK_TIMEOUT_S", "number", "10", "Срок ожидания замка Postgres, секунд; 0 — без срока", _DB),
