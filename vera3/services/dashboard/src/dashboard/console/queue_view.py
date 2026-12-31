@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+from asyncio import gather
 from collections.abc import Iterable
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -209,8 +210,7 @@ async def board_view(now: datetime | None = None) -> QueueView:
     tabs, total = await load_board(now, cursor)
     rules = load_rules()
     items = tabs["me"] + tabs["work"]
-    notes = await janitor_notes([(item.row.room, item.row.task_id) for item in items], now)
-    waits = await board_waits(items, now, rules)
+    notes, waits = await gather(janitor_notes([(item.row.room, item.row.task_id) for item in items], now), board_waits(items, now, rules))
     projects = done_projects(tabs["done"], now, rules)
     shown = await with_passports(
         [queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id)), waits) for i in items], items)

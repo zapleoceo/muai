@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timedelta
 from typing import Any
@@ -50,16 +51,21 @@ class FinancierCard(BaseModel):
     backlog: dict[str, Any] = {}
 
 
-async def financier_card(now: datetime) -> FinancierCard:
+async def _review() -> dict[str, Any]:
     async with bybit_setup.active(optional=True):
-        review = await review_queue.read()
+        return await review_queue.read()
+
+
+async def financier_card(now: datetime) -> FinancierCard:
+    # Чтения не зависят друг от друга: по очереди карточка ждала каждый обмен с базой отдельно.
+    review, inbox_count, open_suggestions, backlog = await asyncio.gather(
+        _review(), deps_io.inbox_count(), suggestions.count(), backlog_state.state())
     groups = [row["pair_review"] for row in review["items"] if row["open"] and row.get("pair_review")]
-    card = FinancierCard(enabled=flag.enabled(), queue=review["count"], inbox_count=await deps_io.inbox_count(),
+    card = FinancierCard(enabled=flag.enabled(), queue=review["count"], inbox_count=inbox_count,
                          pair_groups=len(groups), pair_review=groups,
-                         open_suggestions=await suggestions.count(), backlog=await backlog_state.state())
+                         open_suggestions=open_suggestions, backlog=backlog)
     try:
-        found = await runs.recent(limit=50)
-        nightly_runs = await runs.recent("nightly", 1, with_summary=True)
+        found, nightly_runs = await asyncio.gather(runs.recent(limit=50), runs.recent("nightly", 1, with_summary=True))
     except SQLAlchemyError:
         log.exception("журнал прогонов Финансиста не прочитан")
         card.available = False

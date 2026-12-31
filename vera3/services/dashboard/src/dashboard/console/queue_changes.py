@@ -1,6 +1,7 @@
 """Дельта очереди для живых обновлений: только задачи с событиями после курсора клиента."""
 from __future__ import annotations
 
+from asyncio import gather
 from datetime import datetime
 
 from vera_shared.db.engine import get_session
@@ -43,8 +44,7 @@ async def _build_changes(since: int, now: datetime, *, active_only: bool) -> Que
     items = await load_items(keys, now)
     if active_only:
         items = [item for item in items if classify(item.attention) != "done"]
-    notes = await janitor_notes([(i.row.room, i.row.task_id) for i in items], now)
-    waits = await board_waits(items, now, rules)
+    notes, waits = await gather(janitor_notes([(i.row.room, i.row.task_id) for i in items], now), board_waits(items, now, rules))
     found = {(i.row.room, i.row.task_id) for i in items}
     async with get_session() as s:
         recent = await tasks_repo.recent_done_fields(s, now - DONE_DAY)

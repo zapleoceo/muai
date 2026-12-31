@@ -62,13 +62,13 @@ async def _facts(s: AsyncSession) -> dict[str, Facts]:
     book: dict[str, Facts] = {ident: {**body, "label": redact_view(body.get("label") or "")} for ident, body in await s.execute(
         select(Item.id, Item.body).where(Item.kind == KIND))}
     # Только нужные столбцы: целых записей реестра тысяча, а книга читается каждым открытием Пульта.
-    rows = await s.execute(select(Instance.principal, Instance.client_info, Instance.label, Reg.hardware, Reg.machine).outerjoin(
+    rows = await s.execute(select(
+        Instance.principal, Instance.client_info["session"].as_string(), Instance.label, Reg.hardware["name"].as_string(), Reg.machine).outerjoin(
         Reg, (Reg.executor_id == Instance.instance_id) & (Reg.epoch == Instance.epoch)
         & (Reg.principal == Instance.principal)).order_by(Instance.last_seen_at))
-    for principal, info, label, hardware, machine in rows:
-        session = (info or {}).get("session")
-        if isinstance(session, str) and session:
-            fresh = {"label": redact_view(label or ""), "place": _place(hardware, machine)}
+    for principal, session, label, computer, machine in rows:
+        if session:
+            fresh = {"label": redact_view(label or ""), "place": computer or machine}
             key = name_key(principal, session)
             book[key] = {**book.get(key, {}), **{k: v for k, v in fresh.items() if v}}
     return book

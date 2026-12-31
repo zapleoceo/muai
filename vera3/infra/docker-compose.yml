@@ -122,6 +122,8 @@ services:
     command: ["postgres", "-c", "shared_buffers=512MB", "-c", "effective_cache_size=1GB"]
     mem_limit: 4096m
     memswap_limit: 5120m
+    # Доля процессора при его нехватке, не потолок (обычная 1024): экран человека важнее фоновых задач. То же у dashboard.
+    cpu_shares: 8192
     restart: unless-stopped
     logging: *default-logging
 
@@ -699,6 +701,8 @@ services:
       context: ..
       dockerfile: services/dashboard/Dockerfile
     container_name: vera3-dashboard
+    # Как у postgres: без этого Пульт ждал процессор 0,6 с на каждую секунду работы (31.12.2026).
+    cpu_shares: 8192
     stop_signal: SIGTERM
     # 20 с на запросы (Dockerfile), остальное на остановку фоновых задач и запись счётчиков
     stop_grace_period: 40s

@@ -20,10 +20,11 @@ from dashboard.console.overview_contracts import (
     Executor,
     HourFlow,
     Overview,
+    RegisteredExecutor,
     SlaDay,
 )
 from dashboard.console.overview_repo import Actor, actor
-from dashboard.console.registrations import registrations
+from dashboard.console.registrations import current_registrations
 from dashboard.console.sla import TARGET_S
 from dashboard.console.timeline import populate_timeline, role_activity
 from dashboard.console.writer_kind import KIND_WINDOW, is_executor
@@ -119,6 +120,13 @@ async def _read[T](gate: asyncio.Semaphore, query: Callable[..., Awaitable[T]], 
         return await query(s, *args)
 
 
+async def _registered(gate: asyncio.Semaphore, now: datetime) -> list[RegisteredExecutor]:
+    """Свои копии: сводка дописывает имена и ленту, а снимок общий с экраном «Агенты»."""
+    async with gate:
+        rows = await current_registrations(now)
+    return [row.model_copy(update={"activity": list(row.activity)}) for row in rows]
+
+
 async def _tasks(gate: asyncio.Semaphore, now: datetime) -> tuple[
         list[RoomTaskRow], dict[Actor, tuple[str, str, str]], list[RoomTaskRow], set[Key]]:
     async with gate, get_session() as s:
@@ -148,7 +156,7 @@ async def _build_overview() -> Overview:
         _read(gate, overview_repo.created_since, day), _read(gate, overview_repo.done_since, week),
         _read(gate, overview_repo.last_seen, week),
         _read(gate, overview_repo.writer_kinds, now - KIND_WINDOW),
-        _read(gate, registrations, now),
+        _registered(gate, now),
         _read(gate, repo.created_and_first_claim, now - timedelta(days=SLA_DAYS)),
         _read(gate, executor_names, now), _read(gate, overview_repo.current_sessions),
         _read(gate, role_activity, now), _tasks(gate, now))

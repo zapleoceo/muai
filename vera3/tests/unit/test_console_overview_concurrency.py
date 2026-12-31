@@ -35,7 +35,7 @@ async def test_overview_reads_at_most_three_at_once(sqlite_db, monkeypatch):
     report = await overview_module.overview()
 
     assert overview_module.READ_CONCURRENCY == 3
-    assert state["total"] == 10  # девять чтений и _tasks
+    assert state["total"] == 9  # восемь чтений и _tasks; регистрации читает общий с «Агентами» снимок
     assert 2 <= state["peak"] <= overview_module.READ_CONCURRENCY
     assert report.model_dump(exclude={"generated_at"}) == baseline.model_dump(
         exclude={"generated_at"})

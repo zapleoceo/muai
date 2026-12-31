@@ -4,20 +4,23 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import lru_cache
+from typing import Any
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Bundle
+from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_access import OfficeAccessResultRow as Proof
 from vera_shared.db.models_office_access import OfficeAccessWorkspaceRow as Workspace
 from vera_shared.db.models_office_registry import OfficeExecutorEventRow as Event
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import pm_presence
+from vera_shared.office import live_signal, pm_presence
 from vera_shared.office.agent_names import agent_name, shown_model
+from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.room.lease_keys import RECOVERY_KEY
@@ -25,7 +28,10 @@ from vera_shared.room.lease_keys import RECOVERY_KEY
 from dashboard.console.overview_contracts import RegisteredExecutor
 from dashboard.console.passport_view import passport_view
 from dashboard.console.presence import lease_ends, presence_now
+from dashboard.poll_read import PollRead
 
+# Серверный прогон входит один раз, поэтому на экране остаётся сутки, обычная сессия — неделю.
+RUN_SHOWN, SESSION_SHOWN = timedelta(days=1), timedelta(days=7)
 YIELD_EVERY = 100  # строк подряд: дальше поток отдаётся другим запросам
 # Столбцы реестра, нужные снимку. Целые записи не строим: их около тысячи на каждое чтение.
 _REG = Bundle("reg", Reg.executor_id, Reg.epoch, Reg.principal, Reg.status, Reg.last_seen_at, Reg.ready_until,
@@ -86,18 +92,40 @@ def _state(reg: Reg | None, current: bool, now: datetime) -> tuple[str, str]:
     return reg.status, "registry"
 
 
+def _shown(now: datetime, held_until: Any) -> Any:
+    """Вход с живой арендой или недавно замеченный. Остальные из базы не удаляются, их имена хранит книга имён."""
+    def seen_since(cut: datetime) -> Any:
+        return or_(Instance.last_seen_at >= cut, Reg.last_seen_at >= cut, live_signal.beat_column() >= cut.isoformat())
+    server = Instance.principal.startswith(BROKER_PREFIX, autoescape=True)
+    return or_(held_until.is_not(None), seen_since(now - RUN_SHOWN), and_(~server, seen_since(now - SESSION_SHOWN)))
+
+
+#: Сводка и экран «Агенты» открываются вместе и ждут одно чтение. После него ничего не хранится.
+_running = PollRead[list[RegisteredExecutor]](ttl=0)
+
+
+async def current_registrations(now: datetime) -> list[RegisteredExecutor]:
+    """Общий снимок для одновременных читателей: строки не менять, а копировать."""
+    async def build() -> list[RegisteredExecutor]:
+        async with get_session() as s:
+            return await registrations(s, now)
+    return await _running.get(build)
+
+
 async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecutor]:
-    """Одна выборка для всех экземпляров, без соединения по подписям сессий."""
+    """Одна выборка для показанных экземпляров (`_shown`), без соединения по подписям сессий."""
+    held, started = lease_ends(now)
     verified = _verified(now)
     access = verified.c
     query = (select(Instance.instance_id, Instance.label, Instance.principal, Instance.epoch,
                     Instance.last_seen_at, Instance.client_info, _REG, _latest("hello", "reconnect"), _latest("state"),
-                    access.project_key, access.principals, *lease_ends(now))
+                    access.project_key, access.principals, held, started)
              .select_from(Instance)
              .outerjoin(Reg, Reg.executor_id == Instance.instance_id)
              .outerjoin(verified, and_(
                  access.instance_id == Reg.executor_id, access.epoch == Reg.epoch,
                  access.principal == Reg.principal, access.machine == Reg.machine))
+             .where(_shown(now, held))
              .order_by(Instance.label, Instance.instance_id, access.project_key))
     result: dict[str, RegisteredExecutor] = {}
     # Project names, models and device labels repeat. Never retain their input across snapshots.
