@@ -1,8 +1,5 @@
-"""Direct sends: only with telegram:send.direct, which the owner grants by its own checkbox.
-
-No bot button, but the same fail-closed gate right before Telegram, a per-connector rate
-limit, an audit row without text, a notice to the owner in Vera's bot for every send, and
-the agent's request_id so a retry never sends twice.
+"""Direct sends require telegram:send.direct and a last permission check before Telegram.
+Rate limits, a private receipt, an owner notice and request_id protect each delivery.
 """
 from __future__ import annotations
 

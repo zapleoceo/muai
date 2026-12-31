@@ -102,7 +102,7 @@ async def handle(owner_id: int, incoming: Incoming, rule: Rule) -> tuple[str, li
         text = await compose(rule, incoming.chat_title, lines)
     except ValueError:
         return _say(incoming, notice_html(
-            incoming, rule, "Черновик не сохранён. Проверь ссылку и используй HTTPS."),
+            incoming, rule, "Черновик не сохранён. Проверь длину текста и ссылки HTTPS."),
             "draft_failed")
     except LLMCallFailed as exc:
         log.warning("react draft: model unavailable for event %s: %s",

@@ -24,6 +24,7 @@ class _MailText(HTMLParser):
         self.tables = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        del attrs  # Plain mail contains only visible text, never attribute values.
         if tag == "table":
             self.tables += 1
         if tag == "br":

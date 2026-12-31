@@ -41,6 +41,9 @@ async def compose(rule: Rule, chat_title: str, lines: list[ChatLine]) -> str:
     text, _ = await chat_async(messages=build_messages(rule, chat_title, lines),
                                capability=await _capability(), max_tokens=600,
                                temperature=0.4, workflow="telegram_react_draft", agent="telegram-react-draft")
-    draft = text.strip().strip('"').strip()[:DRAFT_CHARS]
+    draft = text.strip().strip('"').strip()
+    if len(draft) > DRAFT_CHARS:
+        # A shortened URL can still point to a different, valid destination.
+        raise ValueError("draft exceeds the requested length")
     return outgoing_editor.prepare(draft, channel="telegram_user", audience="external",
                                    purpose="draft", markup="markdown")

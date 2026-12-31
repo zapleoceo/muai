@@ -86,7 +86,8 @@ async def test_draft_uses_telegram_entities_without_an_extra_call(monkeypatch, s
 
 
 @pytest.mark.asyncio
-async def test_draft_rejects_http_without_losing_target_silently(monkeypatch, sqlite_db):
-    async with stage(monkeypatch, model_reply="http://example.org") as sample:
+@pytest.mark.parametrize("raw", ["http://example.org", "a" * 990 + " " + TARGET], ids=["http", "truncated"])
+async def test_draft_rejects_invalid_or_partial_links(monkeypatch, sqlite_db, raw):
+    async with stage(monkeypatch, model_reply=raw) as sample:
         assert await run(sample) == "draft_failed"
         assert not sample.telegram.drafts and "HTTPS" in sample.bot.sent[0][1]
