@@ -1160,18 +1160,34 @@ OAuth. Выбор транспорта зависит от существующ�
 версию пакета или образа перед выпуском. Флаг --allow-write не включать,
 analytics.edit не запрашивать; доступные инструменты сверить после запуска.
 
+Для Analytics MCP 1.1.1 проверены локальные discovery, регистрация клиента и
+формирование запроса PKCE штатным Hub. Для живого сервера оператор настраивает
+HTTPS issuer, сверяет Google callback самого Analytics MCP и добавляет callback
+Веры в точный список разрешённых redirect URI Analytics MCP. Поставщик хранит
+регистрации и токены в памяти процесса, поэтому после перезапуска может
+потребоваться повторный вход. Грант Hub не заменяет роль Viewer на нужном
+свойстве. [Режим HTTP и OAuth у Google](https://developers.google.com/analytics/devguides/MCP#remote-multi-tenant-http-server).
+
 Альтернатива OAuth — service account с ролью Viewer только нужного GA4 property,
 а не административной ролью Cloud project. Это не даёт доступа к GSC:
 для того же principal отдельно проверяется разрешение на точный GSC site.
 Credentials и refresh tokens остаются только в vault штатного подключения.
 Hub grant на аналитику выдаётся отдельно; право Gmail не расширяется.
 
-Для Search Console нужен отдельный API-адаптер в Hub с областью
-webmasters.readonly. Минимальный набор операций: список разрешённых sites и
-[Search Analytics query](https://developers.google.com/webmaster-tools/v1/searchanalytics/query).
-Список sites служит выбору разрешённого ресурса; отчёты ограничиваются
-подтверждённым сайтом. Не добавляйте операции регистрации site, верификации,
-изменения sitemap или индексирования. Наличие GA MCP не предоставляет GSC.
+Для Search Console настройте отдельный `personal/searchconsole` с правом
+`webmasters.readonly`. Выберите свойство из [авторизованного списка sites](https://developers.google.com/webmaster-tools/v1/sites/list)
+и укажите его точный адрес API. Например, для свойства `sc-domain:example.com`
+это `https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com`.
+Hub принимает HTTP с Bearer из штатного хранилища. Текущий этап использует
+короткоживущий токен для контрольного чтения; по окончании срока он требует замены.
+Постоянное OAuth-подключение Search Console настраивается отдельно.
+
+Права `*` и `personal` этот коннектор не открывают. Разрешённому агенту
+оператор добавляет точное право `personal/searchconsole`. У коннектора два
+инструмента, `site_get` и `search_analytics`. Второй читает
+[Search Analytics query](https://developers.google.com/webmaster-tools/v1/searchanalytics/query)
+за заданный период, допускает группировку, смещение и число строк. Оба инструмента
+обращаются к одному настроенному свойству; агент не выбирает его в аргументах.
 
 ### Минимальная живая приёмка после авторизации
 
