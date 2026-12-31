@@ -78,7 +78,7 @@ async def check_desktop(page, width):
             "activity": [{"at": ago(n), "kind": "progress", "label": "Отчёт о работе"} for n in times],
         }
 
-    await page.route("**/api/overview", lambda route: route.fulfill(json={
+    await page.route("**/api/overview*", lambda route: route.fulfill(json={
         "generated_at": ago(0), "flow": [], "executors": [],
         "registrations": [sample("Проверка", [49, 31, 18, 9]), sample("Сборка", [43, 21, 15, 4])],
     }))

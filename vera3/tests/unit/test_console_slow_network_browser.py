@@ -22,7 +22,7 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.parametrize("width", [375, 1280])
 
 UNKNOWN = "Ответа нет. Действие могло выполниться, проверьте карточку"
 JOURNAL = re.compile(r"/js/views/office-journal\.js(\?|$)")
-OVERVIEW = re.compile(r"/console/api/overview$")
+OVERVIEW = re.compile(r"/console/api/overview(?:[?]|$)")
 BOARD = re.compile(r"/console/api/queue/(board|changes)")
 KIT = re.compile(r"/js/kit\.js\?check=\d+$")
 

@@ -22,8 +22,8 @@ async def test_the_scene_is_read_before_what_lies_below_it(served, chromium, ans
         await release.wait()
         await route.continue_()
 
-    await page.route("**/api/agents", held)
-    async with page.expect_response("**/api/overview"), page.expect_response("**/api/queue/board*"):
+    await page.route("**/api/agents?desk=true", held)
+    async with page.expect_response("**/api/overview?desk=true"), page.expect_response("**/api/queue/board*"):
         await page.goto(f"{served}/console/")
     await page.clock.run_for(1_000)
     assert "agents" in asked
@@ -40,4 +40,14 @@ async def test_the_scene_is_read_before_what_lies_below_it(served, chromium, ans
             await page.clock.run_for(50)
     assert asked.count("overview") == 1  # плитка исполнителей берёт ответ сцены
     release.set()
+    await context.close()
+
+
+async def test_a_full_screen_does_not_take_the_short_answer_of_the_desk(served, chromium):  # noqa: F811
+    context, page, _ = await new_page(chromium, served, 1280)
+    async with page.expect_response("**/api/overview?desk=true"), page.expect_response("**/api/agents?desk=true"):
+        await page.goto(f"{served}/console/")
+    async with page.expect_response(lambda r: r.url.endswith("/api/overview")), \
+            page.expect_response(lambda r: r.url.endswith("/api/agents")):
+        await page.evaluate("location.hash = '#agents-live'")
     await context.close()

@@ -4,7 +4,7 @@ import { h, icon, toast, usd } from "../kit.js";
 import { spending } from "../views/owner-usage.js";
 import { openSpending } from "../views/broker-usage.js";
 import { patchChildren } from "../patch.js";
-import { daySla, hubData, overviewData } from "../store.js";
+import { daySla, hubData, deskOverviewData } from "../store.js";
 import { duration } from "../format.js";
 import { presenceWord } from "../views/agent-presence.js";
 import { virtualOffice } from "./virtual-office.js";
@@ -211,7 +211,7 @@ export function widgets(ctx) {
   /** У исполнителей свой счётчик: их перечитывают чаще, чем плитки сводки, и ответ плиток не должен пропасть. */
   function refreshRoster() {
     const current = ++rosterVersion;
-    return overviewData().then(data => { if (rosterVersion === current) roster(data); },
+    return deskOverviewData().then(data => { if (rosterVersion === current) roster(data); },
       error => { if (rosterVersion === current) throw error; });
   }
   /** При открытии исполнителей уже прочитала сцена: `people` отключает второе чтение той же сводки. */
