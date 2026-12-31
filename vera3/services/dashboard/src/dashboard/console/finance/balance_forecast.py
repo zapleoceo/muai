@@ -10,10 +10,10 @@ from fastapi import APIRouter, Query
 
 from dashboard.console.finance import (
     account_identity,
+    balance_projection,
     calendar_expected,
     calendar_facts,
     calendar_links,
-    calendar_windows,
     fx_repo,
     irregular,
     ledger,
@@ -27,10 +27,6 @@ ZERO = Decimal(0)
 
 def _label(name: str) -> str:
     return name.strip().casefold()
-
-
-def _plain(value: Decimal | None) -> str | None:
-    return None if value is None else format(value, "f")
 
 
 def _legacy_id(currency: str, name: str) -> str:
@@ -114,37 +110,6 @@ def _attach(entries: list[dict], accounts: dict[str, dict]) -> list[dict]:
     return result
 
 
-def _band(item: dict) -> tuple[Decimal, Decimal, Decimal] | None:
-    amount = item.get("amount")
-    if amount is None or item.get("floating"):
-        return None
-    minimum, maximum = item.get("min"), item.get("max")
-    if item.get("estimate") and (minimum is None or maximum is None):
-        return None
-    low, high = Decimal(minimum or amount), Decimal(maximum or amount)
-    center = min(high, max(low, Decimal(amount)))
-    return low, center, high
-
-
-def _point(values: list[Decimal | None], accounts: list[dict], rates: dict[str, Decimal | None]) -> Decimal | None:
-    if not values or any(v is None or (v != 0 and rates.get(a["currency"]) is None)
-                         for v, a in zip(values, accounts, strict=True)):
-        return None
-    return sum((v * (rates[a["currency"]] or ZERO) for v, a in zip(values, accounts, strict=True)
-                if v is not None and v != 0), ZERO)
-
-
-def _adjust(item: dict, day: str, first: str) -> tuple[Decimal, Decimal, Decimal]:
-    low, center, high = _band(item) or (ZERO, ZERO, ZERO)
-    # A historical date range is a timing envelope, not a promise to move cash on the latest date.
-    start = max(first, item.get("due_start") or item["day"])
-    end = max(first, item.get("due_end") or item["day"])
-    mid = min(end, max(start, item["day"]))
-    if item["direction"] == "out":
-        return -(high if day >= start else ZERO), -(center if day >= mid else ZERO), -(low if day >= end else ZERO)
-    return low if day >= end else ZERO, center if day >= mid else ZERO, high if day >= start else ZERO
-
-
 def build(data: dict, entries: list[dict], today: date, radius: int, *, currency: str,
           sources: frozenset[str] = frozenset(), account_ids: frozenset[str] = frozenset(),
           rate_details: dict[str, dict]) -> dict:
@@ -191,41 +156,16 @@ def build(data: dict, entries: list[dict], today: date, radius: int, *, currency
             rates[code] = Decimal(quote["rate"])
             if quote.get("stale"):
                 stale_rates.append({"currency": code, "quoted_at": quote.get("quoted_at")})
-    observations = [[a["facts"].get(d) for a in selected] for d in dates[:radius + 1]]
-    facts = [_plain(_point(values, selected, rates)) for values in observations]
     scoped = [item for item in attached if item["account_id"] in selected_ids]
     unavailable = sum(1 for item in attached if not item["account_id"] and (currency == "ALL" or item["currency"] == currency))
     included = [item for item in scoped if item["status"] == calendar_expected.EXPECTED
-                and not item["unconfirmed"] and _band(item) is not None]
-    actual = {a["id"]: a["facts"].get(anchor) for a in selected}
-    cumulative: dict[str, list[dict]] = defaultdict(list)
-    for item in included:
-        if item.get("window_start") and item.get("window_end"):
-            for day in dates[radius + 1:]:
-                cumulative[item["account_id"]].extend(calendar_windows.on([item], day))
-        else:
-            cumulative[item["account_id"]].append(item)
-    first_future = dates[radius + 1]
-    future = []
-    for day in dates[radius + 1:]:
-        low, center, high = [], [], []
-        for account in selected:
-            base = actual[account["id"]]
-            pieces = [_adjust(item, day, first_future) for item in cumulative[account["id"]]]
-            for index, target in enumerate((low, center, high)):
-                target.append(base + sum((p[index] for p in pieces), ZERO) if base is not None else None)
-        active = [item for item in included if (item.get("window_start") or item.get("due_start") or item["day"]) <= day
-                  <= (item.get("window_end") or item.get("due_end") or item["day"])]
-        future.append({"low": _plain(_point(low, selected, rates)) if included else None,
-                       "center": _plain(_point(center, selected, rates)) if included else None,
-                       "high": _plain(_point(high, selected, rates)) if included else None,
-                       "items": [{"title": item["title"], "kind": item["kind"]} for item in active[:8]],
-                       "item_count": len(active)})
-    return {"today": anchor, "radius": radius, "dates": dates, "actual": facts, "forecast": future,
-            "actual_coverage": [sum(v is not None for v in day) for day in observations],
+                and not item["unconfirmed"] and balance_projection.band(item) is not None]
+    series = balance_projection.series(selected, included, dates, radius, rates)
+    return {"today": anchor, "radius": radius, "dates": dates, **series,
+            "partial": balance_projection.partial(selected, included, dates, radius, rates),
             "account_filter": sorted(account_ids),
             "accounts": [{k: a[k] for k in ("id", "name", "currency", "source")} for a in roster],
-            "coverage": {"selected": len(selected), "anchored": sum(v is not None for v in actual.values()),
+            "coverage": {"selected": len(selected), "anchored": series["actual_coverage"][radius],
                          "planned": sum(not e["estimate"] for e in included), "estimated": sum(e["estimate"] for e in included),
                          "unmodelled": len(scoped) - len(included), "unassigned": unavailable,
                          "ambiguous": sum(bool(a.get("ambiguous")) for a in selected),
