@@ -7,7 +7,7 @@ from contextlib import aclosing
 
 import pytest
 from console_kit import client, console_app
-from dashboard.console import live, routes, session
+from dashboard.console import live, live_ticker, routes, session
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow
@@ -122,7 +122,7 @@ async def test_disconnect_stops_the_stream_and_frees_the_slot(sqlite_db):
 
     out = [frame async for frame in live.change_stream(None, gone, always, poll_s=0)]
     assert len(out) == 1 and calls == 2
-    assert live._open_streams == 0 and live.stream_slot_free()
+    assert live_ticker._ticker is None
 
 
 async def test_route_resumes_from_last_event_id_with_unbuffered_headers(sqlite_db, monkeypatch):
@@ -157,7 +157,7 @@ async def test_an_expired_session_closes_the_open_stream(sqlite_db):
         await questions.ask(room="main", task_id="T-1", agent="claude",
                             fencing_token=token, question="после протухания")
     assert len(out) == 1 and parse(out[0])[0] == "hello"
-    assert live._open_streams == 0
+    assert live_ticker._ticker is None
 
 
 async def test_the_route_rechecks_the_session_on_every_cycle(sqlite_db, monkeypatch):
@@ -194,13 +194,16 @@ async def test_events_outside_the_queue_are_invisible(sqlite_db):
     assert parse(hello)[1] < ghost and ping == ": ping\n\n"
 
 
-async def test_too_many_streams_get_503(sqlite_db, monkeypatch):
-    monkeypatch.setattr(live, "MAX_STREAMS", 0)
-    async with client(console_app()) as c:
-        response = await c.get("/console/api/stream")
-    # понятный ответ лишней вкладке; live.js после трёх неудач переходит на опрос раз в 10 с
-    assert response.status_code == 503 and response.headers["retry-after"] == "30"
-    assert response.json()["detail"] == "слишком много открытых потоков"
+async def test_every_open_tab_has_its_stream(sqlite_db):
+    """Отказ лишней вкладке переводил её на опрос всего экрана раз в 10 с, а это в сотни раз дороже потока."""
+    streams = [live.change_stream(None, never, always, poll_s=0) for _ in range(20)]
+    try:
+        for stream in streams:
+            assert parse(await stream.__anext__())[0] == "hello"
+    finally:
+        for stream in streams:
+            await stream.aclose()
+    assert live_ticker._ticker is None
 
 
 @pytest.mark.parametrize(("raw", "expected"), [

@@ -297,7 +297,7 @@ async def test_the_ticker_lives_only_while_streams_are_open():
         assert seen == [], "никто не ждёт снимка — база не опрашивается"
         await first.aclose()
         assert live_ticker._ticker is ticker and not ticker.task.done()
-    assert live_ticker._ticker is None and live._open_streams == 0
+    assert live_ticker._ticker is None
     done, _ = await asyncio.wait({ticker.task}, timeout=5)
     assert done == {ticker.task}
 
@@ -353,7 +353,7 @@ async def test_a_database_error_closes_all_streams_and_the_next_one_starts_afres
         with monkeypatch.context() as patch:
             patch.setattr(live_topics, "probe_all", down)
             assert await asyncio.gather(*(frame(s) for s in streams)) == [None, None]
-    assert live._open_streams == 0 and live_ticker._ticker is None
+    assert live_ticker._ticker is None
     async with opened(1, heartbeat_s=0) as [fresh]:
         await frame(fresh)
         assert await frame(fresh) == ": ping\n\n"
