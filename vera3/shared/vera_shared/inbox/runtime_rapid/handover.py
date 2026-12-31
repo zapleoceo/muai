@@ -5,10 +5,8 @@ import re
 from datetime import date, timedelta
 from hashlib import sha256
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.alarm import already_raised, raise_alarm
@@ -17,11 +15,10 @@ from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.read_policy import NAMES, Row, channel
 from vera_shared.inbox.routing import JIRA_ONLY as JIRA_ONLY
 from vera_shared.inbox.runtime_rapid import (
-    case_links,
     context,
     handover_card,
+    handover_repeat,
     owner_question,
-    owner_reply,
 )
 from vera_shared.inbox.runtime_rapid.alarm_context import (
     describe_alarm,
@@ -38,22 +35,19 @@ from vera_shared.inbox.runtime_rapid.handover_card import VERIFY as VERIFY
 from vera_shared.inbox.runtime_rapid.handover_card import facts as facts
 from vera_shared.inbox.runtime_rapid.handover_card import marks as marks
 from vera_shared.inbox.runtime_rapid.handover_card import reason as reason
+from vera_shared.inbox.runtime_rapid.handover_repeat import REPEAT_CARDS as REPEAT_CARDS
+from vera_shared.inbox.runtime_rapid.handover_repeat import REPEAT_WINDOW as REPEAT_WINDOW
+from vera_shared.inbox.runtime_rapid.handover_repeat import link_repeat as link_repeat
+from vera_shared.inbox.runtime_rapid.handover_repeat import text as _text
 from vera_shared.inbox.runtime_rapid.mark_read_gate import _PROVIDER_DONE, _receipt
 from vera_shared.ingest.envelope import parse_content
 from vera_shared.office import chat_answer
-from vera_shared.office.intake_common import office_room
-from vera_shared.room.task_events import record_event
-from vera_shared.room.task_status import LIVE_STATUSES
 from vera_shared.timeutil import owner_local, utc_naive_now
-from vera_shared.voice_help.attest_state import attestation_for
 
 # Only DOT and Duet may take a card of this project (room.personal.private_recipient).
 ALARM_WINDOW = timedelta(days=1)
 _NO_PROJECT = "rule:unknown_project"
 REPEAT = "Повтор открытого вопроса · добавлено в карточку"
-# Open cards «Нужно решение» looked at for a repeat: the newest of the last days.
-REPEAT_WINDOW = timedelta(days=3)
-REPEAT_CARDS = 50
 
 
 def is_alarm(result: Row) -> bool:
@@ -128,11 +122,6 @@ def _talk(row: Row) -> str:
     return sha256(repr(context.thread({"account": None, "meta": {}, **row})).encode()).hexdigest()
 
 
-def _text(row: Row) -> str:
-    """A digest of the words. Empty for a bare attachment: two photos are not a repeat."""
-    words = " ".join(parse_content(row.get("content")).body.split())
-    return sha256(words.encode()).hexdigest() if re.sub(r"\[[^\]]*\]", "", words).strip() else ""
-
 
 def public_news_alarm(row: Row, result: Row) -> bool:
     """A third-party broadcast about a general threat is not a threat to the owner."""
@@ -186,47 +175,7 @@ async def outcome(db: AsyncSession, ticket: Row, row: Row, result: Row, route: s
 
 
 async def open_repeat(db: AsyncSession, row: Row) -> Task | None:
-    """Lock a live card with identical words or a confirmed reply edge in the same participant scope."""
-    text = _text(row)
-    if not text:
-        return None
-    own = f"vera-inbox-{row['id']}"
-    cards = await db.scalars(select(Task).where(
-        Task.room == office_room(), Task.task_id.startswith("vera-inbox-"), Task.task_id != own,
-        Task.status.in_(LIVE_STATUSES), Task.title.startswith(handover_card._TITLES[OWNER] + " · "),
-        Task.created_at >= utc_naive_now() - REPEAT_WINDOW).order_by(Task.created_at.desc()).limit(REPEAT_CARDS))
-    for card in list(cards):
-        for ref in card.refs or []:
-            ident = ref.get("ref") if isinstance(ref, dict) and ref.get("kind") == "event" else None
-            event = await db.get(EventRow, int(ident)) if str(ident or "").isdigit() else None
-            if event is None or event.source != row.get("source"):
-                continue
-            earlier = {"id": event.id, "source": event.source, "account": event.account,
-                       "meta": event.metadata_ or {}, "content": event.content_text,
-                       "triage": event.triage_metadata or {}}
-            same = case_links.same_scope(earlier, row)
-            if same and (_text(earlier) == text or case_links.reply_link(earlier, row)):
-                locked = await db.get(Task, (card.room, card.task_id), with_for_update=True, populate_existing=True)
-                if (locked is not None and locked.status in LIVE_STATUSES
-                        and not await attestation_for(db, locked.room, locked.task_id)):
-                    await link_repeat(db, locked, row)
-                    if reply := await owner_reply.find(db, row):
-                        await link_repeat(db, locked, {"id": reply})
-                    return locked
-    return None
-
-
-async def link_repeat(db: AsyncSession, task: Task, row: Row) -> None:
-    """Preserve every source without replacing a coordinator's current instructions."""
-    ident = str(row["id"])
-    if any(ref.get("kind") == "event" and str(ref.get("ref")) == ident for ref in task.refs or []):
-        return
-    task.refs = [*(task.refs or []), {"kind": "event", "ref": ident}]
-    await record_event(
-        db, room=task.room, task_id=task.task_id, kind="metadata_updated", agent="office_dashboard",
-        source_kind="service", text="Контекст темы дополнен",
-        data={"event_id": row["id"]},
-    )
+    return await handover_repeat.open_repeat(db, row, limit=REPEAT_CARDS, window=REPEAT_WINDOW)
 
 
 async def open_card(db: AsyncSession, row: Row, result: Row, kind: str) -> str:
