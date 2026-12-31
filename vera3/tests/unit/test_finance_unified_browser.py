@@ -87,6 +87,7 @@ async def test_unified_finance_history_keeps_filters(served, chromium, monkeypat
         await history.get_by_text("Списано тогда", exact=True).wait_for()
         assert await account_filter.input_value()==account_id
         assert await view.get_by_label("Направление", exact=True).input_value()=="expense"
+        await view.locator(".fin-history-detail > summary").click()
         accounts = view.get_by_role("button", name="По счетам")
         if await accounts.get_attribute("aria-expanded") != "true":
             await accounts.click()

@@ -1,6 +1,7 @@
 /** Движение по сцене: лист летит между столами только после записи журнала или новой доски. */
 import { h } from "../dom.js";
 import { icon } from "../kit.js";
+import { sceneCorridor } from "./virtual-office-routing.js";
 
 const LONG = 1700, GAP = 350, AT_ONCE = 4, GLOW = 2200;
 
@@ -22,14 +23,17 @@ export function flights(scene, still) {
       const r = node.getBoundingClientRect();
       return [r.left - box.left + r.width / 2, r.top - box.top + Math.min(r.height / 2, 50)];
     };
-    const [x1, y1] = centre(from), [x2, y2] = centre(to), lift = Math.min(60, 18 + Math.hypot(x2 - x1, y2 - y1) / 8);
+    const path = sceneCorridor(scene, box, centre(from), centre(to), from, to);
+    if (!path || path.distance === 0) { arrive(to); return; }
     const sheet = h("span", {class:"vo-sheet", "data-talk":talk ? "" : null}, icon(talk ? "broker" : "tasks", 13), h("b", {}, text));
     layer.append(sheet);
     const at = (x, y, scale) => `translate(${x}px,${y}px) translate(-50%,-50%) scale(${scale})`;
-    const run = sheet.animate([{transform:at(x1, y1, .6), opacity:0}, {transform:at(x1, y1 - 14, 1), opacity:1, offset:.14},
-      {transform:at((x1 + x2) / 2, Math.min(y1, y2) + Math.abs(y1 - y2) / 2 - lift, 1), opacity:1, offset:.52},
-      {transform:at(x2, y2 - 10, 1), opacity:1, offset:.88}, {transform:at(x2, y2, .6), opacity:0}],
-    {duration:LONG, delay, easing:"ease-in-out", fill:"backwards"});
+    let travelled = 0;
+    const frames = path.points.map(([x, y], i) => {
+      if (i) travelled += Math.abs(x - path.points[i - 1][0]) + Math.abs(y - path.points[i - 1][1]);
+      return {transform:at(x, y, 1), opacity:1, offset:travelled / path.distance};
+    });
+    const run = sheet.animate(frames, {duration:LONG, delay, easing:"linear", fill:"backwards"});
     run.onfinish = () => { sheet.remove(); arrive(to); };
     run.oncancel = () => sheet.remove();
   }

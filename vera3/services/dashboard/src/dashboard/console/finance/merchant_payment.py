@@ -15,6 +15,9 @@ REFERENCE = re.compile(r"\bmerchant[ \t]+reference(?:[ \t]+(?:number|id))?[ \t]*
 META_ISSUER = "business-updates.facebook.com"
 _META_NOT_INVOICE = re.compile(r"\bэто\s+не\s+сч[её]т\s+на\s+оплату\b", re.IGNORECASE)
 _META_PAYMENT_DETAILS = re.compile(r"\bсведения\s+об\s+оплате\b", re.IGNORECASE)
+# HTML-to-text extraction can join these adjacent issuer headings without whitespace.
+_META_HEADER_JOIN = re.compile(r"(?<=оплату)(?=сведения\s+об\s+оплате)|"
+                               r"(?<=оплате)(?=сумма\s+по\s+сч[её]ту\s*:)", re.IGNORECASE)
 _META_REFERENCE = re.compile(r"(?<!\w)контрольный[ \t]+номер[ \t]*:[ \t]*"
                              r"([a-z0-9][a-z0-9_-]{5,63})(?![\w-])", re.IGNORECASE)
 # FACEBK's descriptor is not the bank's approval code or its own operation reference.
@@ -41,6 +44,7 @@ def meta_paid_form(body: str, issuer: str) -> bool:
     if issuer.rpartition("@")[2] != META_ISSUER:
         return False
     head = re.split(receipt.QUOTED, body, maxsplit=1)[0].translate(_SPACES_MASK)
+    head = _META_HEADER_JOIN.sub(" ", head)
     return bool(_META_NOT_INVOICE.search(head) and _META_PAYMENT_DETAILS.search(head)
                 and _META_REFERENCE.search(head))
 

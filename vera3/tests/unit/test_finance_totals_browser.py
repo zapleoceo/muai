@@ -33,6 +33,7 @@ async def opened(chromium, served, width=1280):
     page, errors = await browser.open_console(chromium, served, width, "#finance")
     await page.wait_for_load_state("networkidle")
     view = browser.window(page, "finance").locator(".fin-page")
+    await view.locator(".fin-history-detail > summary").click()
     await view.get_by_role("button", name="Изменение валют, %").click()
     accounts = view.get_by_role("button", name="По счетам")
     if await accounts.get_attribute("aria-expanded") == "true":
@@ -106,6 +107,7 @@ async def test_period_scopes_the_axis_and_is_remembered(served, chromium):
         assert await plot.get_attribute("aria-valuemax") == "3"
         await page.reload()
         await page.wait_for_load_state("networkidle")
+        await view.locator(".fin-history-detail > summary").click()
         await view.get_by_role("button", name="Изменение валют, %").click()
         assert await plot.get_attribute("aria-valuemax") == "3"
         assert await view.get_by_label("Начало периода").input_value() == ago(5)

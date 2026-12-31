@@ -167,9 +167,12 @@ def kv(monkeypatch):
     monkeypatch.setenv("INBOX_STORE", "kv")
 
 
-async def asked(sqlite_db, n: int, text: str, meta: dict = TALK) -> dict:
+async def asked(sqlite_db, n: int, text: str, meta: dict = TALK,
+                *, topics: list[str] | None = None) -> dict:
     incoming = event(n, meta=meta, received_at=utc_naive_now())
     incoming.content_text = body(text)
+    if topics is not None:
+        incoming.triage_metadata = {**(incoming.triage_metadata or {}), "topics": topics}
     await add(sqlite_db, incoming)
     verdict = {**said(question="Кто заберёт ключи в субботу?"), "_dispatcher": {**said()["_dispatcher"], "item_id": n}}
     await rapid.process_event(await lease(n), agent=AsyncMock(return_value=verdict))
@@ -348,3 +351,78 @@ async def test_the_golden_inbox_asks_the_owner_no_more_and_loses_nothing(named_o
             if got not in next(golden.expect for golden in judged if golden.id == name)} == {}
     loud = [golden.id for golden in judged if golden.action and "closed" in golden.never]
     assert loud and not [name for name in loud if seen[name] == "closed"]
+
+
+async def test_reply_chain_keeps_three_sources_in_one_live_card(sqlite_db, kv):
+    await configure()
+    first = await asked(sqlite_db, 1, "Кто заберёт ключи в субботу?", {**TALK, "msg_id": 101}, topics=["ключи"])
+    second = await asked(sqlite_db, 2, "Забрать можно после обеда.",
+                         {**TALK, "msg_id": 102, "reply_to_msg_id": 101}, topics=["ключи"])
+    third = await asked(sqlite_db, 3, "Ключи оставили на стойке.",
+                        {**TALK, "msg_id": 103, "reply_to_msg_id": 102, "media_kind": "voice"},
+                        topics=["ключи"])
+    assert first["task_id"] == second["task_id"] == third["task_id"] == "vera-inbox-1"
+    async with get_session() as db:
+        card = await db.get(RoomTaskRow, (office_room(), "vera-inbox-1"))
+        assert [(ref["kind"], ref["ref"]) for ref in card.refs] == [
+            ("event", str(n)) for n in (1, 2, 3)
+        ]
+        assert card.status != "done"
+        await handover.link_repeat(db, card, {"id": 3})
+        assert len(card.refs) == 3
+        assert await db.get(RoomTaskRow, (office_room(), "vera-inbox-3")) is None
+
+
+@pytest.mark.parametrize("over", [
+    {"account": "another"}, {"sender_id": "another"}, {"message_thread_id": 8},
+    {"telegram_slot": "another"}, {"chat_id": -99},
+])
+async def test_reply_edge_never_crosses_participant_scope(sqlite_db, kv, over):
+    await configure()
+    await asked(sqlite_db, 1, "Кто заберёт ключи в субботу?", {**TALK, "msg_id": 101}, topics=["ключи"])
+    item = event(2, meta={**TALK, "msg_id": 102, "reply_to_msg_id": 101, **over},
+                 received_at=utc_naive_now())
+    item.content_text = body("Ключи оставили на стойке.")
+    item.triage_metadata = {**(item.triage_metadata or {}), "topics": ["ключи"]}
+    if "account" in over:
+        item.account = over["account"]
+    await add(sqlite_db, item)
+    async with get_session() as db:
+        assert await handover.open_repeat(db, {"id": 2, "source": "telegram", "account": item.account,
+                                              "meta": item.metadata_, "content": item.content_text,
+                                              "triage": item.triage_metadata}) is None
+
+
+async def test_reply_arriving_before_parent_can_join_on_confirmed_edge(sqlite_db, kv):
+    await configure()
+    first = await asked(sqlite_db, 2, "Ключи на стойке.",
+                        {**TALK, "msg_id": 102, "reply_to_msg_id": 101}, topics=["ключи"])
+    late = await asked(sqlite_db, 1, "Кто заберёт ключи в субботу?", {**TALK, "msg_id": 101}, topics=["ключи"])
+    assert first["task_id"] == late["task_id"] == "vera-inbox-2"
+
+
+async def test_forum_thread_alone_does_not_merge_different_topics(sqlite_db, kv):
+    await configure()
+    meta = {**TALK, "message_thread_id": 9}
+    await asked(sqlite_db, 1, "Кто заберёт ключи в субботу?", {**meta, "msg_id": 101})
+    other = await asked(sqlite_db, 2, "Как оформить отпуск?", {**meta, "msg_id": 102})
+    assert other["task_id"] == "vera-inbox-2"
+
+
+@pytest.mark.parametrize("text", ["Как оформить отпуск?", "Кто заберёт ключи в субботу?"])
+async def test_topic_change_does_not_join_even_a_reply_or_literal_repeat(sqlite_db, kv, text):
+    await configure()
+    await asked(sqlite_db, 1, "Кто заберёт ключи в субботу?",
+                {**TALK, "msg_id": 101}, topics=["ключи"])
+    other = await asked(sqlite_db, 2, text,
+                        {**TALK, "msg_id": 102, "reply_to_msg_id": 101}, topics=["отпуск"])
+    assert other["task_id"] == "vera-inbox-2" and "repeat_of" not in other
+
+
+async def test_unknown_topic_does_not_confirm_a_new_reply_case(sqlite_db, kv):
+    await configure()
+    await asked(sqlite_db, 1, "Кто заберёт ключи в субботу?",
+                {**TALK, "msg_id": 101}, topics=["ключи"])
+    other = await asked(sqlite_db, 2, "Забрать можно после обеда.",
+                        {**TALK, "msg_id": 102, "reply_to_msg_id": 101}, topics=[])
+    assert other["task_id"] == "vera-inbox-2" and "repeat_of" not in other

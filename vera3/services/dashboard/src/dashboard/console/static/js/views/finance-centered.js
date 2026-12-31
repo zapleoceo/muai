@@ -75,6 +75,11 @@ function choices(title, key, options, selected) {
       h("input", {type:"checkbox",name:key,value:id,checked:selected.includes(id)}), text))));
 }
 
+/** One chart and one filter state for Balance and Calendar, not two background reads. */
+export function centeredBalance(state, finance) {
+  return state.centered ??= financeCentered(finance);
+}
+
 /** A read-only chart kept beside the existing calendar and journal. */
 export function financeCentered(finance) {
   const root = h("section", {class:"fin-card fin-centered", "aria-label":"История и прогноз баланса"});
@@ -175,6 +180,8 @@ export function financeCentered(finance) {
       if (data.account_filter) selected.account = data.account_filter;
       controls(data.accounts);
       draw(data);
+      root.accountRoster = data.accounts;
+      root.onAccounts?.(data.accounts);
       status.textContent = "";
       content.hidden = false;
     } catch {

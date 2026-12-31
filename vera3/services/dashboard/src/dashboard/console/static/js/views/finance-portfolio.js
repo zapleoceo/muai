@@ -35,7 +35,7 @@ function movement({days, usd}, period) {
   return box;
 }
 
-export function portfolio(report, redraw) {
+export function portfolio(report, redraw, roster = undefined) {
   const {days, currencies, usd} = report.balances;
   const list = h("section", {class:"fin-wallet", "aria-label":"Все счета"});
   const entries = new Map();
@@ -44,7 +44,8 @@ export function portfolio(report, redraw) {
     const id = JSON.stringify([currency,account]);
     if (!entries.has(id)) entries.set(id,{currency,account});
   }
-  const buttons = [], lines = [];
+  const buttons = [], lines = [], wallets = [];
+  const included = () => lines.filter(l => !l.button.hidden && shown.has(l.id));
   const clear = h("button", {type:"button", class:"plain", onclick:() => {
     shown.clear();
     for (const button of buttons) button.setAttribute("aria-pressed","false");
@@ -72,17 +73,34 @@ export function portfolio(report, redraw) {
       onclick:() => {
         if (shown.has(id)) shown.delete(id); else shown.add(id);
         button.setAttribute("aria-pressed",String(shown.has(id)));
-        clear.disabled = !lines.some(l => shown.has(l.id));
+        clear.disabled = !included().length;
         redraw();
       }}, mark(slot,color), h("span", {}, accountName(account), note ? h("small", {}, note) : null),
       h("strong", {}, point ? (point.estimated?"≈ ":"")+money.format(point.value)+" "+currency : "— "+currency));
     buttons.push(button);
     rows.append(button);
-    if (available) lines.push({id, line:{...line,color}, label, slot, rate});
+    wallets.push({button, data, point, currency, account, id});
+    if (available) lines.push({id, line:{...line,color}, label, slot, rate, button});
   }
-  clear.disabled = !lines.some(l => shown.has(l.id));
+  // The centered endpoint supplies the roster for the selected interval, including zeros with
+  // movement or a plan. Only a confirmed zero absent from that roster is an idle account.
+  function setRoster(accounts, notify = true) {
+    if (!Array.isArray(accounts)) return;
+    let changed = false;
+    for (const {button, data, point, currency, account, id} of wallets) {
+      const listed = accounts.some(a => a.id === data?.account_id
+        || a.currency === currency && a.name.trim().toLowerCase() === account.trim().toLowerCase());
+      const hidden = Boolean(point && !point.estimated && Number(point.value) === 0 && !listed);
+      if (button.hidden !== hidden && shown.has(id)) changed = true;
+      button.hidden = hidden;
+    }
+    clear.disabled = !included().length;
+    if (notify && changed) redraw();
+  }
+  setRoster(roster, false);
+  clear.disabled = !included().length;
   list.append(rows);
-  return {list, movement:period => movement(report.balances,period),
-    selected:() => lines.filter(l => shown.has(l.id)).map(({line,label,slot,rate}) => ({...line,label,slot,
+  return {list, setRoster, movement:period => movement(report.balances,period),
+    selected:() => included().map(({line,label,slot,rate}) => ({...line,label,slot,
       runs:line.runs.map(run => ({...run, values:run.values.map(v => Number(v)*rate)}))}))};
 }
