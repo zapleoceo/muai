@@ -30,12 +30,12 @@ def checkout(number: str, topic: str, expected_base: str, git: Git) -> tuple[str
     )
     base = git("rev-parse", "refs/ci/master")
     fetched = git("rev-parse", "refs/ci/pr-head")
-    if (
-        not _SHA.fullmatch(base)
-        or fetched != topic
-        or (expected_base and base != expected_base)
-    ):
-        raise ValueError("PR head or master moved; start a fresh run")
+    if not _SHA.fullmatch(base) or not _SHA.fullmatch(fetched):
+        raise ValueError("Invalid fetched PR or master SHA")
+    if fetched != topic:
+        raise ValueError(f"PR head moved from {topic} to {fetched}; start a fresh run")
+    if expected_base and base != expected_base:
+        raise ValueError(f"master moved from {expected_base} to {base}; start a fresh run")
     tree = git("merge-tree", "--write-tree", base, topic)
     if not _SHA.fullmatch(tree):
         raise ValueError("Merge did not produce one exact tree")

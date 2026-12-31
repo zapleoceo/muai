@@ -30,6 +30,10 @@ class Chats(_Arguments):
     query: Query | None = None
 
 
+class Scheduled(_Arguments):
+    chat_id: Peer
+
+
 class History(_Arguments):
     chat_id: Peer
     limit: Limit = 30
@@ -77,5 +81,5 @@ class Status(_Arguments):
     pending_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 
 
-MODELS = {"chats": Chats, "history": History, "search": Search, "prepare": Prepare,
+MODELS = {"scheduled": Scheduled, "chats": Chats, "history": History, "search": Search, "prepare": Prepare,
           "status": Status, "check": duet_check.CheckSend, "file": duet_file.ReadFile, "upload_part": Upload}
