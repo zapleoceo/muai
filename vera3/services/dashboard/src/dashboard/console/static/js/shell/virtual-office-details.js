@@ -2,7 +2,7 @@
 import { h } from "../dom.js";
 import { duration, utcMs, when } from "../format.js";
 import { icon, svg } from "../kit.js";
-import { modelTitle } from "../faces.js";
+import { familyOf, modelTitle, silhouette } from "../faces.js";
 import { AGENTS, avatar } from "../portraits.js";
 import { executorName } from "../ui.js";
 import { laptop, stack } from "./virtual-office-art.js";
@@ -75,13 +75,26 @@ const underFace = (person, word) => h("span", {class:"vo-under"},
   h("em", {class:"vo-state", title:joined(word, ...person.problems)}, h("span", {}, joined(word, ...person.problems))),
   h("span", {class:"vo-tasks"}, ...loadDots(person.cards)));
 
+/** Матрица обозначает семейство модели, а не отдельную сессию или выдуманное присутствие. */
+function developerFace(model) {
+  const maker=familyOf(model)?.maker ?? "none";
+  const dots=[];
+  if(maker!=="none")for(let y=9;y<=39;y+=5)for(let x=5;x<=35;x+=5) {
+    const head=(x-20)**2+(y-15.5)**2<42;
+    const body=y>=29 && ((x-20)/14)**2+((y-40)/13)**2<.85;
+    if(head||body)dots.push(svg("circle",{cx:x,cy:y,r:1,class:"vo-matrix-dot"}));
+  }
+  return h("span",{class:"portrait vo-developer","data-maker":maker,"aria-hidden":"true"},
+    silhouette(),svg("svg",{viewBox:"0 0 40 40",class:"vo-matrix"},...dots));
+}
+
 /** Рабочее место: под портретом состояние и счётчики, справа только имя и текущая карточка, остальное в панели. */
 export function desk(person, {open, openTask, routes, selected, now, nameOf}) {
   const plate = modelTitle(person.model) ?? "модель " + (person.known.agents ? "не сообщена" : UNKNOWN);
   return h("li", {"data-key":person.id, "data-seat":seatOf(person.actor)},
   h("span",{class:"vo-current"},h("span",{class:"vo-current-state",title:joined(wordOf(person, now, nameOf),...person.problems)},wordOf(person, now, nameOf)),cardNumbers(person.cards,openTask,routes)), h("button", {type:"button", class:"vo-person", "data-vo-person":person.id,
     "data-state":person.state, "aria-expanded":String(selected), onclick:open},
-  h("span", {class:"vo-person-face"}, avatar(person.face, person.model), underFace(person, wordOf(person, now, nameOf))),
+  h("span", {class:"vo-person-face"}, (person.face ? avatar(person.face, person.model) : developerFace(person.model)), underFace(person, wordOf(person, now, nameOf))),
   h("span", {class:"vo-person-text"}, h("b", {}, person.name), h("span", {class:"vo-person-doing"}, doingOf(person, now, nameOf))),
   h("span", {class:"vo-table", "aria-hidden":"true"}, laptop(), person.cards.length ? stack(person.cards.length) : null,
     h("span", {class:"vo-plate", title:person.model ?? plate}, plate))));
