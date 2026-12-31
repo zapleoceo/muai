@@ -1,4 +1,4 @@
-"""The agents landing page keeps the real route, then editable permission matrices."""
+"""The agents landing page keeps editable matrices separate from the staff directory."""
 import pytest
 import test_console_agent_access_browser as access
 import test_console_browser as browser
@@ -20,8 +20,8 @@ async def test_matrix_is_on_the_agents_page_with_real_grants(served, chromium, s
         matrix = view.get_by_role("region", name="Доступы к коннекторам")
         await expect(matrix).to_be_visible()
         await expect(view.locator("vera-agent-orbit, .am-lines")).to_have_count(0)
-        assert await view.locator(".ag-routes").evaluate(
-            "node => Boolean(node.compareDocumentPosition(node.parentElement.querySelector('.ag-access-matrices')) & Node.DOCUMENT_POSITION_FOLLOWING)")
+        await expect(view.locator(".ag-routes, .or-live")).to_have_count(0)
+        await expect(view.locator("[data-catalog=access]")).to_have_attribute("aria-pressed", "true")
         for label in ("Внешние агенты", "Агенты Веры"):
             await expect(matrix.get_by_role("columnheader", name=label, exact=False)).to_be_visible()
         await expect(matrix.get_by_role("columnheader", name="probe", exact=True)).to_be_visible()

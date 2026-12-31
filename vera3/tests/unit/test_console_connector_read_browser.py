@@ -25,7 +25,7 @@ async def test_source_data_is_text(served, chromium, width):
     try:
         await page.route("**/agents/assign", answer)
         await page.evaluate("location.hash='agents-live'")
-        await expect(page.locator(".am-node[data-role]")).to_have_count(10)
+        await expect(page.locator(".ag-found[data-role]")).to_have_count(10)
         await page.get_by_role("button", name="Поручить задачу", exact=True).click()
         dialog = page.locator(".inspector[open]")
         await dialog.get_by_label("Задача", exact=True).fill("Проверь X-21")

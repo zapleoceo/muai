@@ -4,8 +4,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 from dashboard.console import sniffer
+from playwright.async_api import expect
 from test_console_agent_prompts import row
 from test_console_browser import chromium, open_console, served, window  # noqa: F401
+from test_console_dispatcher_passport_browser import pick
 from vera_shared.llm import agent_registry
 
 
@@ -25,31 +27,34 @@ async def test_registry_preserves_drafts_and_filters_in_existing_agent_cards(ser
         await page.route("**/console/api/agents/roles", lambda route: route.fulfill(json={"items": []}))
         await page.evaluate("location.hash='agents-live'")
         view = window(page, "team").locator("[data-view=agents-live]")
-        section = view.get_by_role("region", name="Подключённые агенты")
-        await section.get_by_text("Промпты Брокера · 4").wait_for()
+        await pick(view, node='["service","sniffer"]')
+        section = view.locator(".am-panel")
+        controls = section.locator('[data-key="prompt-controls"]')
+        await expect(controls).to_contain_text("Промпты Брокера · 4")
+        await expect(controls).to_be_visible()
         assert await view.locator('[data-key="prompt:vera:dispatcher"]').count() == 1
         assert await section.locator('[data-key="managed:finance"]').count() == 1
         assert await section.locator('[data-key="managed:sniffer"]').count() == 1
         sniffer_card = section.locator('[data-key="managed:sniffer"]')
-        await sniffer_card.locator(":scope > summary").click()
-        assert await sniffer_card.get_by_label("Промпт агента").is_visible()
+        await expect(sniffer_card.get_by_label("Промпт агента")).to_be_visible()
         assert not await sniffer_card.get_by_text("При расшифровке речи", exact=False).count()
         card = section.locator('[data-key="managed:finance"]')
-        await card.locator(":scope > summary").click()
+        await pick(view, node='["service","finance"]')
         field = card.get_by_label("Промпт агента")
         assert await field.input_value() == current["prompt"]
         await field.fill("Fix {item}")
-        scope = section.get_by_label("Проект агентов")
+        scope = controls.get_by_label("Проект агентов")
         await scope.select_option("sniffer")
-        assert not await card.is_visible()
+        await expect(card).to_be_hidden()
         await scope.select_option("vera")
-        assert await field.input_value() == "Fix {item}"
+        await expect(field).to_be_visible()
+        await expect(field).to_have_value("Fix {item}")
         await card.get_by_text("Сохранить промпт", exact=True).click()
         await card.get_by_text("Версия 4", exact=False).wait_for()
         update.assert_awaited_once_with("finance", "Fix {item}", 3)
         await field.fill("My draft")
         current.update(version=5, prompt="Their edit")
-        await section.get_by_text("Обновить промпты", exact=True).click()
+        await controls.get_by_role("button", name="Обновить промпты", exact=True).click()
         assert await card.get_by_label("Ваш черновик").input_value() == "My draft"
         assert await card.get_by_label("Действующая версия").input_value() == "Their edit"
         assert await scope.input_value() == "vera"

@@ -6,8 +6,7 @@
   #bar .brand { font-size:0; gap:0; }
 }
 .desktop { padding-block:clamp(8px,1.7vh,20px); }
-.desk-grid { gap:11px; grid-template-columns:minmax(0,1.45fr) minmax(320px,1fr); }
-.desktop .desk-side { display:contents; }
+.desk-grid { gap:11px; }
 /* Вопросы владельцу — первый блок стола. Пока их нет, места он не занимает. */
 .desktop .desk-asks { width:min(1170px,100%); margin:0 auto; padding:0; background:none; }
 .desktop .desk-asks .home { max-width:none; }
@@ -42,28 +41,7 @@
 .desktop .desk-actions { background:var(--surface); border:1px solid var(--line);
   border-radius:var(--radius-widget); padding:var(--space-3); min-width:0; }
 .desktop .desk-actions { margin-bottom:14px; overflow:hidden; container-type:inline-size; }
-.desktop .inbox-feed { grid-column:2; grid-row:3; min-width:0; min-height:0; gap:0;
-  border:1px solid var(--line); border-radius:var(--radius-widget); background:var(--surface); overflow:hidden; }
-.desktop .inbox-feed header { display:flex; align-items:center; justify-content:space-between;
-  padding:16px 19px; border-bottom:1px solid var(--line); }
-.desktop .inbox-feed h2 { margin:0; font-size:var(--fs-l); }
-.desktop .inbox-feed .feed-list { min-height:0; max-height:365px; padding:8px; scrollbar-width:thin; }
-.desktop .inbox-feed .feed-empty { min-height:0; padding:16px 19px; }
-.desktop .feed-empty:not([hidden]) + .feed-list:empty { display:none; }
 .desktop .desk-actions .asks { max-height:340px; overflow:auto; scrollbar-width:thin; }
-.desktop .now { grid-row:3; grid-column:1; }
-.desktop .now { border-radius:var(--radius-widget); }
-.desktop .desk-timeline { max-height:365px; }
-.desktop .desk-timeline button { padding:7px 14px; text-align:left; }
-.desktop .desk-timeline button:hover { background:var(--hover); }
-.desktop .desk-timeline-copy { min-width:0; font-size:var(--fs-m); }
-.desk-timeline time { position:relative; text-align:right; }
-.desk-timeline time:after { content:""; position:absolute; inset-inline-end:-14px; top:calc(50% - 3px);
-  width:6px; height:6px; background:var(--accent); border-radius:50%; }
-.desk-timeline [data-event=done] time:after { background:var(--green); }
-.desk-timeline :is([data-event=question],[data-event=paused]) time:after { background:var(--serious); }
-.desk-timeline :is([data-event=blocked],[data-event=ci_failed]) time:after { background:var(--red); }
-.desktop .desk-timeline-copy { margin-inline-start:9px; }
 .desktop .desk-actions .lead h2 { display:flex; align-items:center; gap:9px; }
 .desktop .desk-actions .lead svg { color:var(--accent); }
 .control-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(335px,100%),1fr)); gap:16px; align-items:start; }
@@ -87,13 +65,7 @@
   .desktop .desk-metric:nth-child(even) { box-shadow:inset 1px 0 var(--line); }
   .desktop .desk-sla { grid-column:1; grid-row:2; justify-self:start; width:min(100%,360px); }
   .desktop .desk-grid .desk-gantt { grid-row:3; }
-  .desktop .now { grid-column:1; grid-row:4; }
   .desktop .desk-actions { margin-bottom:10px; }
-  .desktop .inbox-feed { grid-column:1; grid-row:5; }
-  .desktop .inbox-feed header { padding:10px 12px; }
-  .desktop .inbox-feed h2 { font-size:var(--fs-l); }
-  .desktop .inbox-feed .feed-list { max-height:38dvh; }
-  .desktop .desk-timeline { max-height:38dvh; }
 }
 @media(max-width:365px) {
   .desktop .desk-metric,.desktop .desk-metric:nth-child(-n+2) { padding-inline:9px; }

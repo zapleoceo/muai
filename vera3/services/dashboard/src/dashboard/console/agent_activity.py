@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import UsageLogRow as Call
+from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
@@ -20,6 +21,7 @@ from vera_shared.redact_view import redact_view
 from vera_shared.room.task_status import FINAL_STATUSES
 
 from dashboard.console.activity import LABELS
+from dashboard.console.agent_runtime_activity import RuntimeView, runtime_activity
 from dashboard.console.contracts import PublicRouteCard
 from dashboard.console.employee_tasks import recent_choices
 from dashboard.console.station_signals import StationSignal, station_signals
@@ -55,6 +57,7 @@ class AgentActivityItem(BaseModel):
     target: AgentActivityActor | None = None
     #: номер предложения, общий у предложения и его принятия
     offer_id: str | None = None
+    active: bool | None = None
     public_route: PublicRouteCard | None = None
 
 
@@ -77,6 +80,7 @@ class AgentActivityView(BaseModel):
     broker: list[BrokerActivity]
     #: последний след участков без своей сессии
     stations: dict[str, StationSignal] = {}
+    runtime: RuntimeView
 
 
 def _actor(agent: str | None, session: str | None = None) -> AgentActivityActor | None:
@@ -134,7 +138,7 @@ def _direction(data, instance: str | None, prior_session: str | None):
     return actor, _actor(data.peer)
 
 
-def _rows(journal, room: str):
+def _rows(journal, room: str, until: datetime):
     """Строки журнала с карточкой и сессией того, кто отдал. Рабочие и личные карточки не делятся: экран владельца один."""
     prior_session_at = (
         select(Event.session)
@@ -148,17 +152,28 @@ def _rows(journal, room: str):
         .scalar_subquery()
     )
     return (
-        select(journal, Task, Instance.principal, prior_session_at)
+        select(journal, Offer.offer_id.is_not(None).label("active_offer"), Task, Instance.principal, prior_session_at)
         .join(Task, and_(Task.room == room, Task.task_id == journal.c.task_id))
+        .outerjoin(Offer, and_(journal.c.kind == "offer_sent", Offer.offer_id == journal.c.offer_id,
+                               Offer.room == room, Offer.task_id == journal.c.task_id,
+                               Offer.executor_id == journal.c.instance_id, Offer.state == "sent", Offer.expires_at > until))
         .outerjoin(Instance, Instance.instance_id == journal.c.instance_id)
-        .options(load_only(Task.title, Task.status, Task.project, Task.personal))
+        .options(load_only(Task.title, Task.status, Task.project, Task.personal, Task.pending_handoff_to))
         .order_by(journal.c.at.desc(), journal.c.stream, journal.c.id.desc())
     )
 
 
-def _item(row, room: str) -> AgentActivityItem | None:
+def _item(row, room: str, seen_offers: set[str] | None = None) -> AgentActivityItem | None:
     data = row._mapping
     task, principal, prior_session = row[-3:]
+    active = None
+    if data.kind == "offer_sent":
+        active = data.active_offer and task.status not in FINAL_STATUSES
+    if data.kind == "handoff_offer" and seen_offers is not None:
+        # The journal comes newest first. A repeated offer invalidates earlier ones.
+        active = bool(task.task_id not in seen_offers and data.offer_id and data.peer
+                      and task.pending_handoff_to == data.peer and task.status not in FINAL_STATUSES)
+        seen_offers.add(task.task_id)
     if redact_view(task.task_id) != task.task_id:
         return None
     source, target = _direction(data, principal, prior_session)
@@ -171,7 +186,7 @@ def _item(row, room: str) -> AgentActivityItem | None:
         id=f"{data.stream}:{data.id}", at=data.at.replace(tzinfo=UTC), kind=data.kind,
         label=DIRECT[data.kind] if data.stream == "message" else LABELS[data.kind],
         room=room, task_id=task.task_id, title=title or task.task_id, source=source, target=target,
-        offer_id=data.offer_id, public_route=PublicRouteCard.from_task(task, title),
+        offer_id=data.offer_id, active=active, public_route=PublicRouteCard.from_task(task, title),
     )
 
 
@@ -179,7 +194,7 @@ async def _transfers(db: AsyncSession, room: str, until: datetime) -> list[Agent
     """Кто с кем работает и в тихое время. Из недели берётся только то, что видно на сцене."""
     found: list[AgentActivityItem] = []
     givers, cards = set(), set()
-    for row in await db.execute(_rows(_journal(room, until - LINK_WINDOW, until, ACCEPTED), room)):
+    for row in await db.execute(_rows(_journal(room, until - LINK_WINDOW, until, ACCEPTED), room, until)):
         item = _item(row, room)
         if item is None or item.target is None:
             continue
@@ -200,11 +215,12 @@ async def agent_activity() -> AgentActivityView:
     handoffs: list[AgentActivityItem] = []
     hour_ago = until - HANDOFF_WINDOW
     async with get_session() as db:
-        for row in await db.execute(_rows(_events(room, since, until), room)):
+        seen_offers: set[str] = set()
+        for row in await db.execute(_rows(_events(room, since, until), room, until)):
             at, kind = row._mapping.at, row._mapping.kind
             if len(items) == LIMIT and at < hour_ago:
                 break
-            item = _item(row, room)
+            item = _item(row, room, seen_offers)
             if item is None:
                 continue
             if len(items) < LIMIT:
@@ -213,18 +229,19 @@ async def agent_activity() -> AgentActivityView:
                 handoffs.append(item)
         transfers = await _transfers(db, room, until)
         # Limit by receipt id first. No scan of the entire accounting history on each refresh.
-        receipts = await db.execute(
-            select(Call.id, Call.created_at, Call.meter["agent"].as_string(), Call.success)
+        receipts = (await db.execute(
+            select(Call.id, Call.created_at, Call.meter["agent"].as_string(), Call.success,
+                   Call.receipt_key, Call.meter["runtime"].as_string())
             .order_by(Call.id.desc()).limit(48)
-        )
+        )).all()
         broker = [
             BrokerActivity(id=f"call:{key}", at=at.replace(tzinfo=UTC), agent=agent, success=ok,
                            role=role_for_tool(agent))
-            for key, at, agent, ok in receipts if since <= at <= until and agent in CATALOG
+            for key, at, agent, ok, *_ in receipts if since <= at <= until and agent in CATALOG
         ][:16]
         stations = await station_signals(db, room, until)
     choices = await recent_choices(since.replace(tzinfo=UTC))
     broker.extend(BrokerActivity(**row) for row in choices)
     broker.sort(key=lambda call: call.at, reverse=True)
     return AgentActivityView(generated_at=now, items=items, handoffs=handoffs, transfers=transfers, broker=broker,
-                             stations=stations)
+                             stations=stations, runtime=await runtime_activity(receipts, now))

@@ -17,7 +17,8 @@ async def record_usage(receipt: DispatcherReceipt, usage: list[Row]) -> None:
     """The decision is already committed, so a lost usage record is only a gap in the statistics."""
     results = await asyncio.gather(*(
         save_receipt("server-dispatcher", entry["job_id"], entry, agent="D1",
-                     item=receipt.item_id, task_id=receipt.task_id)
+                     item=receipt.item_id, task_id=receipt.task_id,
+                     **({"note": {"runtime": "dispatcher"}} if entry.get("runtime") == "dispatcher" else {}))
         for entry in usage
     ), return_exceptions=True)
     for error in results:

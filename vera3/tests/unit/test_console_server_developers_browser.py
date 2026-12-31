@@ -24,7 +24,7 @@ async def test_models_and_count_are_saved_from_the_studio(served, chromium, widt
     page, errors = await browser.open_console(chromium, served, width)
     try:
         await page.evaluate("location.hash='agents-live'")
-        await page.locator(".am-shell .am-node[data-role=developer]").click()
+        await page.locator(".ag-directory .ag-found[data-role=developer]").click()
         panel = page.get_by_role("region", name="Серверные разработчики")
         codex = panel.locator('[data-principal="broker-codex"]')
         claude = panel.locator('[data-principal="broker-claude"]')

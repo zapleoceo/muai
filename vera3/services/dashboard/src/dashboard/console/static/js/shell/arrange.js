@@ -76,6 +76,8 @@ export function arrange({ name, container, items, key, handle, halves, fail }) {
     readVersion(snapshot);
     const next = snapshot.prefs?.[name]?.order;
     saved = Array.isArray(next) ? next.filter(id => typeof id === "string") : [];
+    // В старом порядке после удаления двух виджетов могла остаться одна плитка.
+    if (name === "desk" && items().filter(el => saved.includes(key(el))).length < 2) saved = [];
     apply();
   }
 

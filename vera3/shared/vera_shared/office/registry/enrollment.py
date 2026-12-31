@@ -11,8 +11,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorRow
+from vera_shared.office.machine_leads import expire_before_contact
 from vera_shared.office.name_book import remember_place
 from vera_shared.office.ports.executor import ExecutorStatus, QuotaState, SelfStatus
 from vera_shared.office.registry import registry_repo as repo
@@ -25,7 +28,7 @@ from vera_shared.office.registry.readiness import reconnect, self_report
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.office.registry.rows import naive, naive_at, readiness_of, store_readiness
 from vera_shared.office.registry.tiers import tier_of
-from vera_shared.room.lease_check import resolve_instance
+from vera_shared.room.lease_check import LeaseIdentity, verified_for_update
 from vera_shared.room.lease_instances import name_instance
 
 READY_TTL_S = 180
@@ -49,6 +52,15 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+async def before_pulse(s: AsyncSession, principal: str, instance: str) -> LeaseIdentity | None:
+    """Не даём запоздалому пульсу реестра вернуть дежурство."""
+    if instance is None:
+        return None
+    row = await verified_for_update(s, principal, instance)
+    await expire_before_contact(s, row, naive_at(_now()))
+    return LeaseIdentity(row.instance_id, row.epoch)
+
+
 async def office_hello(principal: str, instance: str, claim: HelloClaim) -> dict[str, Any]:
     # Проверяем по имени из аутентифицированного соединения. Логины,
     # произвольные алиасы и соответствия из самой заявки не принимаются.
@@ -64,7 +76,7 @@ async def office_hello(principal: str, instance: str, claim: HelloClaim) -> dict
         if claim.name or claim.session:
             ident = await name_instance(s, principal, instance, claim.name, claim.session)
         else:
-            ident = await resolve_instance(s, principal, instance)
+            ident = await before_pulse(s, principal, instance)
         if ident is None:
             raise ValueError("office_hello needs the instance handle from room_instance_hello")
         row = await repo.executor_for_update(s, ident.instance_id)
@@ -114,7 +126,7 @@ async def office_state(principal: str, instance: str, status: SelfStatus,
                        quota_reset_at: datetime | None) -> ExecutorStatus:
     now = _now()
     async with get_session() as s:
-        ident = await resolve_instance(s, principal, instance)
+        ident = await before_pulse(s, principal, instance)
         if ident is None:
             raise ValueError("office_state needs the instance handle from room_instance_hello")
         row = await repo.executor_for_update(s, ident.instance_id)

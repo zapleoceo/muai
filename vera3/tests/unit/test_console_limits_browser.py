@@ -50,8 +50,9 @@ async def test_long_agent_prompt(served, chromium, monkeypatch):
         assert response.status_code == 200, response.text
     page = await prompts._settings_page(served, chromium, 1280)
     try:
-        profile = page.locator('[data-key="profile:reporter"]')
-        await profile.locator(":scope > summary").click()
+        await page.locator(".ag-directory").get_by_role("button", name="Автор отчётов", exact=True).click()
+        profile = page.locator('.am-panel [data-key="profile:reporter"]')
+        await expect(profile).to_have_attribute("open", "")
         await profile.get_by_role("button", name="Изменить агента").click()
         editor = page.get_by_role("dialog", name="Настройки агента", exact=True)
         prompt = "План " * 19999 + "Финал"

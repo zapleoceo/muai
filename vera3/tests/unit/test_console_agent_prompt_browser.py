@@ -102,8 +102,9 @@ async def test_studio_prompt_edit_appears_in_the_profile_and_is_sent_to_broker(s
 
     page = await _settings_page(served, chromium, width)
     try:
+        await page.locator(".ag-directory").get_by_role("button", name="Автор отчётов", exact=True).click()
         profile = page.locator('[data-key="profile:reporter"]')
-        await profile.locator(":scope > summary").click()
+        await expect(profile).to_have_attribute("open", "")
         await expect(profile.get_by_text("Зона ответственности: Отчёты\nСобрать выжимку", exact=True)).to_be_visible()
         await profile.get_by_role("button", name="Изменить агента").click()
         editor = page.get_by_role("dialog", name="Настройки агента", exact=True)

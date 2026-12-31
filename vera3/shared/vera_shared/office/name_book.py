@@ -93,8 +93,11 @@ async def known_names(s: AsyncSession) -> dict[str, str]:
     """Имена всех, кто встречается в карточках, журнале и сообщениях, по ключу `name_key`."""
     book = await _facts(s)
     actors = {(agent, session or None) for agent, session in await s.execute(union(
-        select(Event.agent, Event.session), select(Message.from_agent, Message.from_session),
-        select(Task.lease_holder, Task.holder_session), select(Instance.principal, Instance.label))) if agent}
+        # Повторы убирает каждая ветка: общая сортировка 160 тысяч строк шла через диск.
+        select(Event.agent, Event.session).distinct(),
+        select(Message.from_agent, Message.from_session).distinct(),
+        select(Task.lease_holder, Task.holder_session).distinct(),
+        select(Instance.principal, Instance.label))) if agent}
     names = await actor_names(book, actors)
     for key, fact in book.items():
         if key in names:

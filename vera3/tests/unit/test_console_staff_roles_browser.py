@@ -9,7 +9,7 @@ pytestmark = pytest.mark.asyncio
 
 
 @pytest.mark.parametrize("width", [375, 1280])
-async def test_role_map_and_assignment(served, chromium, width):
+async def test_role_directory_and_assignment(served, chromium, width):
     page, errors = await browser.open_console(chromium, served, width)
     requests = []
 
@@ -37,42 +37,43 @@ async def test_role_map_and_assignment(served, chromium, width):
         await page.evaluate("location.hash='agents-live'")
         graph = page.locator(".am-shell")
         panel = graph.locator(".am-panel")
-        await expect(graph.locator(".am-node[data-role]")).to_have_count(10)
-        await expect(graph.locator("vera-agent-orbit")).to_have_count(0)
-        await expect(graph.locator(".am-roster")).to_be_visible()
-        # A plain roster must remain in the page flow at phone and desktop widths:
-        # the first/last button must not be clipped by a nested scrolling stage.
-        assert await graph.locator(".am-roster").evaluate("""el => {
-            const bounds = el.getBoundingClientRect();
-            return [...el.querySelectorAll('.am-node')].every(button => {
-                const r = button.getBoundingClientRect();
-                return r.top >= bounds.top && r.bottom <= bounds.bottom + 1;
-            }) && getComputedStyle(el.parentElement).overflowY === 'visible';
-        }""")
+        async def choose(name):
+            if not await directory.is_visible():
+                await panel.locator(".am-return").click()
+            await directory.get_by_role("button", name=name, exact=True).click()
+
+        await expect(graph.locator(".ag-found[data-role]")).to_have_count(10)
+        directory = graph.locator(".ag-directory")
+        await expect(directory).to_be_visible()
+        results = directory.locator(".ag-directory-results")
+        for row in (results.locator(".ag-found").last, results.locator(".ag-found").first):
+            await row.scroll_into_view_if_needed()
+            await expect(row).to_be_in_viewport()
+        assert await results.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
         await browser.shot(page, f"roles-{width}")
         for name in ("Разработка", "ОТК", "SnifferBot", "Секретарь", "Сыщик-поисковик", "Переводчик"):
-            await expect(graph.get_by_role("button", name=name, exact=True)).to_have_count(1)
-        await expect(graph.locator(".am-node[data-kind=dispatcher]")).to_have_count(1)
+            await expect(directory.get_by_role("button", name=name, exact=True)).to_have_count(1)
+        await expect(graph.locator(".ag-found[data-kind=dispatcher]")).to_have_count(1)
         await expect(graph.locator(".am-history")).to_contain_text("Пользователь попросил перевод")
         await expect(graph.locator(".am-history")).to_contain_text("Причина выбора не записана")
         await expect(graph.locator(".am-history")).to_contain_text("Передача поручения")
-        await graph.locator('.am-node[data-kind="coordinator"]').click()
+        await graph.locator('.ag-found[data-kind="coordinator"]').click()
         await expect(panel.locator(".am-system")).to_contain_text("Центр управления Офисом")
         await expect(panel.locator(".am-signals")).to_contain_text("Диспетчер")
         await expect(panel.locator(".ag-settings")).to_have_count(0)
         await expect(panel.get_by_role("navigation", name="Разделы Веры").get_by_role("button")).to_have_count(3)
         assert await graph.evaluate("""el => {
-            const map = el.querySelector('.am-graphic').getBoundingClientRect();
+            const list = el.querySelector('.ag-directory').getBoundingClientRect();
             const panel = el.querySelector('.am-panel').getBoundingClientRect();
-            const heading = el.querySelector('.am-identity').getBoundingClientRect();
-            return (map.bottom <= panel.top + 1 || map.right <= panel.left + 1)
-                && heading.top > 0 && heading.bottom < innerHeight;
+            const heading = el.querySelector('.am-selection').getBoundingClientRect();
+            return (list.bottom <= panel.top + 1 || list.right <= panel.left + 1)
+                && heading.top > 0 && heading.top < innerHeight;
         }""")
         await browser.shot(page, f"vera-{width}")
         await panel.locator(".am-system").get_by_role("button", name="Диспетчер").click()
         await expect(panel.get_by_label("Промпт агента")).to_be_visible()
         await expect(panel.locator(".ag-access")).to_have_count(2)
-        await graph.get_by_label("Выбрать агента").select_option(label="Редактор")
+        await choose("Редактор")
         editor = panel.locator('[data-key="prompt:editor:outgoing-editor"]')
         style = editor.get_by_label("Промпт агента")
         await expect(style).to_be_editable()
@@ -82,15 +83,13 @@ async def test_role_map_and_assignment(served, chromium, width):
         await editor.get_by_text("Сохранить", exact=True).click()
         await expect(editor).to_contain_text("Сохранено")
         await expect(style).to_have_value(updated)
-        await graph.get_by_label("Выбрать агента").select_option(label="Секретарь")
+        await choose("Секретарь")
         await expect(panel.locator(".am-staff")).to_contain_text("Разбирает входящие")
         await expect(panel.locator(".am-system")).to_have_count(0)
         await browser.shot(page, f"secretary-{width}")
-        await graph.get_by_label("Выбрать агента").select_option(value="")
-        await graph.locator('.am-node[data-role="developer"]').click()
+        await choose("Разработка")
         await expect(panel.locator(".role-edit")).to_be_visible()
-        await graph.locator(".am-back").click()
-        await graph.locator('[data-role="secretary"]').click()
+        await choose("Секретарь")
         await expect(panel.locator(".role-tool")).not_to_have_count(0)
         await panel.locator('[data-key="tool:dispatcher"] > summary').click()
         await expect(panel.locator(".ag-dispatch")).to_be_visible()
@@ -106,8 +105,8 @@ async def test_role_map_and_assignment(served, chromium, width):
         await panel.get_by_role("button", name="Вернуть общее начало").click()
         assert (await field.input_value()).endswith("\n\nТолько эта инструкция")
         await field.fill(edited)
-        await graph.get_by_label("Выбрать агента").select_option(label="Переводчик")
-        await graph.get_by_label("Выбрать агента").select_option(label="Секретарь")
+        await choose("Переводчик")
+        await choose("Секретарь")
         await expect(field).to_have_value(edited)
         await panel.locator(".role-edit").get_by_text("Сохранить", exact=True).click()
         dialog = page.locator(".inspector[open]")
@@ -119,7 +118,7 @@ async def test_role_map_and_assignment(served, chromium, width):
         await picker.select_option("dispatcher")
         await expect(field).to_have_value(edited)
         await browser.shot(page, f"role-secretary-{width}")
-        await graph.get_by_label("Выбрать агента").select_option(label="Переводчик")
+        await choose("Переводчик")
         await expect(field).to_be_visible()
         await expect(picker).to_have_count(0)
         await field.fill("Переводи на язык получателя.")
@@ -137,7 +136,7 @@ async def test_role_map_and_assignment(served, chromium, width):
         await browser.shot(page, f"role-assignment-{width}")
         assert requests == [{"role": "translator", "task": "Переведи доброе утро"}]
         await dialog.get_by_role("button", name="Закрыть карточку").click()
-        await graph.get_by_label("Выбрать агента").select_option(label="Вера")
+        await choose("Вера")
         await panel.get_by_role("button", name="Источники Веры").click()
         await page.wait_for_url("**/#sources")
         assert await browser.no_sideways_scroll(page)
