@@ -14,7 +14,7 @@ body.dark .vo-office {
 .vo-scene {
   position:relative; display:grid; gap:14px 24px; padding:8px 14px 16px; overflow:hidden; border-radius:var(--radius-card);
   grid-template-columns:104px 104px 100px minmax(0,1fr) 110px; grid-template-rows:auto auto 1fr; align-items:start;
-  grid-template-areas:"in dispatch queue hall check" "in pm queue hall release" "service service service hall release" "bus bus bus bus bus";
+  grid-template-areas:"in dispatch queue hall check" "in pm queue hall release" "service service service hall release";
 
   background:repeating-linear-gradient(90deg,transparent 0 118px,color-mix(in srgb,var(--vo-front) 22%,transparent) 118px 119px),var(--vo-floor);
 }
@@ -115,7 +115,7 @@ body.dark .vo-office {
 @media (max-width:1000px) {
   .vo-scene {
     grid-template-columns:repeat(4,minmax(0,1fr)); grid-template-rows:auto;
-    grid-template-areas:"in dispatch pm queue" "hall hall hall hall" "service service check release" "bus bus bus bus";
+    grid-template-areas:"in dispatch pm queue" "hall hall hall hall" "service service check release";
   }
   .vo-way { rotate:none; justify-self:end; margin:44px -24px 0 0; }
   .vo-way[data-way="dispatch"] { grid-area:dispatch; rotate:none; justify-self:end; margin:44px -24px 0 0; }
@@ -125,7 +125,7 @@ body.dark .vo-office {
 }
 /* Телефон: тот же путь сверху вниз, рисунок слева, подпись справа. */
 @media (max-width:620px) {
-  .vo-scene { grid-template-columns:minmax(0,1fr); grid-template-areas:"in" "dispatch" "pm" "queue" "hall" "check" "release" "service" "bus"; gap:16px; padding:8px 8px 12px; }
+  .vo-scene { grid-template-columns:minmax(0,1fr); grid-template-areas:"in" "dispatch" "pm" "queue" "hall" "check" "release" "service"; gap:16px; padding:8px 8px 12px; }
   .vo-scene > .vo-place > .vo-station { grid-template-columns:96px minmax(0,1fr); grid-auto-rows:min-content; justify-items:start; align-content:center; column-gap:12px; text-align:left; }
   .vo-scene > .vo-place > .vo-station .vo-furniture { grid-row:1/span 5; }
   .vo-scene > .vo-place > .vo-station .vo-plaque { margin-top:14px; }
@@ -146,11 +146,6 @@ body.dark .vo-office {
 .vo-current { display:grid; gap:4px; grid-column:1/-1; color:var(--ink); font-size:var(--fs-xs); overflow-wrap:anywhere; }
 .vo-office .vo-person-face { grid-template-columns:1fr; }
 .vo-office .vo-person { height:auto; }
-.vo-bus { grid-area:bus; min-width:0; border-top:2px dashed var(--accent); padding-top:8px; }
-.vo-bus > b { font-size:var(--fs-s); }
-.vo-office .vo-bus-cards { display:flex; flex-wrap:wrap; gap:6px; }
-.vo-bus-cards li { min-width:0; max-width:100%; }
-.vo-office .vo-bus-cards button { width:auto; max-width:260px; padding:4px 8px; border:1px solid var(--line-strong); border-radius:var(--radius-card); background:var(--elevated); }
 @media (prefers-reduced-motion:reduce) { .vo-hall { transition:none; } }
 
 /* Все столы остаются в одном keyed-списке: смена состояния сохраняет кнопку и фокус. */
