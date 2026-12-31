@@ -25,6 +25,10 @@ WORKSPACE_RULES = (
 
 
 MUAI_COMPLETION = (
+    "Перед сдачей muai выполни bash vera3/scripts/preflight.sh --quick в git-каталоге. "
+    "Без git проверь изменённые Python-файлы напрямую: ruff с правилами ci_gate_ruff.sh, "
+    "vulture с параметрами ci_gate_vulture.sh; сверь обновление vera3/docs и имён в документации. "
+    "Недоступные проверки и инструменты перечисли PM, ничего не устанавливай. "
     "Завершение muai: перед итогом прогони затронутые тесты и отдельно "
     "tests/unit/test_docs_index.py из vera3, с исходниками рабочего каталога в PYTHONPATH "
     "и -p no:cacheprovider. Исправь падения до сдачи. Отчёт для PM верни итоговым ответом "
