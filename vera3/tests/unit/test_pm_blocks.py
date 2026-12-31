@@ -19,6 +19,7 @@ from vera_shared.db.models_room import (
 )
 from vera_shared.inbox.project_rules import PROJECT_RULES_KIND
 from vera_shared.office import block_rules, delivered
+from vera_shared.office.auto_release import cards
 from vera_shared.room import questions, task_progress, tasks
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
@@ -80,6 +81,29 @@ def _reply(kind, ref="", text=""):
 async def _row(key="t"):
     async with get_session() as db:
         return await db.get(RoomTaskRow, ("main", key))
+
+
+async def test_pm_finished_keeps_the_current_release_remainder(sqlite_db, engine):
+    async with get_session() as db:
+        task = RoomTaskRow(room="main", task_id="t", title="Визуальная сверка", project="muai",
+                           status="open", auto_pickup=True, created_by="claude")
+        db.add(task)
+        await db.flush()
+        await cards.lease(db, task, ("muai", 1597), "Автовыпуск")
+        release = cards.Card("t", task.fencing_token, 2, True, "muai", 1597)
+
+    assert await cards.finish(release, merge="a" * 40, said="выкладка подтверждена", deploy=123,
+                              pull_body="- Не закрывать: требуется полная визуальная сверка.")
+    stopped = await _row()
+    assert stopped.status == "blocked"
+    event = await _event(engine)
+    result = "Изменения выпущены. Полная визуальная сверка остаётся отдельной работой."
+    await _finish(await _run(event, _reply("finished", text=result)))
+
+    task = await _row()
+    assert task.status == "blocked" and task.note == stopped.note
+    async with get_session() as db:
+        assert not await db.scalar(select(RoomTaskEventRow.id).where(RoomTaskEventRow.kind == "done"))
 
 
 async def _questions():

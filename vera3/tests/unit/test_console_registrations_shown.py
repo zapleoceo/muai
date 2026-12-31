@@ -91,7 +91,7 @@ async def test_the_menu_number_reads_finance_under_the_same_bybit_account(monkey
     async def saved():
         return "key", "pem"
 
-    async def counts():
+    async def counts(ready=False):
         return {"review": 1, "questions": len(bybit.account_scope()) and 2}
 
     monkeypatch.setattr(bybit_setup, "_read", saved)

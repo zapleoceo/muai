@@ -45,19 +45,18 @@ async def test_developer_accounts(served, chromium):
         await page.reload()
         await page.evaluate("location.hash='agents-live'")
         graph = page.locator(".am-shell")
-        await graph.locator('.am-node[aria-label="Разработка"]').click()
-        stage = graph.locator(".am-stage")
-        sections = stage.locator(".am-cluster[data-family]")
+        stage = graph.locator(".ag-directory-results")
+        sections = stage.locator(".ag-account[data-family]")
         await expect(sections).to_have_count(6)
         assert await sections.evaluate_all("nodes=>nodes.map(n=>n.dataset.family)") == [
             "OpenAI", "OpenAI", "Claude", "Другие", "Другие", "Другие"]
         account = sections.first
-        await expect(account.locator(".am-node")).to_have_count(2)
+        await expect(account.locator(".ag-found")).to_have_count(2)
         await expect(account).to_contain_text(email)
         await expect(account).to_contain_text("В работе · 1")
         await expect(stage).not_to_contain_text("undefined")
-        await expect(account.locator('.am-node[aria-label="Аналитика"]')).to_contain_text("Сверка карточек Офиса")
-        await expect(account.locator('.am-node[aria-label="Интерфейс"]')).not_to_contain_text("Сверка карточек Офиса")
+        await expect(account.locator('.ag-found[aria-label="Аналитика"]')).to_contain_text("Сверка карточек Офиса")
+        await expect(account.locator('.ag-found[aria-label="Интерфейс"]')).not_to_contain_text("Сверка карточек Офиса")
         await expect(account.locator("progress")).to_have_count(2)
         assert await account.locator("progress").last.evaluate("p=>p.value") == 69
         assert "private-key" not in await graph.inner_html()
@@ -65,12 +64,12 @@ async def test_developer_accounts(served, chromium):
         for width in (1280, 375):
             await page.set_viewport_size({"width": width, "height": 820})
             if width == 375:
-                await graph.get_by_label("Выбрать агента").select_option(label="Разработка")
+                await graph.locator(".am-return").click()
             await expect(account).to_be_visible()
-            assert await graph.evaluate("""el=>[el,...el.querySelectorAll('.am-cluster,.am-panel,.am-scroll')].every(
+            assert await graph.evaluate("""el=>[el,...el.querySelectorAll('.ag-account,.am-panel,.ag-directory-results')].every(
                 node=>node.scrollWidth<=node.clientWidth+1)""")
             await browser.shot(page, f"developer-groups-{width}")
-            await account.locator('.am-node[aria-label="Аналитика"]').click()
+            await account.locator('.ag-found[aria-label="Аналитика"]').click()
             panel = graph.locator(".am-panel")
             await expect(panel.locator(".ag-window:visible")).to_have_count(2)
             await expect(panel.get_by_role("button", name="Сверка карточек Офиса", exact=True)).to_be_visible()
@@ -83,7 +82,7 @@ async def test_developer_accounts(served, chromium):
 
 
 @pytest.mark.asyncio
-async def test_seven_separate_developers_fit_on_map(served, chromium):
+async def test_seven_separate_developers_fit_in_directory(served, chromium):
     page, errors = await browser.open_console(chromium, served, 1280)
     page.set_default_timeout(6000)
     names = ["Asus astra", "Asus Office Intake QA", "Asus Office Status", "Сессия 1",
@@ -105,24 +104,27 @@ async def test_seven_separate_developers_fit_on_map(served, chromium):
         await page.reload()
         await page.evaluate("location.hash='agents-live'")
         graph = page.locator(".am-shell")
-        await graph.locator('.am-node[aria-label="Разработка"]').click()
-        cards = graph.locator(".am-cluster[data-family]")
+        cards = graph.locator(".ag-account[data-family]")
         await expect(cards).to_have_count(7)
-        await browser.shot(page, "compact-map")
-        assert await graph.locator(".am-scroll").evaluate("""el=>{
-          const cards=[...el.querySelectorAll('.am-cluster[data-family]')];
-          return el.scrollWidth<=el.clientWidth+1 &&
-            new Set(cards.map(c=>c.offsetLeft)).size>=2;
-        }""")
-        await page.set_viewport_size({"width": 1920, "height": 1050})
-        await graph.evaluate("el=>el.style.gridTemplateColumns='940px minmax(0,1fr)'")
-        await expect(cards.first).to_be_visible()
-        assert await cards.evaluate_all("els=>new Set(els.map(el=>el.getBoundingClientRect().left)).size>=3")
-        await browser.shot(page, "compact-map-wide")
-        await graph.evaluate("el=>el.style.removeProperty('grid-template-columns')")
-        await page.set_viewport_size({"width": 1280, "height": 800})
-        await cards.nth(2).locator(".am-node").click()
-        await expect(cards.nth(2).locator(".am-node")).to_have_attribute("aria-pressed", "true")
+        rows = cards.locator(".ag-found[data-kind=actor]")
+        await expect(rows).to_have_count(7)
+        for name in names:
+            await expect(graph.locator(".ag-directory-results").get_by_role("button", name=name, exact=True)).to_have_count(1)
+        for width, height in ((1280, 800), (1920, 1050), (375, 820)):
+            await page.set_viewport_size({"width": width, "height": height})
+            await rows.last.scroll_into_view_if_needed()
+            await expect(rows.last).to_be_in_viewport()
+            assert await graph.locator(".ag-directory-results").evaluate("""el => {
+              const boxes = [...el.querySelectorAll('.ag-account')].map(n => n.getBoundingClientRect());
+              return el.scrollWidth <= el.clientWidth + 1 && boxes.every((box,i) =>
+                !i || box.top >= boxes[i-1].bottom - 1);
+            }""")
+            await browser.shot(page, f"developer-directory-{width}")
+        current = graph.locator('.ag-found[aria-label="Asus Office Status"]')
+        await expect(current.locator(".ag-brief")).to_contain_text("Исправить остановку обхода")
+        await current.click()
+        await expect(current).to_have_attribute("aria-pressed", "true")
+        await expect(graph.locator(".am-panel")).to_contain_text("Исправить остановку обхода")
         assert not errors
     finally:
         await page.context.close()

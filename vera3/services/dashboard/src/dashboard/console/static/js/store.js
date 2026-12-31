@@ -4,6 +4,7 @@ import { api } from "./api.js";
 import { boardColumn, GROUPS, statusOf } from "./ui.js";
 
 const resources = new Map();
+const readWatchers = new Set();
 let generation = 0;
 
 const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
@@ -19,6 +20,11 @@ function emptyDiff(full) {
 }
 
 const tell = (r, diff) => { for (const listener of [...r.listeners]) listener(r.state, diff); };
+
+function reportRead(r, pending) {
+  for (const observe of readWatchers) observe(r.key, pending);
+  return pending;
+}
 
 /** Чтение удалось: время данных и снятая ошибка. Подписчик узнаёт о снятой ошибке, даже если строки те же. */
 function confirmed(r) {
@@ -105,7 +111,7 @@ function full(r) {
     return false;
   });
   r.loading = promise.finally(() => { if (r.fullGen === gen) r.loading = null; });
-  return promise;
+  return reportRead(r, promise);
 }
 
 /** Фоновое чтение целиком (поток, таймер, опрос): пока идёт одно, второе такое же не начинается.
@@ -153,7 +159,7 @@ function delta(r) {
       delta(r);
     }
   });
-  return r.deltaRun;
+  return reportRead(r, r.deltaRun);
 }
 
 function wake(r) {
@@ -183,13 +189,16 @@ export const store = {
   /** spec: {topics, keyOf, load(params, cursor), changes?(cursor, params), params?, pauseMs?} */
   define(key, spec) {
     resources.set(key, {
-      spec, params: spec.params ?? null, listeners: new Set(), seen: {}, version: 0,
+      key, spec, params: spec.params ?? null, listeners: new Set(), seen: {}, version: 0,
       state: { items: new Map(), order: [], meta: null, cursor: null, ready: false, error: null, lost: false, denied: false, at: null },
       loading: null, queued: null, deltaRun: null, deltaAgain: false, stale: false, startedAt: 0, paused: null, applied: 0, fullGen: 0,
     });
   },
 
   get: (key) => resource(key).state,
+
+  /** Уведомление о начатом чтении, без таймера и без новой подписки на данные. */
+  watchReads: (observe) => { readWatchers.add(observe); },
 
   /** Параметры, к которым относится текущее состояние ресурса. */
   params: (key) => resource(key).params,

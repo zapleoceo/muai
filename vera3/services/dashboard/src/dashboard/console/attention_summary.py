@@ -128,7 +128,7 @@ async def _finance() -> dict[str, Count]:
     """Операции на разбор и вопросы Финансиста: то же, что числа в меню Финансов."""
     # Под тем же подключением Bybit, что у меню Финансов: иначе отпечаток другой, и два читателя по очереди пересобирают разбор.
     async with bybit_setup.active(optional=True):
-        numbers = await review_queue.counts()
+        numbers = await review_queue.counts(ready=True)
     if numbers["questions"] is None:
         raise SourceUnavailable("finance")
     return {"finance": Count(questions=numbers["review"] + numbers["questions"])}

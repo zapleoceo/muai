@@ -9,7 +9,12 @@ from decimal import Decimal
 from hashlib import sha256
 from typing import Any
 
-from dashboard.console.finance import fx_days, ledger
+from dashboard.console.finance import (
+    fx_days,
+    ledger,
+    merchant_evidence,
+    merchant_payment,
+)
 from dashboard.console.finance.ledger import moved_on, ref
 from dashboard.console.studio_team import state as st
 
@@ -29,10 +34,12 @@ class Known:
     docs: list[Row] = field(default_factory=list)
     days: fx_days.Days = field(default_factory=dict)
     active_day: str = ""
+    evidence: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
-async def known() -> Known:
-    return Known(await st.rows(STORE), await fx_days.load(), await ledger.active_day())
+async def known(book: list[Row] | None = None) -> Known:
+    return Known(await st.rows(STORE), await fx_days.load(), await ledger.active_day(),
+                 await merchant_evidence.fields(book) if book else {})
 
 
 def key(one: str, two: str) -> str:
@@ -131,7 +138,11 @@ class Groups:
 
     def __init__(self, operations: list[Row], given: Known) -> None:
         self.rows = {ref(row): row for row in operations if live(row)}
+        for side, fields in given.evidence.items():
+            if side in self.rows:
+                self.rows[side].update(fields)
         self.links: list[Row] = []
+        self.exact: set[str] = set()
         self.refused = {doc["id"] for doc in given.docs if doc["same"] is False}
         docs = sorted((doc for doc in given.docs if doc["same"]), key=lambda doc: (doc["at"], doc["id"]))
         for side, seen in (item for doc in docs for item in doc["seen"].items()):
@@ -142,14 +153,23 @@ class Groups:
         for doc in docs:
             if all(side in self.rows and facts(self.rows[side]) == seen for side, seen in doc["seen"].items()):
                 self._join(*doc["pair"], doc["by"], doc["basis"])
+        for one, two in merchant_payment.pairs(self.rows.values()):
+            a, b = ref(one), ref(two)
+            if self.automatic(a, b):
+                self._join(a, b, BANK, "Совпали номер продавца, карта и исходная сумма")
+            if self.of[a] is self.of[b]:
+                self.exact.update(ref(row) for row in self.of[a])
         for one, two in self._by_code(given.days):
-            self._join(ref(one), ref(two), BANK, "Совпали карта, код операции банка и сумма")
+            if self.automatic(ref(one), ref(two)):
+                self._join(ref(one), ref(two), BANK, "Совпали карта, код операции банка и сумма")
         self._join_same_day(given.active_day)
 
     def _near(self, side: Row, pool: list[Row]) -> list[Row]:
         """Покупки, с которыми можно связать покупку этой строки: по одной строке от каждой."""
+        if ref(side) in self.exact:
+            return []
         return list({id(self.of[ref(two)]): two for one in self.of[ref(side)] for two in pool
-                     if alike(one, two) and self.joinable(ref(one), ref(two))}.values())
+                     if ref(two) not in self.exact and alike(one, two) and self.automatic(ref(one), ref(two))}.values())
 
     def _join_same_day(self, active_day: str) -> None:
         """Письмо, чек и списание одного дня связываются сами, если вариант с обеих сторон один. Несколько — решает владелец."""
@@ -183,11 +203,17 @@ class Groups:
         return (mine is not theirs and len(sorts) == len(set(sorts)) and len(accounts) < 2 and facts(mine[0])[0] == facts(theirs[0])[0]
                 and not any(key(ref(a), ref(b)) in self.refused for a in mine for b in theirs))
 
+    def automatic(self, one: str, two: str) -> bool:
+        return self.joinable(one, two) and not any(merchant_payment.conflicts(a, b)
+                                                   for a in self.of[one] for b in self.of[two])
+
     def _join(self, one: str, two: str, by: str, basis: str) -> None:
         if self.joinable(one, two):
             whole = self.of[one] + self.of[two]
             for row in whole:
                 self.of[ref(row)] = whole
+            if one in self.exact or two in self.exact:
+                self.exact.update(ref(row) for row in whole)
             self.links.append({"one": one, "two": two, "by": by, "basis": basis})
 
     def linked(self, one: str, two: str) -> Row | None:
@@ -204,6 +230,30 @@ class Groups:
 def uncounted(book: list[Row], given: Known) -> frozenset[str]:
     """Исполнения записей журнала (`ledger.ref`), чьи деньги уже считает другая строка той же покупки."""
     return Groups(ledger.posted(book, ledger.today().isoformat()), given).silent()
+
+
+def attached_evidence(book: list[Row], candidates: list[Row], given: Known) -> dict[str, str]:
+    saved = {row["id"]: {**row, **given.evidence.get(row["id"], {})} for row in book if live(row)}
+    incoming = {row["id"]: row for row in candidates if (row.get("classification") in ("receipt", "refund")
+                or row.get("classification") == "unverified" and row.get("merchant_side") == merchant_payment.BANK)
+                and "other" not in (row.get("payer"), row.get("account_owner")) and row["id"] not in saved}
+    refused = {doc["id"] for doc in given.docs if doc["same"] is False}
+    matched = {}
+    for one, two in merchant_payment.pairs([*saved.values(), *incoming.values()]):
+        a, b = one["id"], two["id"]
+        accounts = {account for row in (one, two) if (account := account_ref(row)).startswith(ID)}
+        if len(accounts) < 2 and key(a, b) not in refused and (a in saved) != (b in saved):
+            source, kept = (b, a) if a in saved else (a, b)
+            if incoming[source]["classification"] != "unverified" or proven_account(one, two):
+                matched[source] = kept
+    return matched
+
+
+async def for_evidence(book: list[Row], candidates: list[Row]) -> dict[str, str]:
+    if not any(item.get("merchant_ref") for item in candidates):
+        return {}
+    return attached_evidence(book, candidates, Known(await st.rows(STORE),
+                             evidence=await merchant_evidence.fields(book)))
 
 
 def brief(row: Row) -> Row:

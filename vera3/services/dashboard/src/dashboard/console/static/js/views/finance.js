@@ -156,6 +156,5 @@ export function financeView(root) {
   document.addEventListener("visibilitychange",resume);
   act.recount=watchCounts(page,finance,s.month,counts=>countsChanged(s,act,counts));
   feedState(finance).then(state=>{s.feedOn=state;if(state.enabled&&s.tab==="home"&&!s.editing&&s.data)draw();});
-  refresh();
-  return {refresh};
+  return {ready: refresh(), refresh};
 }

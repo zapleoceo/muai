@@ -3,7 +3,9 @@ import { h } from "../dom.js";
 import { icon } from "../kit.js";
 import { silhouette } from "../faces.js";
 import { ART, plant, stack } from "./virtual-office-art.js";
-import { desk, loadDots, stationAvatar, stationName } from "./virtual-office-details.js";
+import { cardNumbers, desk, loadDots, stationAvatar, stationName } from "./virtual-office-details.js";
+import { routeSla } from "./office-route-data.js";
+import { inboxList } from "./virtual-office-flow.js";
 
 const CHANNELS = [["gmail","почта"],["telegram","Telegram"],["whatsapp","WhatsApp"],["slack","Slack"],["instagram","Instagram"],
   ["voice","голос"],["voice_command","голосовые команды"],["vera","чат"],["claude","Claude"],["chatgpt","ChatGPT"],["finance","банк"]];
@@ -16,16 +18,19 @@ function trays(counts) {
 }
 
 /** Участок целиком — одна кнопка: рисунок, имя, стопка с числом и одна строка пояснения. */
-function station({id, count, word, state, cards = [], note, counts, model}, {open, selected}) {
+function station({id, count, word, state, cards = [], note, counts, model}, {open, openTask, selected, inbox, routes}) {
   const known = count !== null && count !== undefined, loading = state === "loading";
-  return h("button", {type:"button", class:"vo-station", "data-key":id, "data-vo-station":id, "data-seat":id, "data-state":state,
+  const sla=id === "dispatch" ? routeSla(inbox?.sla) : null;
+  return h("div", {class:"vo-place", "data-key":id, "data-place":id},h("button", {type:"button", class:"vo-station", "data-key":id, "data-vo-station":id, "data-seat":id, "data-state":state,
     "aria-expanded":String(selected === id), "aria-controls":"vo-dept-detail", "aria-label":[stationName(id), known ? count : loading ? "загружается" : "неизвестно", word].filter(v => v !== "").join(", "),
     onclick:event => open(id, event.currentTarget)},
   h("span", {class:"vo-furniture"}, ART[id](), stationAvatar(id, {model}), count > 0 ? stack(count) : null),
   h("span", {class:"vo-plaque"}, h("b", {}, stationName(id)), h("strong", {}, known ? String(count) : loading ? "" : "—")),
   // У сторожа чужие карточки: их знаки читались бы как его собственное состояние.
   h("span", {class:"vo-tasks"}, ...(id === "watch" ? [] : loadDots(cards))),
-  word ? h("small", {class:"vo-word"}, word) : null, note ? h("small", {class:"vo-word"}, note) : null, id === "in" ? trays(counts) : null);
+  word ? h("small", {class:"vo-word"}, word) : null, note ? h("small", {class:"vo-word"}, note) : null, id === "in" ? trays(counts) : null,
+  sla ? h("small",{class:"vo-sla"},"SLA · 24 часа · "+sla.percent+" "+sla.target) : null),
+  id === "watch" ? null : cardNumbers(id === "in" ? inboxList(inbox).cards : cards,openTask,routes));
 }
 
 const way = key => h("span", {class:"vo-way", "data-key":"way-" + key, "data-way":key, "aria-hidden":"true"}, icon("next", 24));
@@ -34,15 +39,15 @@ const way = key => h("span", {class:"vo-way", "data-key":"way-" + key, "data-way
 const blankDesk = () => h("li", {class:"vo-blank", "aria-hidden":"true"}, h("span", {class:"portrait", "data-maker":"none"}, silhouette()), h("i", {}), h("i", {}));
 
 /** @param {{stations:object, people:object[], known:boolean, loading:boolean, empty:string|null}} view @param {{open:Function, openPerson:Function, selected:string|null}} on */
-export function sceneView({stations, people, known, loading, empty}, on) {
-  const at = id => station(stations[id], on);
+export function sceneView({stations, people, known, loading, empty, inbox}, on) {
+  const at = id => station(stations[id], {...on,inbox});
   return [
     ...["in", "dispatch", "pm", "queue", "check", "release"].map(at),
     ...["in", "dispatch", "pm", "queue", "hall", "check"].map(way),
-    h("section", {class:"vo-hall", "data-key":"hall", "aria-label":"Исполнители", "aria-busy":loading ? "true" : null},
-      h("h3", {}, "Исполнители", h("strong", {}, loading ? "" : people.length || known ? String(people.length) : "—")),
+    h("section", {class:"vo-hall", "data-key":"hall", "aria-label":"Исполнители", "aria-busy":loading ? "true" : null, "data-people":people.length},
+      h("h3", {}, "Разработка", h("strong", {}, loading ? "" : people.length || known ? String(people.length) : "—")),
       loading ? h("ul", {class:"vo-desks"}, ...Array.from({length:4}, blankDesk)) : people.length ? h("ul", {class:"vo-desks"}, ...people.map(person => desk(person, {now:on.now, nameOf:on.nameOf,
-        selected:on.selected === "person:" + person.id, open:event => on.openPerson(person.id, event.currentTarget)}))) : null,
+        selected:on.selected === "person:" + person.id, openTask:on.openTask, routes:on.routes, open:event => on.openPerson(person.id, event.currentTarget)}))) : null,
       empty ? h("p", {class:"vo-note"}, empty) : null),
     h("div", {class:"vo-service", "data-key":"service", role:"group", "aria-label":"Службы"},
       ...["finance", "vera", "watch"].map(at), plant()),

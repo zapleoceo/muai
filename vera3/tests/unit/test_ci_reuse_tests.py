@@ -420,30 +420,41 @@ def test_browser_base_covers_coalesced_merges_and_rejects_partial_proof(repo):
 
 
 @pytest.mark.skipif(not shutil.which("bash"), reason="bash required")
-@pytest.mark.parametrize(("change", "test_passed", "dispatch"), [
-    ({}, "true", False),
-    ({}, "false", True),
-    ({"status": "queued", "conclusion": None}, "false", False),
-    ({"status": "in_progress", "conclusion": None}, "false", False),
-    ({"conclusion": "cancelled"}, "true", True),
-    ({"conclusion": "failure"}, "true", True),
-    ({"conclusion": "skipped"}, "true", True),
-    ({"head_sha": "b" * 40}, "true", True),
-    ({"head_branch": "topic"}, "true", True),
-    ({"display_title": "Superseded background dispatch"}, "true", True),
+@pytest.mark.parametrize(("source_change", "change", "test_passed", "dispatch"), [
+    ({}, {}, "true", False),
+    ({}, {}, "false", True),
+    ({}, {"status": "queued", "conclusion": None}, "false", False),
+    ({}, {"status": "in_progress", "conclusion": None}, "false", False),
+    ({}, {"conclusion": "cancelled"}, "true", True),
+    ({}, {"conclusion": "failure"}, "true", True),
+    ({}, {"conclusion": "skipped"}, "true", True),
+    ({}, {"head_sha": "b" * 40}, "true", True),
+    ({}, {"head_branch": "topic"}, "true", True),
+    ({}, {"display_title": "Superseded background dispatch"}, "true", True),
+    ({"head_sha": "b" * 40}, {}, "false", False),
+    ({"run_attempt": 1}, {}, "false", False),
+    ({"run_id": 230}, {}, "false", False),
+    ({"conclusion": "skipped"}, {}, "false", False),
+    ({"steps": [{"name": "Trigger restricted deploy", "conclusion": "skipped"}]}, {}, "false", False),
 ])
-def test_background_dispatch_reuses_only_same_full_run(change, test_passed, dispatch):
+def test_background_dispatch_checks_source_and_reuses_only_same_full_run(source_change, change, test_passed, dispatch):
     workflow = yaml.safe_load(
-        (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
+        (VERA.parent / ".github/workflows/start-full-tests.yml").read_text(encoding="utf-8"))
     step = next(step for step in workflow["jobs"]["full-tests"]["steps"] if step.get("id") == "full")
     row = {"id": 123, "head_sha": SHA, "head_branch": "master", "display_title": "Full tests of master",
            "status": "completed", "conclusion": "success"}
+    deployed = "c" * 40   # Master can already include later documentation merges.
+    source = _deploy_job(deployed, run_id=231, run_attempt=2, status="completed",
+                         steps=[{"name": "Trigger restricted deploy", "conclusion": "success"}])
     env = {**os.environ, "GITHUB_REPOSITORY": REPO, "TEST_HEAD": SHA, "TEST_PASSED": test_passed,
+           "SOURCE_RUN": "231", "SOURCE_ATTEMPT": "2", "SOURCE_SHA": deployed,
+           "TEST_SOURCE_JOBS": json.dumps({"jobs": [source | source_change]}),
            "TEST_PYTHON": Path(sys.executable).as_posix(), "TEST_RUNS": json.dumps({"workflow_runs": [row | change]})}
     mocks = '''python3() { "$TEST_PYTHON" "$@"; }
 gh() {
     if [ "$1 $2" = "workflow run" ]; then echo dispatched; return; fi
     case "$2" in
+      */runs/231/attempts/2/jobs"?per_page=100") printf '%s\n' "$TEST_SOURCE_JOBS" ;;
       */commits/master) printf '%s\n' "$TEST_HEAD" ;;
       */123/jobs*) printf '%s\n' "$TEST_PASSED" ;;
       *"event=workflow_dispatch&head_sha=$TEST_HEAD"*) printf '%s\n' "$TEST_RUNS" ;;
@@ -459,25 +470,33 @@ gh() {
     assert step["run"].index("exit 0") < step["run"].index("gh workflow run")
 
 
+def test_dispatch_has_its_own_trusted_workflow_and_queue():
+    directory = VERA.parent / ".github/workflows"
+    source = yaml.safe_load((directory / "deploy.yml").read_text(encoding="utf-8"))
+    dispatch = yaml.safe_load((directory / "start-full-tests.yml").read_text(encoding="utf-8"))
+    assert dispatch[True] == {"workflow_run": {"workflows": [source["name"]], "types": ["completed"], "branches": ["master"]}}
+    assert "deploy-production" in source["concurrency"]["group"] and "full-tests" not in source["jobs"]
+    assert dispatch["concurrency"] == {"group": "dispatch-vera-full-master", "cancel-in-progress": False}
+    job = dispatch["jobs"]["full-tests"]
+    for needed in ("workflow_run.event == 'push'", "workflow_run.conclusion == 'success'",
+                   "workflow_run.path == '.github/workflows/deploy.yml'", "workflow_run.head_repository.full_name == github.repository"):
+        assert needed in job["if"]
+    assert job["permissions"] == {"actions": "write", "contents": "read"}
+    assert len(job["steps"]) == 1 and "background=true" in job["steps"][0]["run"]
+
+
 def test_deploy_needs_the_proof_or_every_green_test():
     workflow = yaml.safe_load(
         (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
     assert jobs["test-shard"]["if"] == "needs.docs.outputs.full == 'true'"
     assert "needs.test-shard.result == 'success'" in jobs["test"]["if"]
-    background = jobs["full-tests"]
-    assert background["continue-on-error"] is True  # a failed start is not a failed deploy
-    assert "github.event_name == 'push' && needs.docs.outputs.tested == 'true'" in background["if"]
-    assert "needs.deploy.outputs.code == '0'" in background["if"]
-    start = background["steps"][0]["run"]
-    assert "commits/master" in start and 'receipt_sha="$head"' in start
     assert "inputs.receipt_sha == github.sha" in jobs["docs"]["if"]
     # Пустая строка вместо true/false бракует весь файл, а снятый на ходу полный прогон не дошёл бы до конца никогда.
     assert workflow["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
     assert "inputs.receipt_sha != github.sha" in workflow["concurrency"]["group"]
     for job, places in (("test-shard", 3), ("console-e2e", 4)):
         assert f"inputs.background && {places} ||" in jobs[job]["strategy"]["max-parallel"]
-    assert background["permissions"] == {"actions": "write", "contents": "read"} and "background=true" in start
     assert jobs["deploy"]["permissions"] == {"packages": "read"}  # this token is sent to the server
     assert "inputs.background != true" in jobs["deploy"]["if"]
     condition = jobs["deploy"]["if"]

@@ -1,6 +1,4 @@
-/** Лента входящих дашборда (T1 §13.3, K4): каждое входящее и его шаги на глазах.
- * Ресурс `inboxFeed` хранилища, правка строк по ключу; один узел на всё приложение, поэтому
- * перерисовка дашборда его не пересоздаёт. Единственная точка подключения: `inboxFeedWidget(root)`. */
+/** Подробности обработки открыты только на стойке входящих в Виртуальном офисе. */
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { parseUtc, when } from "../format.js";
@@ -64,47 +62,39 @@ function line(item) {
       details(item)));
 }
 
-let widget = null;
-
-/** Дашборд при перерисовке переносит узел в новое дерево: список после этого теряет прокрутку. */
-let savedTop = 0;
-let listNode = null;
-
-export function inboxFeedWidget(root) {
-  if (widget) {
-    queueMicrotask(() => { if (listNode && listNode.scrollTop !== savedTop) listNode.scrollTop = savedTop; });
-    return widget;
-  }
+export function inboxActivity(root) {
   const list = h("ol", { class: "feed-list", "aria-live": "off" });
   const empty = h("p", { class: "feed-empty muted" }, "Загрузка…");
   const more = h("button", { type: "button", class: "feed-newer", hidden: true });
-  widget = h("section", { class: "inbox-feed", "data-key": "inbox-feed", "data-draft": "", "aria-label": "Лента входящих" },
-    h("header", {}, h("h2", {}, "Входящие"), more), empty, list);
-  listNode = list;
-  list.addEventListener("scroll", () => { savedTop = list.scrollTop; });
+  const search = h("input", {type:"search", class:"vo-search", placeholder:"Найти входящее", "aria-label":"Найти входящее",
+    oninput:() => { list.scrollTop = 0; if (latest) draw(true); }});
+  const section = h("section", {class:"vo-arrivals", "aria-label":"Ход обработки входящих"},
+    h("header", {}, h("h4", {}, "Ход обработки входящих"), more), search, empty, list);
   let latest = null;
   let waiting = 0;
   const shown = new Set();
   // all=false: прокручено вниз — показываем только уже видимые строки, новые ждут под счётчиком.
   const draw = (all) => {
-    const rows = [...latest.items.values()].filter((row) => all || shown.has(String(row.id)));
-    empty.hidden = Boolean(latest.items.size);
-    empty.textContent = latest.error && !latest.items.size ? "Лента недоступна" : "Входящих пока нет";
+    const term = search.value.trim().toLowerCase();
+    const matching = [...latest.items.values()].filter(row => !term ||
+      [row.title, row.source, row.outcome.label, row.outcome.reason, row.task?.id]
+        .some(value => value && String(value).toLowerCase().includes(term)));
+    const rows = all ? matching : matching.filter(row => shown.has(String(row.id)));
+    waiting = matching.length - rows.length;
+    empty.hidden = !!rows.length && !latest.error;
+    empty.textContent = latest.error ? "Не удалось обновить входящие." : term ? "Не найдено." : "Входящих пока нет";
     reconcile(list, rows, { key: (row) => String(row.id), sig: (row) => JSON.stringify(row), create: line });
     shown.clear();
     for (const row of rows) shown.add(String(row.id));
-    if (all) waiting = 0;
     more.hidden = !waiting;
     more.textContent = `Новых: ${waiting}`;
   };
   more.onclick = () => { list.scrollTop = 0; draw(true); };
   list.addEventListener("scroll", () => { if (list.scrollTop < 4 && latest && waiting) draw(true); });
-  visibleInbox("inboxFeed", root, (state) => {
+  const stop = visibleInbox("inboxFeed", root, (state) => {
     const first = latest === null;
     latest = state;
-    if (first || list.scrollTop < 4) return draw(true);
-    waiting = [...state.items.keys()].filter((key) => !shown.has(key)).length;
-    draw(false);
+    draw(first || list.scrollTop < 4);
   });
-  return widget;
+  return {root:section, stop, refresh:() => store.reread("inboxFeed")};
 }

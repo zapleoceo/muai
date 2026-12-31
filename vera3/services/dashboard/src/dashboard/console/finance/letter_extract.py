@@ -7,7 +7,7 @@ from datetime import UTC
 from vera_shared.inbox import read_policy as policy
 from vera_shared.money.amounts import MONEY, parse_money
 
-from dashboard.console.finance import bidv, receipt
+from dashboard.console.finance import bidv, merchant_payment, receipt
 from dashboard.console.finance import letter_parts as lp
 from dashboard.console.finance import letter_query as lq
 from dashboard.console.finance import letter_words as lw
@@ -175,6 +175,8 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
                 numbers["payment"] = {re.sub(r"[^a-z0-9]", "", ref[1].casefold())}
             number = re.sub(r"[^a-z0-9]", "", (ref[1] if ref else slip.known if slip and not cited else number).casefold())
             merchant = lp._merchant({**row, "meta": {}} if cited else row)
+            payment = merchant_payment.from_letter(body, bank.card if bank else None, not (inner or cited)
+                                                   and status in ("receipt", "refund") and bool(bank or document and document.paid or told))
             if bank:
                 merchant["name"] = merchant["name"] or lp._shown(bank.party)[:80]
                 fee = parse_money(matches[bank.fee]) if bank.fee is not None else None
@@ -194,5 +196,5 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
                           "issuer": address[0] if len(address := lw.MAILBOX.findall(header)) == 1 else "" if cited else seller,
                           "received_at": when.isoformat(), "fee": str(fee[1]) if fee else "",
                           "account_key": account_key, **bidv.route(bank, row["account"]), "bank_code": bank.code if bank else "", "card": bank.card if bank else "",
-                          "excerpt": lp._shown(nearby)[:180]})
+                          **payment, "excerpt": lp._shown(nearby)[:180]})
     return found

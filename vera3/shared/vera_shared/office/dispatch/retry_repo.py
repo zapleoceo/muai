@@ -20,6 +20,8 @@ from vera_shared.db.models_office_dispatch import OfficeTaskDispatchRow
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.office.auto_release import NAME as RELEASE_SERVER
+from vera_shared.office.auto_release import RETURN_AUTHOR
 from vera_shared.office.dispatch.shadow_repo import START_EPOCH
 from vera_shared.office.executors.broker_marks import (
     BROKER_PREFIX,
@@ -30,7 +32,7 @@ from vera_shared.office.executors.broker_marks import (
 )
 from vera_shared.office.routing.project_key import access_key_or_none, project_key_or_none
 from vera_shared.room.review_guard import review_condition
-from vera_shared.room.source_kind import HUMAN
+from vera_shared.room.source_kind import HUMAN, SERVICE
 from vera_shared.room.task_events import record_event
 
 #: host_fault и run_lost — сбой на сервере брокера (executors/broker_faults.py), не карточки
@@ -77,6 +79,8 @@ def without_give_up(note: str | None) -> str:
 def _resets(event: Any) -> Any:
     return or_(and_(event.kind.in_(HUMAN_REOPEN), or_(
                    event.source_kind == HUMAN, event.data["action"].as_string().in_((CI_RED, REVIEW_REMARK)))),
+               and_(event.kind == "metadata_updated", event.agent == RELEASE_SERVER, event.source_kind == SERVICE,
+                    event.data["action"].as_string() == RETURN_AUTHOR),
                and_(event.kind == "progress", or_(
                    mark_state(event) == "started",
                    mark_state(event) == CHECKED)))
@@ -144,9 +148,10 @@ async def mark_returned(s: AsyncSession, room: str, task_id: str, executor_id: s
 
 async def history(s: AsyncSession, room: str, task_id: str) -> RetryHistory:
     offer, ex, ev = OfficeOfferRow, OfficeExecutorRow, RoomTaskEventRow
-    events = (await s.execute(select(ev.at, ev.kind, ev.data).where(
+    reset = _resets(ev)
+    events = (await s.execute(select(ev.at, ev.kind, ev.data, reset.label("reset")).where(
         ev.room == room, ev.task_id == task_id,
-        or_(ev.kind.in_(("offer_sent", "offer_declined", "watchdog_action")), _resets(ev),
+        or_(ev.kind.in_(("offer_sent", "offer_declined", "watchdog_action")), reset,
             and_(ev.kind == "claimed", ~ev.agent.startswith(BROKER_PREFIX))),
     ).order_by(ev.id))).all()
     retries: set[int] = set()
@@ -157,13 +162,13 @@ async def history(s: AsyncSession, room: str, task_id: str) -> RetryHistory:
     ended = no_quota = False
     # A later human claim or explicit quota-window closure supersedes an old refusal.
     quota_cleared_epoch = 0
-    for at, kind, raw in events:
+    for at, kind, raw, resets in events:
         data = raw or {}
-        if kind == "progress" or kind in HUMAN_REOPEN:
+        if resets:
             counted, since, ended = set(), at, False
             # A broker run may start and later exhaust quota in this very epoch.
             # Only a human reopen/check clears its prior offer's refusal.
-            if kind in HUMAN_REOPEN or data["broker_run"]["state"] == CHECKED:
+            if kind != "progress" or data["broker_run"]["state"] == CHECKED:
                 reopened_epoch = epoch
         elif kind == "claimed":  # работу вёл другой держатель: это время — не ожидание
             since = None

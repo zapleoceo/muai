@@ -61,6 +61,14 @@ async def current(db: AsyncSession, card: Task | None, live: dict, *, refresh_lo
     return False
 
 
+async def room_preparation_current(live: dict) -> bool:
+    if "room_event_id" not in live:
+        return True
+    async with st._use() as db:
+        card = await db.get(Task, (office_room(), live["id"]))
+        return await current(db, card, live)
+
+
 async def _start(key: str, now: datetime) -> bool:
     async with st.atomic(), st._use() as db:
         if not pm_engine.takes_new() or await st.find(pm_intake.KIND, key):

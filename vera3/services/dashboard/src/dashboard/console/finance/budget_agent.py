@@ -11,7 +11,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as E
 from vera_shared.inbox import event_repo as repo
 
-from dashboard.console.finance import bidv
+from dashboard.console.finance import bidv, same_purchase
 from dashboard.console.finance.ledger import STORE, period
 from dashboard.console.finance.letter_decisions import (
     known_signatures,
@@ -99,10 +99,13 @@ class BudgetAgent:
         groups, attached, twins = {}, {}, set()
         page = [dict(row) for row in batch[:size]]
         ready = await folded(page, chats, own, rows, posted)
+        numbered = [item for group in ready.values() for item in group if item.get("merchant_ref")]
+        exact = await same_purchase.for_evidence(rows, numbered)
         for row in page:
             for item in ready[row["id"]]:
-                old = seen.get(item["id"])
-                if not start.isoformat() <= (old["day"] if saved.get(item["id"]) else item["day"]) < end.isoformat():
+                matched = exact.get(item["id"])
+                booked = matched or (item["id"] if saved.get(item["id"]) else None)
+                if not start.isoformat() <= (seen[booked] if booked else item)["day"] < end.isoformat():
                     continue
                 for one in (item, *item["others"]):
                     one["rev"] = seen[one["id"]]["rev"] if one["id"] in seen else 0
@@ -114,7 +117,7 @@ class BudgetAgent:
                 again = bool(item["twin"]) and item["twin"] in twins
                 if moved(item):
                     twins.add(item["twin"])
-                record = item["id"] if saved.get(item["id"]) else posted.get(item["proof"])
+                record = item["id"] if saved.get(item["id"]) else posted.get(item["proof"]) or matched
                 if record:
                     inside = attached.setdefault(record, {"others": [], "evidence": [record]})
                     if record == item["id"]:
@@ -139,5 +142,6 @@ class BudgetAgent:
                 item["category"] = rule["category"]
             elif item["merchant"]["category"]:
                 item["category"] = item["merchant"]["category"]
-        return {"items": items, "attached": attached, "next": str(batch[size - 1]["id"]) if size and len(batch) > size else None,
+        return {"items": items, "attached": attached, "merchant_evidence_refs": sorted(set(exact.values())),
+                "next": str(batch[size - 1]["id"]) if size and len(batch) > size else None,
                 "channels": channels, "coverage": list(coverage.values())}

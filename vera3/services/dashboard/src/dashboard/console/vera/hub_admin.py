@@ -6,7 +6,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
-from vera_shared.hub.names import PROJECTS, HubNameError
+from vera_shared.hub.names import PROJECTS, HubNameError, valid_slug
 from vera_shared.hub.repo_agents import (
     create_agent,
     list_agents,
@@ -158,6 +158,8 @@ async def vera_hub_admin() -> dict[str, Any]:
 
 @router.post("/hub/upstream", dependencies=WRITE)
 async def vera_hub_upstream(body: UpstreamBody) -> dict[str, bool]:
+    if not valid_slug(body.slug.strip().lower()):
+        raise HTTPException(422, "Короткое имя: от 2 до 16 латинских букв и цифр, первая — буква")
     if len(body.secret) > 2000:
         raise HTTPException(422, "Секрет слишком длинный")
     secret = body.secret.strip()

@@ -106,7 +106,8 @@ async def studio_run(agent_id: AgentId, body: RunForm) -> dict[str, Any]:
 
 @api.get("/jobs/{job_id}")
 async def studio_result(job_id: JobId) -> dict[str, Any]:
-    return await studio_broker.job_detail(job_id)
+    result = await studio_broker.job_detail(job_id)
+    return {key: value for key, value in result.items() if key != "runtime"}
 
 
 @api.post("/jobs/{job_id}/cancel", dependencies=WRITE)

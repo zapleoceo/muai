@@ -125,7 +125,7 @@ export function connectorAccess(redraw) {
     const absent = data?.unavailable?.includes(id.split(":")[1]) ? "Источник недоступен" : "Права не получены";
     return h("details",{class:"ag-access","data-key":"access:"+id,
       ontoggle:e=>{if (e.target.open && e.target.isConnected) void refresh();}},
-      h("summary",{},"Доступы и коннекторы",known && h("b",{},String(new Set(subject.allow.map(key=>sniffer.has(key) ? "group:sniffer" : key)).size)),h("small",{},scope)),
+      h("summary",{},id.startsWith("role:") ? "Доступы должности" : id.startsWith("tool:") ? "Доступы инструмента" : "Доступы и коннекторы",known && h("b",{},String(new Set(subject.allow.map(key=>sniffer.has(key) ? "group:sniffer" : key)).size)),h("small",{},scope)),
       notice?.id === id && h("small",{role:"alert"},notice.text),
       known ? list(subject,scope) : h("div",{class:"ag-access-empty"},
         h("small",{},failed || data ? absent : "Проверка доступа…"),

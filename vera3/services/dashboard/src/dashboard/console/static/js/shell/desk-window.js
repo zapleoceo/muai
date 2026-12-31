@@ -1,6 +1,26 @@
 import { box, h, icon, span, tool } from "../kit.js";
 import { APPS } from "../apps.js";
 
+function loadingIndicator(w, button) {
+  const pending = new Map();
+  function update() {
+    if ([...pending.values()].includes(w.section)) button.setAttribute("aria-busy", "true");
+    else button.removeAttribute("aria-busy");
+  }
+  return operation => {
+    if (typeof operation?.then === "function" && !pending.has(operation)) {
+      pending.set(operation, w.section);
+      const finish = () => {
+        pending.delete(operation);
+        update();
+      };
+      void operation.then(finish, finish);
+    }
+    queueMicrotask(update);
+    return operation;
+  };
+}
+
 export function createWindow(desk, id) {
   const {wins, order, stage, compact, layout, onChange, shown, bounds, minimize, fillMenu, raise, drag, keyboardBounds, repaint} = desk;
   const app = APPS[id];
@@ -27,8 +47,10 @@ export function createWindow(desk, id) {
   const arrows = "ArrowLeft ArrowRight ArrowUp ArrowDown";
   w.moveHandle = h("strong", { "aria-keyshortcuts": arrows, title: "Перемещение окна клавишами со стрелками" },
     icon(app.symbol, 16), span(app.title));
-  const title = box("titlebar", controls, w.moveHandle,
-    box("row", tool("Обновить раздел", "refresh", () => desk.state.reload())));
+  const reload = tool("Обновить раздел", "refresh", () => desk.state.reload());
+  reload.dataset.action = "refresh";
+  w.trackLoading = loadingIndicator(w, reload);
+  const title = box("titlebar", controls, w.moveHandle, box("row", reload));
   title.ondblclick = (e) => { if (!e.target.closest("button")) max(); };
   const grip = h("button", { type: "button", class: "grip", "aria-label": "Изменить размер окна клавишами со стрелками",
     title: "Изменить размер окна клавишами со стрелками", "aria-keyshortcuts": arrows });

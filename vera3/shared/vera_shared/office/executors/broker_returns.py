@@ -1,10 +1,7 @@
-"""При самоподборе RETURNED хранится в журнале карточки. Счёт по принципалу
-сбрасывается при возврате человеком или закрытии сверенного прогона владельцем.
+"""Журнал самоподбора. Счёт сбрасывается при возврате человеком или закрытии сверенного прогона владельцем.
 
-Сдача ветки или ручной проверки останавливает подбор. ОТК уточняет версию.
-Подбор возобновляют замечания ОТК к этой версии, REWORK_NOTE другого агента
-или явный возврат человеком. Сбой, квота и освобождение работу не возвращают.
-Следующий исполнитель получает замечания до новой сдачи, даже после сбоя.
+Сдача останавливает подбор до замечания к этой версии, REWORK_NOTE или явного возврата.
+Сбой, квота и освобождение работу не возвращают. Замечания сохраняются до новой сдачи.
 Количество доработок не ограничено."""
 from __future__ import annotations
 
@@ -18,7 +15,7 @@ from sqlalchemy.engine import Result
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskEventRow
-from vera_shared.office.auto_release import HAND_IN, NAME
+from vera_shared.office.auto_release import HAND_IN, NAME, RETURN_AUTHOR
 from vera_shared.office.auto_release.words import NEXT_STEP
 from vera_shared.office.dispatch.retry_repo import CI_RED, HUMAN_REOPEN, REVIEW_REMARK
 from vera_shared.office.executors.broker_answers import ANSWER_REWORK
@@ -33,7 +30,7 @@ from vera_shared.office.executors.broker_return_kinds import (
 from vera_shared.office.executors.broker_return_record import RETURNED
 from vera_shared.office.executors.broker_return_state import PickupReturns
 from vera_shared.room.ci_hand_in import CI_MERGED
-from vera_shared.room.source_kind import HUMAN
+from vera_shared.room.source_kind import HUMAN, SERVICE
 
 #: пауза того же исполнителя после временного возврата: растёт и остаётся часовой
 PAUSES = tuple(timedelta(minutes=m) for m in (1, 2, 5, 10, 20, 30, 60))
@@ -64,7 +61,8 @@ async def _journal(s: AsyncSession, room: str, task_id: str) -> Result[Any]:
                  ev.data["action"].as_string().in_((RETURNED, CI_RED, REVIEW_REMARK, CI_MERGED))),
             and_(ev.kind == "unblocked", ev.data["answer_replaced"].as_boolean().is_(True)),
             and_(ev.kind == "progress", mark_state(ev) == "settled"),
-            and_(ev.kind == "metadata_updated", ev.agent == NAME, ev.data["action"].as_string() == NEXT_STEP),
+            and_(ev.kind == "metadata_updated", ev.agent == NAME, ev.source_kind == SERVICE,
+                 ev.data["action"].as_string().in_((NEXT_STEP, RETURN_AUTHOR))),
             and_(ev.kind == "metadata_updated", ev.data["action"].as_string() == HAND_IN,
                  ev.data["sha"].as_string().is_not(None))),
     ).order_by(ev.id))
@@ -171,6 +169,8 @@ class _Reading:
             self.taken.clear()
             self.failed.clear()
             self.streak.clear()
+        elif kind == "metadata_updated" and data.get("action") == RETURN_AUTHOR:
+            past.author, past.author_until = data["author"], at + AUTHOR_HOLD
         elif kind == "review":
             self.hand_in(None)
         elif kind in (*_ADVISED, "metadata_updated"):  # второе: PR сдан сразу в автовыпуск, без заявки в ОТК

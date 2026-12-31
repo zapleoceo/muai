@@ -165,6 +165,10 @@ async def test_server_load_charts(served, chromium, snapshot, width, dark):
     cpu = widget.get_by_role("slider", name="Процессор")
     await expect(cpu.locator(".line")).to_have_count(4)  # two series, each broken by the outage
     assert await widget.evaluate("el => el.scrollWidth <= el.clientWidth")
+    if width < 850:
+        sla = await page.get_by_role("region", name="SLA", exact=True).bounding_box()
+        gantt = await page.locator(".desk-gantt").bounding_box()
+        assert gantt["y"] >= sla["y"] + sla["height"]
     name = f"{width}-{'dark' if dark else 'light'}"
 
     async def shot(suffix):
@@ -203,4 +207,32 @@ async def test_stopped_collector_shows_a_gap(served, chromium, snapshot):
     await expect(widget.get_by_role("status")).to_have_text("Нет свежих данных")
     await expect(widget.locator(".load-title b").first).to_have_text("—")
     await expect(widget.locator(".line").first).to_be_visible()
+    assert not problems
+
+
+@pytest.mark.asyncio
+async def test_folded_server_load_skips_desktop_refresh(served, chromium, snapshot):
+    write_week()
+    page, problems = await browser.open_console(chromium, served, 1280)
+    widget = page.get_by_role("region", name="Нагрузка сервера")
+    summary = widget.locator("summary")
+    await summary.click()
+    await expect(widget.get_by_role("slider").first).to_be_hidden()
+    seen = []
+    page.on("request", lambda request: seen.append(request.url) if "/console/api/server-load?" in request.url else None)
+    await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    async with page.expect_response("**/api/server-load?period=day"):
+        await summary.click()
+    await expect(widget.get_by_role("slider").first).to_be_visible()
+    assert len(seen) == 1
+    await page.evaluate("""() => {
+        document.querySelector('#launcher').setAttribute('data-covered', '');
+        document.dispatchEvent(new Event('visibilitychange'));
+    }""")
+    async with page.expect_response("**/api/server-load?period=day"):
+        await page.evaluate("""() => {
+            document.querySelector('#launcher').removeAttribute('data-covered');
+            document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+    assert len(seen) == 2
     assert not problems

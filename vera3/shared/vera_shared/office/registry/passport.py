@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorRow
+from vera_shared.office.machine_leads import expire_before_contact
 from vera_shared.office.name_book import remember_place
 from vera_shared.office.registry import registry_repo as repo
 from vera_shared.office.registry.refusals import HelloRequired
@@ -135,6 +136,7 @@ async def office_report(principal: str, instance: str, report: UsageReport, *,
             repo.add_event(s, row.executor_id, "room_report", at, {"epoch": ident.epoch})
         if row.runtime == "Room MCP" and await repo.report_only(s, row):
             row.machine = (report.profile.hardware or {}).get("name") or row.machine
+        await expire_before_contact(s, ident, at)
         if room_only:
             ident.last_seen_at = at
         schedule(ident, at, reported=True)

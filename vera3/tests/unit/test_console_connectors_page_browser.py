@@ -76,8 +76,8 @@ async def open_page(chromium, served, width: int, *, dark: bool = True, fragment
         r"/api/sites/cloudflare$": {"source": "console", "verified_at": SEEN, "server_fallback": False}, **answers}
     for pattern, body in replies.items():
         await page.route(re.compile(pattern), partial(answer, body))
-    await page.goto(f"{served}/console/#{fragment}")
-    await page.reload()
+    await page.goto("about:blank")
+    await page.goto(f"{served}/console/#{fragment}", wait_until="domcontentloaded")
     return page, errors, browser.view(page, "connectors"), browser.window(page, "office").locator(".inspector")
 
 

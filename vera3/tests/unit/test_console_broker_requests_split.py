@@ -65,7 +65,7 @@ def test_parts_import_each_other_without_cycles() -> None:
 
 def test_the_section_still_loads_the_same_module_by_the_same_name() -> None:
     apps = (Path(STATIC_DIR) / "js" / "apps.js").read_text(encoding="utf-8")
-    assert 'lazy(() => import("./views/broker-requests.js"), "brokerRequests", "broker-requests")' in apps
+    assert 'lazy("./views/broker-requests.js", "brokerRequests", "broker-requests")' in apps
 
 
 def test_one_place_for_state_one_timer_listeners_once() -> None:

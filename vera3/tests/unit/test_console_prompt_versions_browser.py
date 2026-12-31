@@ -23,7 +23,7 @@ async def test_choice_in_the_role_panel(served, chromium, width, monkeypatch):
         await page.evaluate("location.hash='agents-live'")
         graph = page.locator(".am-shell")
         panel = graph.locator(".am-panel")
-        await graph.get_by_label("Выбрать агента").select_option(label="Переводчик")
+        await graph.locator(".ag-directory").get_by_role("button", name="Переводчик", exact=True).click()
         await expect(panel.get_by_text("В коде новая версия", exact=True)).to_be_visible()
         await browser.shot(page, f"{width}-prompt-drift-notice")
         await panel.get_by_role("button", name="Показать разницу").click()
@@ -51,7 +51,9 @@ async def test_choice_in_the_role_panel(served, chromium, width, monkeypatch):
         await expect(panel.get_by_text("В коде новая версия", exact=True)).to_have_count(0)
         assert "Сохраняй обращение" in await field.input_value()
 
-        await graph.get_by_label("Выбрать агента").select_option(label="Секретарь")
+        if await panel.locator(".am-return").is_visible():
+            await panel.locator(".am-return").click()
+        await graph.locator(".ag-directory").get_by_role("button", name="Секретарь", exact=True).click()
         await panel.get_by_label("Инструмент", exact=True).select_option("dispatcher")
         await expect(panel.get_by_text("Неизвестно, от какой версии правили этот текст.")).to_be_visible()
         await panel.get_by_role("button", name="Правила в коде").click()

@@ -267,7 +267,7 @@ async def apply_history(choice: HistoryChoice) -> dict:
                                        account_owner=row["account_owner"])
                 body = {**record.clean(), "source": row["source"], "proof": item["proof"],
                         "classification": item["classification"], "account_key": item.get("account_key", ""),
-                        **{k: item[k] for k in ("bank_code", "card", "target_key") if item.get(k)}}
+                        **{k: item[k] for k in ("bank_code", "card", "target_key", "merchant_ref", "merchant_side") if item.get(k)}}
                 await ledger.provisional(body)
             body.pop("applied_rule", None)
             body.update(title=label["name"], category=label["category"], purpose=label["name"],

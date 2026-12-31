@@ -29,6 +29,38 @@ pytestmark = pytest.mark.asyncio
 SPEC = {"project": "vera", "slug": "cloudflare", "url": URL, "auth_kind": "oauth"}
 
 
+async def test_meta_ads_oauth_requests_only_read_permissions():
+    resource = "https://mcp.facebook.com/ads"
+    issuer = "https://www.facebook.com/ads"
+    registration = "https://mcp.facebook.com/.well-known/register/ads"
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        match str(request.url):
+            case "https://mcp.facebook.com/.well-known/oauth-protected-resource/ads":
+                return httpx.Response(200, json={"resource": resource, "authorization_servers": [issuer]})
+            case "https://www.facebook.com/.well-known/oauth-authorization-server/ads":
+                return httpx.Response(200, json={
+                    "issuer": issuer, "authorization_endpoint": "https://www.facebook.com/v27.0/dialog/oauth",
+                    "token_endpoint": "https://graph.facebook.com/v27.0/oauth/access_token",
+                    "registration_endpoint": registration, "token_endpoint_auth_methods_supported": ["none"],
+                    "code_challenge_methods_supported": ["S256"],
+                    "scopes_supported": ["ads_management", "ads_read", "business_management", "ads_mcp_management"],
+                })
+            case url if url == registration:
+                assert request.method == "POST"
+                assert json.loads(request.content)["scope"] == "ads_mcp_management ads_read"
+                return httpx.Response(201, json={"client_id": "test-public-client"})
+            case _:
+                pytest.fail(f"Unexpected OAuth request: {request.method} {request.url}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        server = await oauth.discover(http, resource)
+        client = await oauth.register_client(http, server, "https://vera.example/callback")
+    params = httpx.URL(oauth.authorize_url(server, client, "state", "verifier")).params
+    assert params["scope"] == "ads_mcp_management ads_read"
+    assert params["resource"] == resource
+
+
 @pytest.fixture
 def fake(monkeypatch, sqlite_db) -> FakeOAuth:
     monkeypatch.setenv("HUB_SECRET_KEY", HUB_KEY)

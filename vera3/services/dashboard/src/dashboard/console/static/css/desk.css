@@ -68,6 +68,11 @@ small { font-size: var(--fs-s); line-height: 1.34; color: var(--muted); }
 .titlebar strong:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
 .titlebar strong span{overflow:hidden;text-overflow:ellipsis}
 .titlebar>.row{justify-self:end}
+.titlebar [data-action=refresh][aria-busy=true]{color:var(--accent)}
+@media (prefers-reduced-motion:no-preference){
+  .titlebar [data-action=refresh][aria-busy=true] svg{animation:window-refresh .8s linear infinite}
+  @keyframes window-refresh{to{transform:rotate(360deg)}}
+}
 .titlebar .window-controls{display:flex}
 .titlebar .window-controls button{width:34px;height:34px;border-radius:var(--radius-control);display:grid;place-content:center;color:var(--muted)}
 .titlebar .window-controls button:hover{background:var(--hover);color:var(--ink)}

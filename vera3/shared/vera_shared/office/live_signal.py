@@ -64,6 +64,8 @@ async def record(states: Mapping[str, str], principal: str) -> None:
 
     A key is `<instance_id>~<sha256 of the handle's secret>`. Every epoch has its own secret, so a program that
     holds a replaced handle can no longer move the mark, and an id seen elsewhere is not enough to do it."""
+    from vera_shared.office.machine_leads import expire_before_contact, release
+
     async with get_session() as db:
         rows = list(await db.scalars(select(Instance).where(
             Instance.principal == principal, Instance.instance_id.in_({key.partition("~")[0] for key in states}))
@@ -73,6 +75,10 @@ async def record(states: Mapping[str, str], principal: str) -> None:
             if (state := states.get(f"{row.instance_id}~{row.secret_sha256}")) is None:
                 continue
             before = signal_of(row.client_info)
+            if state == CLOSED:
+                release(row)
+            else:
+                await expire_before_contact(db, row, now)
             changed |= before is None or before.state != state or before.state != CLOSED and not before.fresh(now)
             row.client_info = {**(row.client_info or {}), KEY: {"state": state, "beat": now.isoformat()}}
         if changed and db.get_bind().dialect.name == "postgresql":

@@ -163,3 +163,21 @@ async def test_archive_link_and_visibility_after_rule_change(sqlite_db, monkeypa
     restricted = await feed.inbox("", "undecided", "", "", cards=False)
     assert restricted["restricted_work"]
     assert not (await feed.inbox("office", "action", "linked title", ""))["items"]
+
+
+async def test_desk_brief_equals_the_full_page_and_costs_less(sqlite_db, monkeypatch):
+    monkeypatch.setattr(feed, "utc_naive_now", lambda: NOW)
+    for number in range(1, 37):
+        await add(sqlite_db, *message(number, at=NOW))
+    await add(sqlite_db, _card("vera-inbox-1", "done", timedelta(days=4)),
+              *(_card(f"open-{i}", "open", timedelta(hours=2), project="muai") for i in range(40)))
+    with reads() as page_cost:
+        full = await feed.inbox("", "undecided", "", "", cards=False)
+    with reads() as cost:
+        brief = await feed.undecided_brief()
+    assert brief["counts"] == {key: full["counts"][key] for key in brief["counts"]}
+    assert brief["counts"]["undecided"] == 35 and len(brief["items"]) == feed.PAGE
+    assert brief["items"] == [{key: item[key] for key in feed.BRIEF} for item in full["items"]]
+    assert (brief["undecided_more"], brief["sla"]) == (full["undecided_more"], full["sla"])
+    # Открытые карточки читаются один раз: по ним видно, что сообщение уже в работе.
+    assert cost["cards"] == 41 < page_cost["cards"] and cost["queries"] < page_cost["queries"] / 2

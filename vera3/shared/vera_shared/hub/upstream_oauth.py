@@ -20,6 +20,9 @@ CLIENT_NAME = "Vera MCP hub"
 # порядок выбора: у клиента с секретом сервер сообщает срок регистрации
 _METHODS = ("client_secret_basic", "client_secret_post", "none")
 _TEMPORARY = {"temporarily_unavailable", "server_error", "slow_down"}
+META_ADS_URL = "https://mcp.facebook.com/ads"
+META_ADS_ISSUER = "https://www.facebook.com/ads"
+META_ADS_READ_SCOPES = ("ads_mcp_management", "ads_read")
 
 
 class OAuthError(Exception):
@@ -104,11 +107,18 @@ async def discover(http: httpx.AsyncClient, url: str) -> AuthServer:
     method = next((m for m in _METHODS if m in offered), None)
     if method is None or "S256" not in _strings(meta.get("code_challenge_methods_supported")):
         raise OAuthError("unsupported")
+    scopes = _strings(meta.get("scopes_supported")) or _strings(protected.get("scopes_supported"))
+    if parts.hostname == "mcp.facebook.com" and path == "/ads":
+        if issuer.rstrip("/") != META_ADS_ISSUER or resource.rstrip("/") != META_ADS_URL:
+            raise OAuthError("issuer")
+        if not set(META_ADS_READ_SCOPES).issubset(scopes):
+            raise OAuthError("unsupported")
+        scopes = META_ADS_READ_SCOPES
     return AuthServer(
         issuer=meta["issuer"], authorization_endpoint=_https(meta.get("authorization_endpoint")),
         token_endpoint=_https(meta.get("token_endpoint")),
         registration_endpoint=_https(meta.get("registration_endpoint")), auth_method=method,
-        scopes=_strings(meta.get("scopes_supported")) or _strings(protected.get("scopes_supported")),
+        scopes=scopes,
         resource=resource,
         iss_required=meta.get("authorization_response_iss_parameter_supported") is True)
 
