@@ -154,7 +154,7 @@ async def test_a_question_of_the_model_is_not_stored_the_operation_itself_waits(
     assert len(await _events()) == 1 and len(broker.posts) == 2
     assert await runs.last_value("daily", "cursor") == 1
     # The engine fixture omits the dashboard ledger. Isolate only the card's separate read.
-    monkeypatch.setattr(card.review_queue, "read", AsyncMock(return_value={"count": 1, "items": [{"open": True}]}))
+    monkeypatch.setattr(card.review_queue, "latest", AsyncMock(return_value={"count": 1, "items": [{"open": True}]}))
     assert (await card.financier_card(NOW)).model == engine_role.MODELS[0]
     assert await sql(sqlite_db, "SELECT count(*) FROM fin_tx_links") == [(0,)]
 
