@@ -7,6 +7,7 @@ import { accessRow, confirmAll, pickList, stateTag, warnBroad } from "./agent-ac
 import { matrixGrid } from "./agent-access-matrix.js";
 import { accessLog } from "./agent-access-log.js";
 import { agentForm, rotateHubToken } from "./vera-hub-edit.js";
+import { readShown } from "../visible.js";
 
 const READ_MS = 15000, WRITE_MS = 25000;
 const MODES = [["agents", "По агентам"], ["connectors", "По коннекторам"]];
@@ -25,11 +26,11 @@ export function agentAccessView(host, ctx, {matrix = false} = {}) {
   const detail = h("section", {class:"aa-detail", "aria-label":"Права"});
   const warning = h("p", {class:"note", role:"status", hidden:true});
   const log = accessLog();
-  const root = matrix ? h("section", {class:"aa-page aa-embedded", "data-hub-live":"", "aria-label":"Доступы к коннекторам"},
+  const root = matrix ? h("section", {class:"aa-page aa-embedded", "aria-label":"Доступы к коннекторам"},
     h("h2", {}, "Доступы к коннекторам"), box("aa-tools", search, connectorSearch,
       button("Обновить", () => reload(), "plain"), button("Добавить внешнего агента", () => agentForm(null, reload), "plain")),
     warning, detail, log.node)
-    : h("div", {class:"page vera-page aa-page", "data-hub-live":""}, h("h1", {}, "Доступ агентов"),
+    : h("div", {class:"page vera-page aa-page"}, h("h1", {}, "Доступ агентов"),
       sub("Переключатель сразу меняет право на сервере."), box("aa-tools", modes, search), warning,
       box("aa-columns", list, detail), log.node);
 
@@ -233,8 +234,8 @@ export function agentAccessView(host, ctx, {matrix = false} = {}) {
 
   search.oninput = paint;
   connectorSearch.oninput = paint;
-  root.addEventListener("hubchange", () => { void reload(); void log.refresh(); });
   host.replaceChildren(root);
+  readShown(root, () => Promise.all([reload(), log.refresh()]), {topics:["hub"], every:300_000, fresh:true});
   paint();
   void aim(ctx.params ?? {});
   return {refresh:() => Promise.all([reload(), log.refresh()]), aim};

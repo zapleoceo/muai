@@ -286,6 +286,7 @@ async def test_widget_and_dock_materials_preserve_layout_and_solid_modes(served,
     widgets = page.locator(".desktop :is(.server-load,.desk-metrics,.desk-sla)")
     dock = page.locator("#dock")
     try:
+        await page.locator(".desk-metrics").scroll_into_view_if_needed()  # нагрузка читается, когда низ стола на экране
         for widget in (".server-load", ".desk-metrics", ".desk-sla"):
             await page.locator(widget).wait_for()
         cdp = await page.context.new_cdp_session(page)

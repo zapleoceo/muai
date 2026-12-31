@@ -54,7 +54,8 @@ function askRows(asks, reload) {
   ]);
 }
 
-export function homeView(root) {
+/** `screen` — видимый блок стола: пустой список вопросов места не занимает. */
+export function homeView(root, screen) {
   return liveView(root, async () => {
     // Каждое событие потока зовёт это чтение: пока идёт одно, второе не начинается.
     await store.reread("ownerQuestions");
@@ -74,5 +75,5 @@ export function homeView(root) {
         asks.length > 0 && h("section", { class: "desk-actions", "data-key": "questions" },
           headline(asks.length),
           h("ul", { class: "bare asks" }, ...askRows(asks, reload))))];
-    });
+    }, { topics: ["tasks"], root: screen });
 }

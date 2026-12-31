@@ -21,7 +21,6 @@ import { connectorAccess } from "./agent-connectors.js";
 import { mapData, revealSettings, settingsPanel } from "./agents-settings.js";
 import { activityFor, journal } from "./agent-journal.js";
 import { agentFacts } from "./agent-facts.js";
-import { PRESENCE_EVENT } from "./agent-presence.js";
 import { connectedAgents, createActions } from "./agent-management.js";
 import { brokerChain, roster } from "./agents-screen-data.js";
 import { financierCard } from "./agents-financier-card.js";
@@ -29,8 +28,10 @@ import { agentFlow } from "./agents-flow.js";
 import { developerInfo, selectedPassport } from "./agents-passport.js";
 import { serverDevelopers } from "./server-developers.js";
 
-const POLL_MS = 15000;
-const CHAIN_TTL_MS = 60000;
+// Реестр большой: события приходят по два десятка в минуту, список перечитывается не чаще раза в 30 секунд.
+const PAUSE_MS = 30000;
+// Чуть меньше шага экрана: иначе дополнение ждало бы следующего чтения.
+const CHAIN_TTL_MS = 55000;
 const PART_MS = 10000;
 
 export function counters(c) {
@@ -114,6 +115,12 @@ export function agentsView(root, ctx) {
   const saved = () => { extras.drop("chain", "sniffer"); return refreshAgents(); };
   const freed = () => { invalidate(); extras.drop("room"); return refreshAgents(); };
   let selection = null, chainName;
+  function refreshMounted() {
+    for (const [node, control] of mounted) {
+      if (!node.isConnected) { control?.destroy?.(); mounted.delete(node); }
+      else if (node.closest("details")?.open) control?.refresh?.({keepInput:true});
+    }
+  }
   const choose = (id, force = false) => {
     pending = null;
     mode="people";
@@ -124,6 +131,7 @@ export function agentsView(root, ctx) {
     revealSettings(root);
   };
   const view = liveView(root, async () => {
+    refreshMounted();
     if (root.querySelector(".ag-access[open]")) void access.refresh();
     if (mode==="access" && rights && rightsHost.isConnected && Date.now()-rightsReadAt>=60000) {rightsReadAt=Date.now(); void rights.refresh();}
     const within = (load) => () => load(AbortSignal.timeout(PART_MS));
@@ -146,7 +154,7 @@ export function agentsView(root, ctx) {
       extras.read("chain", "цепочка диспетчера", within(async signal => ({name, steps:brokerChain(await api.agentQueueChain(signal), name)})), CHAIN_TTL_MS);
     }
     return {...data, pulseReceivedAt:performance.now()};
-  }, draw);
+  }, draw, {topics:["presence","tasks"], pause:PAUSE_MS});
   /** Ответ об агентах вместе с тем, что уже пришло из дополнений. */
   function gathered(data) {
     const room = extras.value("room"), team = extras.value("team"), hubs = extras.value("hubs"), chain = extras.value("chain");
@@ -248,21 +256,6 @@ export function agentsView(root, ctx) {
       mode==="people" && templates,
       h("section",{"data-key":"rights",hidden:mode!=="access"},h("div",{class:"ag-access-matrices","data-draft":""})))];
   }
-  const presenceChanged = () => {
-    if (!root.isConnected) removeEventListener(PRESENCE_EVENT, presenceChanged);
-    else if (!document.hidden && !root.closest("[hidden]")) { extras.drop("room"); view.refresh({ keepInput: true }); }
-  };
-  addEventListener(PRESENCE_EVENT, presenceChanged);
-  const timer = setInterval(() => {
-    for (const [node, control] of mounted) {
-      if (!node.isConnected) { control?.destroy?.(); mounted.delete(node); }
-      else if (!document.hidden && node.closest("details")?.open && !node.closest("[hidden]")) {
-        control?.refresh?.({keepInput:true});
-      }
-    }
-    if (!root.isConnected) {clearInterval(timer);}
-    else if (!document.hidden && !root.closest("[hidden]")) view.refresh({ keepInput: true });
-  }, POLL_MS);
   return {...view, refresh: opts => {
     if(!opts?.keepInput)extras.drop("team");
     return view.refresh(opts);

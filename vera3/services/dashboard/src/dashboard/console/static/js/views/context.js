@@ -1,13 +1,12 @@
 /** Связка модулей Vera Studio со столом: кэш запросов `api/studio/*`, штат, карточка запуска,
- * черновик задачи и тихое обновление окон Брокера, Веры и Агентов (Офис обновляет поток `live.js`). */
+ * черновик задачи. Видимые разделы перечитывает `shell/desk-content.js`. */
 import { arrive } from "../apps.js";
 import { invalidate } from "../store.js";
 import { inputSummary, splitAgent, titles } from "./agent-fields.js";
 import { api, loadFailed, toast } from "../kit.js";
 
-const POLL_MS = 4000;
-const LIVE_SECTIONS = ["log", "schedule", "jobs", "flows", "org", "dispatch", "department", "disconnected"];
-const STILL_SECTIONS = ["models", "access"];
+// Один ответ на соседние блоки экрана. Меньше самого частого обновления раздела (7 с), чтобы оно читало новое.
+const SHARED_MS = 5000;
 
 /** Флаг общего планировщика сервера: в `studio/team` или в `studio/settings` (объектом или строкой списка).
  * Нет флага — планировщик считается выключенным, обещать «следующий запуск» нельзя. */
@@ -28,7 +27,7 @@ export function studioContext(desk, { task }) {
   const cache = new Map();
   function load(path) {
     const rec = cache.get(path);
-    if (rec && Date.now() - rec.time < (path === "studio/models" ? 90000 : 14000)) return rec.value;
+    if (rec && Date.now() - rec.time < (path === "studio/models" ? 90000 : SHARED_MS)) return rec.value;
     const value = api(path).catch((err) => {
       if (cache.get(path)?.value === value) cache.delete(path);
       throw err;
@@ -82,25 +81,9 @@ export function studioContext(desk, { task }) {
     reload: async ({keepInput = false} = {}) => {
       cache.clear();
       invalidate();
-      for (const w of ctx.windows.values()) w.updated = 0;
       await ctx.refresh(ctx.focus(), true, null, !keepInput);
     },
   });
 
-  setInterval(() => {
-    const id = ctx.focus();
-    const w = ctx.windows.get(id);
-    if (!w || w.refreshing || id === "office" || document.hidden || w.panel.open || !document.getElementById("popover").hidden
-      || w.body.contains(document.activeElement) || w.body.querySelector("details[open], [data-picking]")) return;
-    const live = LIVE_SECTIONS.includes(w.section);
-    if (Date.now() - w.updated < (live ? 7000 : 44000) || STILL_SECTIONS.includes(w.section)) return;
-    if (id === "team") {
-      cache.delete("studio/team");
-      if (w.section === "org") cache.delete("queue?tab=active");
-    }
-    if (id === "broker") cache.delete("studio/jobs");
-    w.refreshing = true;
-    ctx.refresh(id, true).finally(() => { w.refreshing = false; });
-  }, POLL_MS);
   return ctx;
 }

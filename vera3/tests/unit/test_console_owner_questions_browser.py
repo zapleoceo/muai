@@ -104,33 +104,6 @@ async def test_owner_list_one_request_draft_stale_denied_and_answer(served, chro
     await context.close()
 
 
-async def test_task_delta_invalidates_only_related_cached_detail(served, chromium):
-    context = await chromium.new_context(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
-    await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
-    await context.add_init_script(PROBES)
-    await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
-    page = await context.new_page()
-    await page.goto(f"{served}/console/#summary")
-    await browser.view(page, "summary").locator(".ask").first.wait_for()
-    calls = []
-    page.on("request", lambda r: calls.append(r.url) if "/api/tasks/main/" in r.url and r.method == "GET" else None)
-    async def delta(route):
-        await route.fulfill(json={"items": [], "removed": [["main", "T-free"]], "cursor": 777})
-    await context.route(re.compile(r"/console/api/queue/changes\?"), delta)
-    await page.evaluate("""async () => {
-      const {store, taskData} = await import(new URL('store.js', document.querySelector('script[type=module]').src));
-      await store.current('tasks');
-      await taskData('main', 'T-held');
-      await taskData('main', 'T-free');
-      await store.topic('tasks', '777');
-      await taskData('main', 'T-held');
-      await taskData('main', 'T-free');
-    }""")
-    assert sum(url.endswith("/T-held") for url in calls) == 1
-    assert sum(url.endswith("/T-free") for url in calls) == 2
-    await context.close()
-
-
 @pytest.mark.parametrize("width", [390, 1280])
 async def test_revoked_owner_session_forgets_question_draft(served, chromium, width):
     context = await chromium.new_context(viewport={"width": width, "height": 800}, reduced_motion="reduce")

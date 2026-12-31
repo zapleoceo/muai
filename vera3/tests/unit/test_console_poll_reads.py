@@ -24,7 +24,7 @@ def test_background_reads_never_overlap(scenario: str) -> None:
     check = r'''
 const assert = (await import('node:assert/strict')).default;
 const tick = () => new Promise(resolve => setImmediate(resolve));
-let total = 0, running = 0, peak = 0;
+let total0 = 0; let total = 0, running = 0, peak = 0;
 const releases = [];
 function load() {
   total++; running++; peak = Math.max(peak, running);
@@ -49,9 +49,9 @@ if (SCENARIO === 'resource') {
   releases.shift()(); await timer;
 } else {
   const first = activityFeed(load);
-  invalidateNonTaskReads();
+  store.topic('tasks', String(++total0));
   const second = activityFeed(load);
-  invalidateNonTaskReads();
+  store.topic('tasks', String(++total0));
   const third = activityFeed(load);
   assert.equal(total, 1);
   releases.shift()(); await first; await tick();

@@ -27,7 +27,10 @@ async def test_open_listener_form_keeps_typed_text_on_background_refresh(served,
     async def background() -> None:
         """Обновление раздела, пока форма открыта: событие Хаба и кнопка окна."""
         await page.evaluate("() => { const now = Date.now; Date.now = () => now() + 31000; }")
-        await screen.locator("[data-hub-live]").evaluate("node => node.dispatchEvent(new Event('hubchange'))")
+        await page.evaluate("""async () => {
+          const {wakeShown} = await import(new URL('visible.js', document.querySelector('script[type=module]').src));
+          wakeShown('hub');
+        }""")
         async with page.expect_response(re.compile("/console/api/vera/hub/admin$")):
             await office.get_by_role("button", name="Обновить раздел", exact=True).click()
         await page.wait_for_load_state("networkidle")

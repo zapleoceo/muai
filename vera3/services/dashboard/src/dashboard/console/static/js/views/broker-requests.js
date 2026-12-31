@@ -5,6 +5,7 @@ import { requestDrawer } from "./broker-requests-details.js";
 import { requestControls } from "./broker-requests-filters.js";
 import { interval, requestReads, zone } from "./broker-requests-reads.js";
 import { columns, requestMode, shown } from "./broker-requests-words.js";
+import { readShown } from "../visible.js";
 
 export function brokerRequests(root, ctx = {}) {
   // Изменяемое состояние экрана живёт только здесь; части экрана получают его ссылкой.
@@ -142,20 +143,18 @@ export function brokerRequests(root, ctx = {}) {
     if (event.key === "Escape") closeDetails(true);
   });
 
-  // Окно закрыто: таймер и наблюдатель останавливаются сразу, поздние ответы отбрасываются.
+  // Окно закрыто: чтения и наблюдатель останавливаются сразу, поздние ответы отбрасываются.
   function dispose() {
     controls.closeMenu();
-    clearInterval(timer);
+    reader.stop();
     scrollSize.disconnect();
     ++s.seq;
     ++s.detailSeq;
     ++s.queueSeq;
   }
 
-  const timer = setInterval(() => {
-    if (!root.isConnected) dispose();
-    else if (!document.hidden && root.getClientRects().length) void refresh();
-  }, interval);
+  // Список, очередь и карточка читаются каждый в свой срок (refresh): медленный ответ одного не держит остальные.
+  const reader = readShown(root, () => { void refresh(); }, { every: interval, fresh: true });
   redrawColumns();
   if (ctx.params?.requestFilters) aim(ctx.params);
   else turn(0);

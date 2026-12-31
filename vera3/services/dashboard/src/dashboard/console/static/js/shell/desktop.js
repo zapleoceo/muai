@@ -10,11 +10,12 @@ import { presenceWord } from "../views/agent-presence.js";
 import { virtualOffice } from "./virtual-office.js";
 import { serverLoad } from "./server-load.js";
 import { gantt } from "./gantt.js";
+import { readShown } from "../visible.js";
 import { homeView } from "../views/home.js";
 import { accountHeader, accountOf, confirmedExecutors, connectedSession, linkedExecutors } from "./accounts.js";
 
 // Плитки, исполнители и Гант: событий бывает по два десятка в минуту, перечитывать их на каждое незачем.
-const STATS_MS = 15_000;
+const PAUSE = 15_000;
 const stamp = iso => new Date(/[Z+]|-\d\d:\d\d$/.test(iso) ? iso : iso + "Z");
 
 function metric(name, symbol, action) {
@@ -93,8 +94,8 @@ export function widgets(ctx) {
   names.append(h("button", { type:"button", class:"desk-people-open", onclick:() => ctx.open("team", "agents-live") },
     "Исполнители по аккаунтам ↗"), groups);
   const asks = h("div", { class: "ov desk-asks", "data-view": "summary" });
-  const officeMap = virtualOffice(ctx, () => visible() && !ctx.focus());
-  const load = serverLoad(() => visible() && !ctx.focus());
+  const officeMap = virtualOffice(ctx);
+  const load = serverLoad();
   const unified=h("div", { id: "vo-unified-dashboard", class: "desk-grid" },
     h("div", { class: "desk-metrics" }, cost.node, people.node, health.node, names, connectorDetails),
     sla, schedule.root, load.root);
@@ -103,21 +104,18 @@ export function widgets(ctx) {
     items: () => [...unified.querySelectorAll(".desk-metrics, .desk-sla, .server-load")] });
   root.append(asks, officeMap.root, unified);
 
-  let lastStats = 0;
-  let statsTimer = null;
-  let rosterVersion = 0;
-  let home;
-  // При открытии плитки, график и нагрузка ниже сцены: читаются, когда она получила свои данные.
-  let below = false;
+  homeView(asks, root);
+  const metrics = unified.querySelector(".desk-metrics");
+  readShown(metrics, () => deskOverviewData().then(showRoster, error => { showRoster(null); throw error; }),
+    { topics: ["presence", "tasks"], pause: PAUSE });
+  // Ниже сцены: читаются, когда она получила свои данные, и только на экране.
   officeMap.first.then(() => {
-    below = true;
-    if (!visible()) return;
-    load.refresh();
-    services();
-    updateStats(lastStats = Date.now(), false);
+    readShown(metrics, readSpending);
+    readShown(metrics, refreshHub, { topics: ["hub"] });
+    readShown(sla, readSla, { topics: ["tasks", "inbox"], pause: PAUSE });
+    readShown(schedule.root, schedule.refresh, { topics: ["tasks"], pause: PAUSE });
+    readShown(unified, load.refresh);
   });
-  function visible() { return !document.hidden && !root.hidden && !root.hasAttribute("data-covered"); }
-  let serviceVersion = 0;
   let connectorGroups = [];
   function connectorRows() {
     patchChildren(connectorDetails, connectorGroups.map(([title, items]) => h("section", {"data-key": title},
@@ -131,21 +129,15 @@ export function widgets(ctx) {
     health.node.setAttribute("aria-expanded", String(!connectorDetails.hidden));
     if (!connectorDetails.hidden) connectorRows();
   }
-  function services() {
-    const current = ++serviceVersion;
-    spending(ctx).then(([area, today, month]) => {
-      if (current !== serviceVersion) return;
+  function readSpending() {
+    return spending(ctx).then(([area, today, month]) => {
       scope.data = "API · " + area;
       if (![today, month].some(Number.isFinite)) return cost.fail();
       cost.set(usd(today), usd(month) + " за месяц", "", null, "Сегодня UTC · " + usd(month) + " за месяц");
-    }).catch(() => { if (current === serviceVersion) cost.fail(); });
-    return refreshHub();
+    }).catch(error => { cost.fail(); throw error; });
   }
-  let hubVersion = 0;
   function refreshHub() {
-    const current = ++hubVersion;
     return hubData().then(status => {
-      if (current !== hubVersion) return;
       const connectors = status.categories.flatMap(group => group.connectors);
       const down = connectors.filter(c => c.state === "down");
       connectorGroups = [
@@ -167,16 +159,16 @@ export function widgets(ctx) {
         connectorDetails.hidden = true;
         health.node.setAttribute("aria-expanded", "false");
       } else if (!connectorDetails.hidden) connectorRows();
-    }).catch(() => {
-      if (current !== hubVersion) return;
+    }).catch(error => {
       connectorGroups = [];
       connectorDetails.hidden = true;
       health.node.setAttribute("aria-expanded", "false");
       health.fail();
+      throw error;
     });
   }
   let rosterData, entries;
-  function roster(data) {
+  function showRoster(data) {
     rosterData = data;
     entries = [...new Map((data?.registrations || []).filter(connectedSession)
       .map(r => [r.reference, r])).values()];
@@ -189,37 +181,8 @@ export function widgets(ctx) {
     const nodes = executorGroups(entries, rosterData.generated_at, ctx.openExecutor, rosterData.executors);
     patchChildren(groups, nodes.length ? nodes : [h("p", {}, "Сейчас никто не на связи")], true);
   }
-  async function changed({reloadFeed = true} = {}) {
-    if (!visible()) return;
-    officeMap.refresh();
-    if (!home) home = homeView(asks);
-    else home.refresh({ keepInput: true });
-    statsSoon();
-    if (reloadFeed) return officeMap.arrivals?.refresh();
-  }
-  /** Первый раз сразу, дальше не чаще STATS_MS. Событие внутри паузы не теряется: чтение будет в её конце. */
-  function statsSoon() {
-    if (!below || statsTimer !== null) return;
-    const wait = lastStats + STATS_MS - Date.now();
-    if (wait > 0) {
-      statsTimer = setTimeout(() => { statsTimer = null; if (visible()) statsSoon(); }, wait);
-      return;
-    }
-    lastStats = Date.now();
-    updateStats(lastStats);
-  }
-  /** У исполнителей свой счётчик: их перечитывают чаще, чем плитки сводки, и ответ плиток не должен пропасть. */
-  function refreshRoster() {
-    const current = ++rosterVersion;
-    return deskOverviewData().then(data => { if (rosterVersion === current) roster(data); },
-      error => { if (rosterVersion === current) throw error; });
-  }
-  /** При открытии исполнителей уже прочитала сцена: `people` отключает второе чтение той же сводки. */
-  function updateStats(id, people = true) {
-    schedule.refresh();
-    if (people) refreshRoster().catch(() => roster(null));
-    daySla().then(day => {
-      if (lastStats !== id) return;
+  function readSla() {
+    return daySla().then(day => {
       for (const [tile, stage, label, goal] of [
         [inboxSla, day.inbox, "Получение → решение", 95],
         [devSla, day.development, "Готовность → приём", 90],
@@ -231,27 +194,12 @@ export function widgets(ctx) {
           pct != null && pct < goal ? "warn" : "", pct,
           "SLA · " + caption + " за сутки. " + (stage.total ? "В срок " + stage.within + " из " + stage.total : "Нет данных для расчёта"));
       }
-    }).catch(() => { if (lastStats === id) { inboxSla.fail(); devSla.fail(); } });
+    }).catch(error => { inboxSla.fail(); devSla.fail(); throw error; });
   }
-  function show() {
-    if (!visible()) return;
-    changed();
-    if (below) { load.refresh(); services(); }
-    else refreshRoster().catch(() => roster(null)); // общий запрос со сценой
-  }
-  document.addEventListener("visibilitychange", show);
-  setInterval(show, 60000);
-  /** Сменилось присутствие: перечитать только исполнителей, без паузы между обновлениями сводки. */
-  function presenceChanged() {
-    if (!visible()) return;
-    return Promise.all([officeMap.presenceChanged(), refreshRoster().catch(() => {})]);
-  }
-  /** Пришли недостающие имена: график берёт прежние данные из кэша. */
+  /** Пришли недостающие имена: сцена и график берут прежние данные. */
   function renamed() {
-    if (!visible()) return;
     officeMap.renamed();
-    if (below) schedule.refresh();
-    return changed({reloadFeed: false});
+    void schedule.refresh();
   }
-  return {show,changed,renamed,presenceChanged,refreshHub,inboxChanged:()=>officeMap.refresh()};
+  return {renamed};
 }

@@ -8,7 +8,9 @@ class Element {
   setAttribute(name,value) { this.attributes[name]=value; }
   get textContent() { return this.children.map(c=>c instanceof Element?c.textContent:String(c)).join(""); }
 }
-globalThis.document={documentElement:{dataset:{controls:"installed"}},
+// visible.js watches the screen as soon as it loads; nothing here is on a screen.
+globalThis.IntersectionObserver=globalThis.MutationObserver=class { observe() {} unobserve() {} };
+globalThis.document={documentElement:{dataset:{controls:"installed"}},addEventListener() {},
   createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag)};
 const root="../../services/dashboard/src/dashboard/console/static/js/shell/";
 const {cardNumbers,desk}=await import(root+"virtual-office-details.js");

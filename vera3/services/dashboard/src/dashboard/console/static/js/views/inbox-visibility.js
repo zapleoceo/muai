@@ -1,4 +1,5 @@
 import { store } from "../store.js";
+import { subscribeShown } from "../visible.js";
 
 /** Заменяем DOM после снятия выделения, оставляя только последнюю отрисовку. */
 export function selectionSafeRender(root) {
@@ -30,9 +31,8 @@ export function selectionSafeRender(root) {
   return { render, cancel };
 }
 
-/** Пока экран скрыт, store запоминает сигналы без чтения. Подписка при показе догоняет их разом. */
+/** Подписка видимого экрана, которая не стирает выделенный текст. */
 export function visibleInbox(key, root, listener) {
-  let stop;
   let shownParams;
   const selection = selectionSafeRender(root);
   function receive(state) {
@@ -42,26 +42,9 @@ export function visibleInbox(key, root, listener) {
       listener(state);
     }, params !== shownParams);
   }
-  function sync() {
-    if (document.hidden || root.closest("[hidden], [data-covered]")) {
-      stop?.();
-      stop = null;
-      selection.cancel();
-    } else {
-      stop ??= store.subscribe(key, receive);
-    }
-  }
-  const observer = new MutationObserver(sync);
-  const attributes = { attributeFilter: ["hidden", "data-covered"] };
-  observer.observe(root, attributes);
-  const win = root.closest(".win");
-  if (win) observer.observe(win, attributes);
-  document.addEventListener("visibilitychange", sync);
-  sync();
+  const stop = subscribeShown(root, key, receive);
   return () => {
-    document.removeEventListener("visibilitychange", sync);
-    observer.disconnect();
-    stop?.();
+    stop();
     selection.cancel();
   };
 }
