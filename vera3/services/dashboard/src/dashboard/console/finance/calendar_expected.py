@@ -11,6 +11,7 @@ from vera_shared.finance import obligations
 from dashboard.console.finance import (
     calendar_api,
     calendar_links,
+    confidence,
     ledger,
     purpose,
     recurring,
@@ -24,6 +25,7 @@ KIND = {"bill": "Платёж по плану", "payable": "Я должен", "r
 OVERDUE_FROM = timedelta(days=366)
 DOUBT = "Неподтверждённая оценка"
 TWICE = "Похоже на деньги, которые уже видны в выписке"
+EVERY = {1: "месяц", 3: "квартал", 12: "год"}
 MOVED = "Похоже, зарплата перешла на другой счёт: там поступления позже"
 
 
@@ -91,6 +93,7 @@ def _regular(series: Series, due: date, today: date) -> dict:
     last, recent = series.last, [m.amount for m in series.moves[-3:]]
     what = "списаний" if last.direction == "out" else "поступлений"
     dates = ", ".join(_ru(m.day) for m in series.moves[-3:])
+    sure = confidence.of_series(len(series.moves), series.months, series.mixed)
     limit = monthrange(due.year, due.month)[1]
     plausible = [due.replace(day=min(m.day.day, limit)).isoformat() for m in series.moves[-3:]]
     return {
@@ -100,8 +103,9 @@ def _regular(series: Series, due: date, today: date) -> dict:
         "currency": last.currency, "estimate": True, "outside": False, "unconfirmed": False, "account": last.account,
         "account_id": last.account_id, "account_source": last.account_source,
         "due_start": min(plausible), "due_end": max(plausible),
-        "status": MISSED if due < today else EXPECTED,
-        "basis": f"Прогноз: {what} примерно раз в месяц подряд {len(series.moves)}, последние {dates}"}
+        "status": MISSED if due < today else EXPECTED, "category": last.category, "confidence": sure, "samples": len(series.moves),
+        "basis": f"Прогноз: {what} примерно раз в {EVERY[series.months]} подряд {len(series.moves)}, последние {dates}"
+                 + confidence.said(sure)}
 
 
 def _is_pay(move: Move) -> bool:
@@ -151,14 +155,16 @@ def salary(moves: list[Move], month: str, here: list[Claim]) -> list[dict]:
         twice = not move.bank and (calendar_links.doubled(move, banked) or (move.amount, move.currency, move.day) in unsaid)
         if state == calendar_links.COVERED:
             continue
+        sure = confidence.of_series(item["sample_count"])
         entry = {
             "key": f"salary:{item['key']}:{item['day']}", "day": item["day"], "title": item["title"], "kind": "Зарплата",
             "direction": "in", "amount": item["max"], "min": item["min"], "max": item["max"], "currency": item["currency"],
             "estimate": True, "outside": False, "unconfirmed": False, "status": MISSED if item["status"] == "awaiting_evidence" else EXPECTED,
             "account": move.account, "account_id": move.account_id, "account_source": move.account_source,
             "due_start": item["start"], "due_end": item["end"],
+            "category": move.category, "confidence": sure, "samples": item["sample_count"],
             "basis": f"Прогноз: обычный срок зарплаты {_ru(item['start'])} – {_ru(item['end'])}, "
-                     f"сумма по прошлым поступлениям, их {item['sample_count']}"}
+                     f"сумма по прошлым поступлениям, их {item['sample_count']}" + confidence.said(sure)}
         why = (TWICE if twice else MOVED if item.get("moved") else "" if state == calendar_links.FREE
                else "Может быть уже запланирована или закончилась")
         found.append(_doubtful(entry, why) if why else entry)

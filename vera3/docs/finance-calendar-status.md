@@ -82,14 +82,18 @@ and full amount. The month response keeps full windows in `expected` and exposes
 per-day projections in `days[].entries`; `window_day` marks a daily window share.
 Actual balances, historical rows and their totals are unchanged.
 
-The baseline uses at most twelve complete Monday–Sunday weeks before the current
-owner-local week. At least eight complete weeks of account history and four active
-weeks in the category are required. Weeks without expenses contribute zero. The
-weekly center is the median; the displayed range is the center plus or minus the
-median absolute deviation, clipped at zero. Individual purchases above three times
-the category median are excluded as outliers. Partial future weeks are prorated by
-day and clipped to the selected month; today and past days receive no estimate.
-The range describes historical dispersion, not a confidence interval or a guarantee.
+The baseline uses every complete Monday–Sunday week from the first purchase in the
+category to the current owner-local week, skipping the account's incomplete first week. Recent weeks weigh more:
+a week thirteen weeks ago counts half. At least four complete weeks and three active
+weeks are required, and a category without purchases for eight weeks gets no estimate.
+Weeks without expenses contribute zero. The weekly center is the weighted mean, so
+categories bought less than every second week still reach the balance. The range is
+the weighted middle half of the weeks; with low confidence it widens to the smallest
+and largest week. A purchase above three times the category median is excluded as a
+one-off only when fewer than three purchases have a comparable size, so a repeated
+large shop stays. Partial future weeks are prorated by day and clipped to the selected
+month; today and past days receive no estimate. The range describes historical
+dispersion, not a confidence interval or a guarantee.
 
 Only confirmed expenses with a named category and account qualify. Existing duplicate,
 foreign-account and matched-transfer exclusions apply. Unmatched transfer hints,
@@ -110,7 +114,7 @@ missing rates. No plan, ledger record or transaction is created by this reader.
 The estimate reports its sample week count and excluded outlier count. Import
 completeness is unverified: absent rows alone cannot establish complete account
 coverage. Categories without sufficient history stay unknown. Seasonality is not
-estimated by this initial twelve-week model. Weekly calendar estimates alone do not establish a complete balance forecast
+estimated. Weekly calendar estimates alone do not establish a complete balance forecast
 or confirm the completeness of future obligations.
 
 ## Persisted account inclusion
@@ -137,3 +141,32 @@ Zero accounts omitted from the centered controls keep their saved exclusion
 when other checkboxes are changed; imported accounts without a confirmed
 balance use the same saved inclusion setting.
 Saving inclusion does not run the nightly refresh or change `nightly_as_of_day`.
+
+## Daily estimates
+
+After 02:00 owner-local time the dashboard worker saves one `finance_estimates/<date>`
+document per day under the existing `VERA_FINANCE_CALENDAR_NIGHTLY` flag. It holds the
+next occurrence of every regular income and expense and the usual week of every variable
+category, each with account ID, category, currency, amount, range, confidence and sample
+size. Failures are logged by type only and retried after five minutes. The pass creates no
+plans, postings or payments, and each day keeps its own document.
+
+The chart and the month calendar compute the same estimates live, so a payment that has
+just arrived closes its forecast at once instead of waiting for the next night. The chart
+receives the date of the latest saved document as `estimates_saved_on`: today, yesterday
+before the night pass, otherwise `null`, which means the pass is not running.
+
+Regular series may repeat monthly, quarterly or yearly. Quarterly series need three
+occurrences. Yearly series need three, or two when the name says subscription, housing,
+communication or hosting.
+
+| Confidence | Regular series | Variable category |
+| --- | --- | --- |
+| high | six or more occurrences | 26 weeks, active in half of them, range no wider than the center |
+| medium | three to five (four to five when quarterly or yearly) | eight weeks, four active |
+| low | fewer, or part of the operations lack a purpose | shorter history |
+
+Every forecast position in `items` carries `estimate`, its amount, range and confidence.
+Each forecast day also has `plan`, the balance with owner plans only; it is `null`
+without plans. An account with a known balance and nothing modelled continues flat, and
+the coverage line says that future spending is not included. An unknown balance stays unknown.

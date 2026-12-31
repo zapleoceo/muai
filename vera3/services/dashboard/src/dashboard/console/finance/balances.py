@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
@@ -23,6 +24,7 @@ from dashboard.console.studio_team import state as st
 STORE = "finance_balances"
 BYBIT_CARD_CHANNEL = "Bybit Card"
 Account = Annotated[str, Field(min_length=1, max_length=100)]
+Exclusions = Callable[["Selection", dict], Awaitable[list[str]]]
 
 
 class Change(BaseModel):
@@ -251,7 +253,12 @@ async def read(month: str, rows=fr.rows) -> dict:
                     uncounted=same_purchase.uncounted(book, await same_purchase.known(book)))
 
 
-async def save(change: Selection | Snapshot | Color | Shown) -> dict:
+async def _as_sent(change: Selection, state: dict) -> list[str]:
+    return sorted(set(change.excluded))
+
+
+async def save(change: Selection | Snapshot | Color | Shown, exclusions: Exclusions = _as_sent) -> dict:
+    """`exclusions` даёт маршрут: сверка счетов читает весь обзор, а его служба синхронизации не загружает."""
     async with st.atomic():
         state = await st.find(STORE, change.currency) or {}
         style = isinstance(change, Color | Shown)  # оформление графика не конфликтует с остатками: версия не нужна
@@ -282,8 +289,6 @@ async def save(change: Selection | Snapshot | Color | Shown) -> dict:
             points.append({"account": name, "day": day, "balance": format(change.balance, "f")})
             state["snapshots"] = points
         else:
-            from dashboard.console.finance import account_selection
-
-            state["excluded"] = await account_selection.exclusions(change, state)
+            state["excluded"] = await exclusions(change, state)
         await st.edit(STORE, change.currency, state.get("rev", 0) if style else change.rev, state)
         return await read(change.month, st.rows)

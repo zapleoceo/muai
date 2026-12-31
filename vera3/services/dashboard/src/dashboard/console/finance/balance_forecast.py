@@ -14,10 +14,12 @@ from dashboard.console.finance import (
     calendar_expected,
     calendar_facts,
     calendar_links,
+    estimates_store,
     fx_repo,
     irregular,
     ledger,
     overview,
+    recurring,
 )
 from dashboard.console.studio_team import finance_read as fr
 
@@ -184,8 +186,19 @@ async def read(radius: int, currency: str, sources: frozenset[str], account_ids:
     today = date.fromisoformat(data["balances"]["today"])
     dates = (today + timedelta(days=i) for i in range(radius + 1))
     months = sorted({f"{day:%Y-%m}" for day in dates})
-    book = data["items"]
     paid = await calendar_links.paid_links()
+    expected = await expect(data, months, paid)
+    entries = [*expected, *(e for month in months for e in irregular.read(data["items"], expected, month, today, paid=paid))]
+    codes = {a["currency"] for a in data["account_options"]} | data["balances"]["currencies"].keys()
+    saved_rates = data["balances"]["usd"]["rates"]
+    rates = {code: saved_rates.get(code) or await fx_repo.lookup(code, "USD") for code in sorted(codes)} if currency == "ALL" else {}
+    return {**build(data, entries, today, radius, currency=currency, sources=sources, account_ids=account_ids,
+                    rate_details=rates), "estimates_saved_on": await estimates_store.saved_on(today)}
+
+
+async def expect(data: dict, months: list[str], paid: dict[int, recurring.Link]) -> list[dict]:
+    """Планы и регулярные оценки месяцев, привязанные к счетам по номеру."""
+    book = data["items"]
     records = await fr.rows(ledger.STORE)
     expected = await calendar_expected.read_months(records, calendar_facts.moves(book, paid), months)
     visible_accounts = [{"account": a["account"], "currency": code, "account_id": a["account_id"]}
@@ -195,12 +208,7 @@ async def read(radius: int, currency: str, sources: frozenset[str], account_ids:
         if (record := entry.get("record")) and (name := record.get("account")):
             entry["account_id"] = identities.resolve(record, "account", record.get("account_owner") or "self",
                                                      entry["currency"], name)
-    entries = [*expected, *(e for month in months for e in irregular.read(book, expected, month, today, paid=paid))]
-    codes = {a["currency"] for a in data["account_options"]} | data["balances"]["currencies"].keys()
-    saved_rates = data["balances"]["usd"]["rates"]
-    rates = {code: saved_rates.get(code) or await fx_repo.lookup(code, "USD") for code in sorted(codes)} if currency == "ALL" else {}
-    return build(data, entries, today, radius, currency=currency, sources=sources, account_ids=account_ids,
-                 rate_details=rates)
+    return expected
 
 
 @router.get("/balance/centered")

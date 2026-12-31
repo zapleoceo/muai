@@ -6,6 +6,16 @@ const W = 1000, H = 180, PAD = 12;
 const periods = [7, 14, 30];
 const value = (amount, unit) => amount == null ? "Неизвестно" : money.format(Number(amount))+" "+unit;
 
+const trust = {low:"низкая",medium:"средняя",high:"высокая"};
+
+function eventText(item) {
+  const sum = item.amount == null ? "" : ` · ${item.direction === "in" ? "+" : "−"}${value(item.amount,item.currency)}`;
+  const range = item.min != null && item.max != null && Number(item.min) !== Number(item.max)
+    ? ` · диапазон ${money.format(Number(item.min))} — ${value(item.max,item.currency)}` : "";
+  return (item.estimate ? "Оценка · " : "")+`${item.kind} · ${item.title}`+sum+range+
+    (trust[item.confidence] ? ` · уверенность ${trust[item.confidence]}` : "");
+}
+
 function segments(points, isKnown) {
   const result = [];
   points.forEach((point, index) => {
@@ -21,7 +31,7 @@ const path = points => points.map(([x,y], i) => `${i ? "L" : "M"}${x.toFixed(2)}
 function plotted(data, index, move) {
   const {dates, radius} = data;
   const series = data.partial ? [[data.partial, " fin-centered-partial"], [data, ""]] : [[data, ""]];
-  const amounts = series.flatMap(([s]) => [...s.actual, ...s.forecast.flatMap(p => [p.low, p.high])])
+  const amounts = series.flatMap(([s]) => [...s.actual, ...s.forecast.flatMap(p => [p.low, p.high, p.plan])])
     .filter(v => v != null).map(Number);
   let low = amounts.length ? Math.min(...amounts) : 0, high = amounts.length ? Math.max(...amounts) : 0;
   if (low === high) { const margin = Math.abs(low)*.1 || 1; low -= margin; high += margin; }
@@ -44,6 +54,9 @@ function plotted(data, index, move) {
       graph.append(svg("path", {d:path([...upper,...lower])+" Z",class:"fin-centered-band"+variant}));
       graph.append(svg("path", {d:path(s.map(([i,p]) => [x(radius+i),y(p.center)])),class:"fin-centered-future"+variant}));
     }
+    const plans = [{plan:anchor}, ...forecast];
+    if (forecast.some(p => p.plan != null)) for (const s of segments(plans, point => point.plan != null))
+      graph.append(svg("path", {d:path(s.map(([i,p]) => [x(radius+i),y(p.plan)])),class:"fin-centered-plan"+variant}));
   }
   const cursor = svg("line", {x1:x(index),x2:x(index),y1:0,y2:H,class:"cursor"});
   graph.append(cursor);
@@ -157,7 +170,7 @@ export function financeCentered(finance) {
       const covered = p ? data.coverage.anchored : data.actual_coverage[i];
       detail.textContent = day(previousDay)+now+" · "+coverage+(p ? "Прогноз · " : "Факт · ")+text+
         (partial ? "" : ` · известен баланс ${covered} из ${data.coverage.selected} счетов`);
-      events.replaceChildren(...(p?.items || []).map(item => h("li",{},`${item.kind} · ${item.title}`)),
+      events.replaceChildren(...(p?.items || []).map(item => h("li",{},eventText(item))),
         ...(p?.item_count > p?.items.length ? [h("li",{},`Ещё ${p.item_count-p.items.length}`)] : []));
       events.hidden = !p?.item_count;
       dateControl.setAttribute("aria-valuetext", detail.textContent);
@@ -167,6 +180,8 @@ export function financeCentered(finance) {
     const coverage = [
       `Баланс на сегодня известен для ${c.anchored} из ${c.selected} счетов`,
       `в расчёте ${c.planned} планов и ${c.estimated} оценок`,
+      c.planned+c.estimated ? "" : "данных для прогноза мало, показан последний остаток без будущих трат",
+      data.estimates_saved_on ? "дневные оценки сохранены "+shortDay(data.estimates_saved_on) : "",
       c.unmodelled ? `пропущено неподтверждённых или без суммы и срока: ${c.unmodelled}` : "",
       c.unassigned ? `без однозначной привязки к счёту: ${c.unassigned}` : "",
       c.ambiguous ? `совпадающие названия, баланс не распределён: ${c.ambiguous}` : "",
@@ -177,7 +192,8 @@ export function financeCentered(finance) {
     ].filter(Boolean).join(" · ");
     content.replaceChildren(chart.node,dateControl,detail,events,
       h("div", {class:"fin-centered-key"},h("span",{},"Факт"),
-        h("span",{class:"forecast"},"Оценка и её диапазон"),
+        [data, data.partial].some(s => s?.forecast.some(p => p.plan != null)) ? h("span",{class:"plan"},"Только планы") : null,
+        h("span",{class:"forecast"},"Планы и оценки, с диапазоном"),
         data.partial ? h("span",{class:"partial"},`Известная часть · ${data.partial.count} из ${c.selected} счетов`) : null),
       h("p",{class:"fin-note"},coverage+"."),
       h("p",{class:"fin-note"},

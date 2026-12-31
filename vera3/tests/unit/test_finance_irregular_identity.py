@@ -46,8 +46,8 @@ def test_subscription_on_b_does_not_remove_same_merchant_from_a() -> None:
     assert sum(Decimal(e["amount"]) for e in result) == Decimal(310)
 
 
-@pytest.mark.parametrize("linked_tx,amount", [(700, Decimal(155)), (701, Decimal(0))])
-def test_only_the_linked_transaction_is_excluded(linked_tx: int, amount: Decimal) -> None:
+@pytest.mark.parametrize("linked_tx,excluded", [(700, False), (701, True)])
+def test_only_the_linked_transaction_is_excluded(linked_tx: int, excluded: bool) -> None:
     rows = [{**r, "account_id": "A"} for r in history()[::2]]
     def tx(ident: int) -> dict:
         return {"id": ident, "counterparty": "Лавка", "description": "", "explanation": ""}
@@ -55,7 +55,9 @@ def test_only_the_linked_transaction_is_excluded(linked_tx: int, amount: Decimal
     incoming = {**rows[0], "id": "repayment", "kind": "income", "txs": [tx(700)]}
     before = [dict(r) for r in rows]
     result = forecast([*rows, incoming], paid={linked_tx: Link("owed:fixture")})
-    assert sum((Decimal(e["amount"]) for e in result), Decimal(0)) == amount
+    whole = sum(Decimal(e["amount"]) for e in forecast(rows))
+    total = sum(Decimal(e["amount"]) for e in result)
+    assert (total < whole) if excluded else (total == whole)
     assert rows == before
 
 

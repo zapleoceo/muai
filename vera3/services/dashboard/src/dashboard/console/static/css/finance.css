@@ -303,6 +303,8 @@ body.dark {
 .fin-centered-point,.fin-centered-band { fill:var(--accent); }
 .fin-centered-band { opacity:.16; }
 .fin-centered-future { stroke-dasharray:5 4; }
+.fin-centered-key > .plan::before { border-top-color:var(--line-strong); }
+.fin-centered-plan { fill:none; stroke:var(--line-strong); stroke-width:1.5; vector-effect:non-scaling-stroke; }
 .fin-centered-key > .partial::before { border-top-style:dotted; }
 .fin-centered-actual.fin-centered-partial { stroke-dasharray:2 4; }
 .fin-centered-future.fin-centered-partial { stroke-dasharray:7 3 2 3; }
