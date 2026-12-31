@@ -3,12 +3,22 @@ import { menuSections, parentOf, reloadPage, sectionOf } from "../apps.js";
 import { patchChildren } from "../patch.js";
 import { preserve } from "../preserve.js";
 import { showStale } from "../stale.js";
+import { store } from "../store.js";
 
 const primaryTab = { sources: "Состояние", connectors: "Подключения", settings: "Режимы",
   tools: "Каталог", flows: "Сценарии" };
+const sectionReads = {tasks: "tasks", "agents-live": "tasks", inbox: "inbox", finance: "finance-menu"};
 
 export function deskContent(desk) {
   const {wins, render, mount} = desk;
+  function visibleWindow(w) {
+    return w && !w.min && (w.id === desk.active || (!desk.compact.matches && !wins.get(desk.active)?.max));
+  }
+  store.watchReads((key, pending) => {
+    for (const w of wins.values()) {
+      if (visibleWindow(w) && sectionReads[w.section] === key) w.trackLoading(pending);
+    }
+  });
   /** Экран Офиса монтируется один раз; повторный показ — обновление без потери набранного. */
   function showMounted(w, view, quiet, params, force) {
     w.rendered.hidden = true;
@@ -68,7 +78,7 @@ export function deskContent(desk) {
     if (!quiet && !w.tabs.hidden) w.tabs.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
     if (!quiet) w.side.querySelector(".selected")?.scrollIntoView({ block: "nearest", inline: "nearest" });
     const view = sectionOf(id, section)[3];
-    if (view) return showMounted(w, view, quiet, params, force);
+    if (view) return w.trackLoading(showMounted(w, view, quiet, params, force));
     for (const slot of w.mounted.values()) slot.node.hidden = true;
     if (w.rendered.hidden) w.rendered.hidden = false;
     const current = w.rendered.firstElementChild;
@@ -77,7 +87,7 @@ export function deskContent(desk) {
     const timer = setTimeout(() => { if (version === w.version && !quiet) w.rendered.replaceChildren(empty("Загрузка…")); }, 180);
     try {
       const visible = () => version === w.version && !w.min && w.el.isConnected;
-      const node = await render(id, section, visible);
+      const node = await w.trackLoading(render(id, section, visible));
       if (!node || !visible()) return;
       node.dataset.studioSection = section;
       if (background) updateStudio(w, current, node);
@@ -106,9 +116,8 @@ export function deskContent(desk) {
     let ok = true;
     for (const id of order) {
       const w = wins.get(id);
-      if (!w || w.min || (id !== desk.active && (desk.compact.matches || wins.get(desk.active)?.max))
-          || (!all && !["inbox", "tasks", "sla", "finance"].includes(w.section))) continue;
-      const result = await w.mounted.get(w.section)?.view.refresh({keepInput: true, repaint: all});
+      if (!visibleWindow(w) || (!all && !["inbox", "tasks", "sla", "finance"].includes(w.section))) continue;
+      const result = await w.trackLoading(w.mounted.get(w.section)?.view.refresh({keepInput: true, repaint: all}));
       if (result === false) ok = false;
     }
     return ok;
