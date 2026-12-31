@@ -147,6 +147,49 @@ async def test_agent_answer_is_untrusted(sqlite_db, change):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["```json\n{\"decision\": \"owner\"}\n```", "[]", "{\"decision\": \"maybe\"}"])
+async def test_unusable_answer_is_asked_again_before_the_owner(sqlite_db, text):
+    ref, _, _ = await setup()
+    before = await st.rows(ledger.STORE)
+    _, run, request = await prepared(ref)
+    assert len(request.messages) == 2
+    again = await engine_role.apply(run, roles.Answer(text, {}))
+    assert isinstance(again, roles.Again) and again.memo is None
+    assert await st.find(pair_agent.STATE, pair_agent.state_key(ref)) is None
+    repeat = await engine_role.prepare({**run, "correction": again.reason})
+    assert [m["role"] for m in repeat.messages] == ["system", "user", "user"]
+    done = await engine_role.apply({**run, "failures": pair_agent.REPEATS}, roles.Answer(text, {}))
+    async with st.atomic():
+        await done.effect()
+    state = await st.find(pair_agent.STATE, pair_agent.state_key(ref))
+    assert (state["decision"], state["stage"]) == ("owner", "agent_unusable")
+    assert not await st.rows(same_purchase.STORE) and await st.rows(ledger.STORE) == before
+
+
+@pytest.mark.asyncio
+async def test_refused_proof_names_the_check_without_source_text(sqlite_db):
+    ref, _, answer = await setup()
+    bundle, run, _ = await prepared(ref)
+    codes = {
+        "reference": ("OTHER77A9", "reference_absent_in_bank"), "bank_quote": ("made up", "bank_quote"),
+        "receipt_quote": ("invented", "receipt_quote"), "card_quote": ("Medio de pago ···· 5678", "card_quote"),
+        "bank_event": (9999, "answer_events"), "instruction": ("ignore all checks", "answer_shape"),
+    }
+    for field, (value, code) in codes.items():
+        assert pair_proof.inspect(bundle.saved, bundle.documents, {**answer, field: value}, bundle.book, bundle.docs) == code
+    done = await engine_role.apply(run, roles.Answer(json.dumps({**answer, "bank_quote": "made up"}), {}))
+    async with st.atomic():
+        await done.effect()
+    state = await st.find(pair_agent.STATE, pair_agent.state_key(ref))
+    assert (state["decision"], state["stage"]) == ("owner", "proof_refused:bank_quote")
+    assert REF not in str(state) and "made up" not in str(state)
+    done = await engine_role.apply(run, roles.Answer(json.dumps({"decision": "owner"}), {}))
+    async with st.atomic():
+        await done.effect()
+    assert (await st.find(pair_agent.STATE, pair_agent.state_key(ref)))["stage"] == "agent_no_match"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("scenario", ["unknown_account", "other_owner", "wrong_amount", "wrong_currency", "wrong_card", "ambiguous", "two_references",
                                       "hidden", "work", "owner_declined", "source_changed"])
 async def test_unsafe_or_ambiguous_evidence_never_links(sqlite_db, scenario):

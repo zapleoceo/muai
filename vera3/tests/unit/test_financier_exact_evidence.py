@@ -170,3 +170,65 @@ async def test_exact_retry_after_month_rollover(sqlite_db, monkeypatch, historic
         pairs = (await api.get(URL + "/pairs")).json()
         links = [link for link in pairs["linked"] if {link["one"], link["two"]} == {ref, peer}]
         assert len(links) == 1
+
+
+@pytest.mark.asyncio
+async def test_addressed_retry_after_a_finished_investigation(sqlite_db, monkeypatch):
+    """An admitted retry is taken once by the daily pass, and the trace names the refused check."""
+    bank = await event("bank", BANK, CARD, SENDER)
+    await event("other-bank", BANK.replace(REF, "OTHER7Q9AA4"), CARD, SENDER)
+    receipt = await event("receipt", BODY, "Payment receipt", "sample@merchant.example")
+    ref = f"evt-{receipt}-0"
+    await post(ref, amount="2.20", account="Fixture Bank")
+    row = await st.find(ledger.STORE, ref)
+    await st.edit(ledger.STORE, ref, row["rev"], {
+        **row, "account_key": bidv.fingerprint("fixture", "9876xx1234"),
+    })
+    answer = {
+        "decision": "same", "receipt_event": receipt, "bank_event": bank, "reference": REF,
+        "receipt_quote": "Clave de conciliación del comercio: " + REF,
+        "bank_quote": "SAMPLESHOP *" + REF, "card_quote": "Medio de pago ···· 1234",
+    }
+    before = await st.rows(ledger.STORE)
+    monkeypatch.setattr(ledger, "today", lambda: date(2027, 7, 1))
+
+    async def investigate(run, reply) -> None:
+        request = await engine_role.prepare(run)
+        assert isinstance(request, roles.Request)
+        done = await engine_role.apply({**run, "memo": request.memo}, roles.Answer(json.dumps(reply), {}))
+        async with st.atomic():
+            await done.effect()
+
+    assert await pair_pending.remember_historical(ref)
+    first = (await st.find(pair_pending.EXACT_PENDING, ref))["retry"]
+    assert await pair_pending.remember_historical(ref)
+    assert (await st.find(pair_pending.EXACT_PENDING, ref))["retry"] == first
+    assert await pair_pending.progress() == {"remembered": 1, "stages": {"not_scheduled": 1}}
+    await pair_agent.schedule()
+    [run] = await store.rows()
+    await investigate(run, {**answer, "card_quote": "Medio de pago ···· 5678"})
+    state = await st.find(pair_agent.STATE, pair_agent.state_key(ref))
+    assert (state["decision"], state["stage"], state["retry"]) == ("owner", "proof_refused:card_quote", first)
+    assert await pair_pending.progress() == {"remembered": 1, "stages": {"proof_refused:card_quote": 1}}
+    await pair_agent.schedule()
+    assert len(await store.rows()) == 1  # the same sources are not investigated again by themselves
+
+    assert await pair_pending.remember_historical(ref)
+    assert (await st.find(pair_pending.EXACT_PENDING, ref))["retry"] != first
+    assert await pair_pending.progress() == {"remembered": 1, "stages": {"retry_not_scheduled": 1}}
+    await pair_agent.schedule()
+    runs = await store.rows()
+    assert len(runs) == 2
+    await pair_agent.schedule()
+    assert len(await store.rows()) == 2
+    [again] = [item for item in runs if item["id"] != run["id"]]
+    await investigate(again, answer)
+    state = await st.find(pair_agent.STATE, pair_agent.state_key(ref))
+    assert (state["decision"], state["stage"]) == ("confirmed", "confirmed")
+    assert await pair_pending.progress() == {"remembered": 1, "stages": {"confirmed": 1}}
+    assert len(await st.rows(same_purchase.STORE)) == 1
+    assert await pair_pending.remember_historical(ref)
+    await pair_agent.schedule()
+    assert len(await store.rows()) == 2  # a proven purchase is never queued again
+    assert len(await st.rows(same_purchase.STORE)) == 1
+    assert await st.rows(ledger.STORE) == before
