@@ -1,4 +1,4 @@
-"""Freshly fetched parents define the PR tree; stale and moved inputs fail closed."""
+"""Freshly fetched parents define the PR tree; a moved head stops the run, a moved master does not."""
 
 from __future__ import annotations
 
@@ -74,15 +74,17 @@ def test_stale_merge_rebuilt_on_fresh_master():
     assert git.calls[-1] == ("checkout", "--detach", MERGE)
 
 
-@pytest.mark.parametrize(("options", "pinned", "reason"), [
-    ({"moved": True}, "", f"PR head moved from {TOPIC} to {OLD}"),
-    ({}, OLD, f"master moved from {OLD} to {BASE}"),
-])
-def test_moved_head_or_pinned_base_stops(options, pinned, reason):
-    git = Git(**options)
-    with pytest.raises(ValueError, match=reason):
-        checkout("42", TOPIC, pinned, git)
+def test_moved_head_stops():
+    git = Git(moved=True)
+    with pytest.raises(ValueError, match=f"PR head moved from {TOPIC} to {OLD}"):
+        checkout("42", TOPIC, "", git)
     assert not any(call[0] == "merge-tree" for call in git.calls)
+
+
+def test_the_run_ends_on_the_base_it_started_with():
+    git = Git()
+    assert checkout("42", TOPIC, OLD, git) == (OLD, MERGE)
+    assert ("merge-tree", "--write-tree", OLD, TOPIC) in git.calls
 
 
 def test_conflict_stops_before_checkout():
