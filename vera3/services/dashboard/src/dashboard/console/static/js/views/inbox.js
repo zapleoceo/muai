@@ -14,6 +14,7 @@ import { buildScreen } from "./inbox-parts.js";
 import { reading } from "./inbox-read.js";
 import { createState } from "./inbox-state.js";
 import { visibleInbox } from "./inbox-visibility.js";
+import { readShown } from "../visible.js";
 
 export function inboxView(root, ctx) {
   const s = createState(ctx);
@@ -21,7 +22,6 @@ export function inboxView(root, ctx) {
   const n = buildScreen(root, ctx, s, act);
   const recoveryView = recovery(n.backlog, ctx);
   const pm = preparations(n.preparing);
-  pm.refresh();
   const filter = filterControls(s, n);
   const paint = drawing(root, s, n, filter, rowActions(root, s, ctx));
   const read = reading(s, n, filter, paint);
@@ -30,9 +30,12 @@ export function inboxView(root, ctx) {
   void n.scope.refresh();
   const initial = filter.load();
   n.proposals.aim(ctx.params);
-  const stop = visibleInbox("inbox", root, read.show);
+  const stops = [visibleInbox("inbox", root, read.show),
+    readShown(root, pm.refresh, {topics: ["tasks", "inbox"], pause: 15_000}).stop,
+    readShown(root, recoveryView.refresh, {topics: ["inbox"], pause: 15_000}).stop,
+    readShown(root, n.proposals.refresh).stop];
   function dispose() {
-    stop();
+    for (const stop of stops) stop();
     pm.destroy();
     clearTimeout(s.timer);
     recoveryView.destroy();
@@ -42,11 +45,12 @@ export function inboxView(root, ctx) {
   return {
     /** Фоновый сигнал обработало хранилище; явный вызов перечитывает страницу. */
     refresh: ({keepInput = false} = {}) => {
-      if (!keepInput) void n.scope.refresh();
+      if (keepInput) return Promise.resolve(true);
+      void n.scope.refresh();
       void n.proposals.refresh();
       recoveryView.refresh();
       pm.refresh();
-      return keepInput ? Promise.resolve(true) : store.refresh("inbox");
+      return store.refresh("inbox");
     },
     aim: params => { n.proposals.aim(params); return read.aim(params); },
     dispose, destroy: dispose,

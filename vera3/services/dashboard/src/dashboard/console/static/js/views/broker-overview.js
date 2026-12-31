@@ -10,6 +10,7 @@ const ms = n => n == null ? "—" : number(Math.round(n))+" мс";
 const sum = list => list.reduce((s,n)=>s+n,0);
 const colors = ["var(--accent)","var(--green)","#9865db","#e3a041","#398aa3","#ce679d","var(--muted)"];
 import {chartGroup,plot,spark} from "./broker-plot.js";
+import {readShown} from "../visible.js";
 let selected="24h", metric="calls";
 
 function traffic(data,group) {
@@ -123,10 +124,7 @@ export function brokerOverview(ctx) {
   const ready=load();
   const node=box("pad br bm",box("row between wrap",box("bm-name",h("h1",{},"Обзор Брокера"),time),picker),
     box("row between wrap bm-caption",h("h2",{class:"bm-subhead"},"Запросы клиентов"),button("Журнал ошибок",()=>journal(ctx,{status:"failed"}),"text","jobs")),body);
-  const timer=setInterval(()=>{
-    if(!node.isConnected) return clearInterval(timer);
-    if(!document.hidden && node.getClientRects().length && !body.hasAttribute("aria-busy") &&
-      !body.contains(document.activeElement) && !node.querySelector(".bm-plot:hover,.bm-micro:hover")) void load(true);
-  },60000);
+  readShown(node,()=>!body.hasAttribute("aria-busy") && !body.contains(document.activeElement) &&
+    !node.querySelector(".bm-plot:hover,.bm-micro:hover") && load(true),{fresh:true});
   return {node,ready};
 }

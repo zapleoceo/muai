@@ -13,7 +13,8 @@ import { deskLive } from "./shell/desk-live.js";
 import { arrange, reloadArrangement } from "./shell/arrange.js";
 import { watchSignOut } from "./signout.js";
 import { refreshNames } from "./names.js";
-import { invalidateTask, store } from "./store.js";
+import { store } from "./store.js";
+import { subscribeShown } from "./visible.js";
 import { eventView } from "./views/inbox-message.js";
 import { taskView } from "./views/task.js";
 import { returnCard } from "./return-card.js";
@@ -93,25 +94,6 @@ function openEvent(id) {
   detail("event:" + id, "inbox", "Сообщение", root => eventView(root, id));
 }
 
-async function refreshCard() {
-  const front = desk.windows.get(desk.focus());
-  const covered = front?.max || matchMedia("(max-width: 850px)").matches;
-  const visible = [front, ...[...desk.windows.values()].filter(w => !covered && w !== front)]
-    .filter(w => w && !w.el.hidden);
-  const opened = visible.map(w => [w, shownCard(w.panel)]).filter(([, card]) => card);
-  // The stream carries no card key. Read displayed cards now, not after a
-  // potentially slow queue response; other cached cards remain untouched.
-  // Invalidate before starting the reads so two inspectors can coalesce.
-  for (const [, card] of opened) {
-    if (card.task) invalidateTask(card.task.room, card.task.taskId);
-  }
-  let ok = true;
-  for (const [w, card] of opened) {
-    if ((await w.trackLoading(card.view.refresh({ keepInput: true }))) === false) ok = false;
-  }
-  return ok;
-}
-
 /** `#tasks`, `#connectors`, `#broker`, `#task:main:T-1`; старые ссылки на рабочий стол. */
 function route(hash) {
   let key;
@@ -130,7 +112,6 @@ function route(hash) {
 }
 
 /** Сводка зависшего (вопросы и блокировки) — на кнопках дока, пунктах меню и в мобильном списке разделов. */
-const ATTENTION_POLL_MS = 60000;
 function attention(state) {
   if (state.ready && state.meta) desk.setAttention(state.meta);
 }
@@ -167,12 +148,10 @@ const preloader = preloadCode(button => button
   : []);
 function showDesktop() {
   if (foreground || !deskVisible()) return;
-  if (board) { board.show(); return; }
-  if (desk.focus()) return;
+  if (board || desk.focus()) return;
   desktopModule ??= import("./shell/desktop.js").then(({widgets}) => {
     if (!launcher.isConnected) return;
     board = widgets(ctx);
-    if (!foreground && deskVisible() && !desk.focus()) board.show();
     void reloadArrangement();
   }, () => { desktopModule = undefined; });
 }
@@ -191,8 +170,7 @@ function scheduleBackground() {
     if (!started) {
       started = true;
       void reloadArrangement();
-      store.subscribe("attention", attention);
-      setInterval(() => { if (!document.hidden && !foreground) store.reread("attention"); }, ATTENTION_POLL_MS);
+      subscribeShown(document.body, "attention", attention);
     }
     if (!board || !desk.focus()) showDesktop();
     preloader.enable();
@@ -207,4 +185,4 @@ addEventListener("hashchange", () => {
   if (!hash || !route(hash)) desk.reveal();
 });
 watchSignOut();
-deskLive({desk, layout, refreshCard, named, visibleBoard: () => deskVisible() ? board : null});
+deskLive({desk, layout, named, visibleBoard: () => deskVisible() ? board : null});

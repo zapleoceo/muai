@@ -198,7 +198,9 @@ async def test_answer_not_done_keeps_the_text(served, chromium, width):
 
 async def reread(page) -> None:
     """Живое обновление: другая запись изменила задачу."""
-    await page.evaluate(f"async () => {{ const {{store, invalidate}} = await {STORE}; invalidate(); await store.topic('tasks', String(Math.random())); }}")
+    await page.evaluate(f"async () => {{ const {{store, invalidate}} = await {STORE}; invalidate(); "
+                        f"(await import(new URL('visible.js', document.querySelector('script[type=module][src]').src))).wakeShown('tasks'); "
+                        "await store.topic('tasks', String(Math.random())); }")
 
 
 async def answer_from_elsewhere() -> None:
@@ -515,6 +517,8 @@ async def test_agents_list_does_not_wait_for_a_slow_part(served, chromium, width
     await page.clock.pause_at(await page.evaluate("Date.now() / 1000 + 60"))  # с запасом: под нагрузкой между двумя вызовами проходит больше секунды
     await page.route(OVERVIEW, held)
     await page.evaluate(f"async () => (await {STORE}).invalidate()")
+    read: set[str] = set()  # остальное прочитано, пока «Офис» ждёт первого ответа
+    page.on("requestfinished", lambda request: read.add(request.url.split("/console/api/")[-1]))
     await page.evaluate("location.hash = 'agents-live'")
     screen = window(page, "team").locator(".ag-screen")
     await expect(screen.get_by_role("heading", name="Работа агентов", exact=True)).to_be_visible()
@@ -526,14 +530,11 @@ async def test_agents_list_does_not_wait_for_a_slow_part(served, chromium, width
     await expect(screen.get_by_text("Офис не отвечает", exact=False)).to_have_count(0)
     assert await no_sideways_scroll(page)
 
-    read: set[str] = set()
-    page.on("requestfinished", lambda request: read.add(request.url.split("/console/api/")[-1]))
-    await page.clock.run_for(16000)  # экран перечитал остальное, «Офис» ещё ждёт первого ответа
     async with asyncio.timeout(20):
         while not read >= {"agents", "agents/roles", "agents/activity", "finance/financier", "studio/settings"}:
             await asyncio.sleep(0.05)
     await expect(waiting).to_have_text("Загружаем: Офис…")
-    await page.clock.run_for(10000)
+    await page.clock.run_for(26000)
     failed = screen.locator("[data-key='extras-failed']")
     await expect(failed).to_contain_text("Не ответили: Офис.")
     await expect(waiting).to_have_count(0)
@@ -548,6 +549,7 @@ async def test_agents_list_does_not_wait_for_a_slow_part(served, chromium, width
 
 async def test_agents_screen_keeps_the_part_it_already_has(served, chromium, width):
     page, _ = await open_console(chromium, served, width)
+    await page.clock.install()
     event = {"id": "saved-event", "at": "2026-12-20T03:19:50", "source": {"agent": "vera"},
              "target": {"agent": "dispatcher"}, "label": "Подтверждённая передача"}
     await page.route("**/api/agents/activity", lambda route: route.fulfill(json={"items": [event], "broker": []}))
@@ -559,6 +561,7 @@ async def test_agents_screen_keeps_the_part_it_already_has(served, chromium, wid
     await expect(screen.locator("[data-key='extras-waiting']")).to_have_count(0)
     await expect(screen.get_by_role("heading", name="Работа агентов", exact=True)).to_be_visible()
     await page.route("**/api/agents/activity", lambda route: route.fulfill(status=503, json={"detail": "Занято"}))
+    await page.clock.fast_forward(61000)
     await expect(screen.locator("[data-key='extras-failed']")).to_contain_text(
         re.compile(r"журнал взаимодействий \(показано на \d\d\.\d\d, \d\d:\d\d\)"), timeout=20000)
     await expect(screen.get_by_text("Журнал взаимодействий недоступен.")).to_have_count(0)

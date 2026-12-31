@@ -53,5 +53,5 @@ export function slaView(root) {
             series: [{ label: "принято", color: "var(--s1)", values: shares }],
             max: 100, format: (v) => `${v}%`, height: 200,
           })))];
-    });
+    }, { topics: ["tasks", "inbox"], pause: 15_000 });
 }

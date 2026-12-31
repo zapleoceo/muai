@@ -70,7 +70,9 @@ async def test_background_answer_changes_one_row_and_waits_for_the_scroll(served
         await page.evaluate("""async () => {
           const load = (end) => import(performance.getEntriesByType("resource").map((e) => e.name).find((n) => n.endsWith(end)));
           (await load("/js/store.js")).invalidate();
-          dispatchEvent(new Event((await load("/js/views/agent-presence.js")).PRESENCE_EVENT));
+          const now = Date.now;
+          Date.now = () => now() + 31000;  // каталог перечитывается не чаще раза в 30 секунд
+          (await load("/js/visible.js")).wakeShown("presence");
         }""")
     await (await answered.value).finished()
     await page.wait_for_timeout(700)

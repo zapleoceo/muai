@@ -1,5 +1,6 @@
 /** «Ход разбора»: что приходит, что разбирается и сколько осталось. Пауза и лимит — те же, что в «Оповещениях». */
 import { api, box, button, h, number, sub, toast } from "../kit.js";
+import { readShown } from "../visible.js";
 
 const REFRESH_MS = 30000;
 
@@ -15,7 +16,6 @@ const bar = (percent, text) => box("stack", sub(text), h("progress", { max: 100,
 export function progressView(root) {
   const body = box("stack");
   const note = h("p", { class: "error", role: "alert" });
-  let timer;
   let paused = false;
   // Поле лимита и его ряд живут дольше одного чтения: обновление раз в 30 с не стирает правку и фокус.
   let edited = false;
@@ -66,14 +66,6 @@ export function progressView(root) {
     }
   }
 
-  function tick() {
-    if (!root.isConnected) return;
-    if (!root.closest("[hidden]") && !document.hidden) load();
-    timer = setTimeout(tick, REFRESH_MS);
-  }
-
   root.replaceChildren(h("div", { class: "page" }, h("h1", {}, "Ход разбора"), note, body));
-  load();
-  timer = setTimeout(tick, REFRESH_MS);
-  return { refresh: () => load(), stop: () => clearTimeout(timer) };
+  return readShown(root, load, { every: REFRESH_MS });
 }

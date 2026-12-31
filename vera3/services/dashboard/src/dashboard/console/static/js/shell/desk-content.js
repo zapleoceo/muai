@@ -4,9 +4,13 @@ import { patchChildren } from "../patch.js";
 import { preserve } from "../preserve.js";
 import { showStale } from "../stale.js";
 import { store } from "../store.js";
+import { readShown } from "../visible.js";
 
 const primaryTab = { sources: "Состояние", connectors: "Подключения", settings: "Режимы",
   tools: "Каталог", flows: "Сценарии" };
+// Разделы, которые сами себя не перечитывают: как часто это делает стол, пока раздел виден, мс.
+const sectionAge = { log: 7_000, schedule: 7_000, sources: 60_000, processing: 60_000, assignment: 60_000, automation: 60_000,
+  "agent-usage": 60_000, "vera-approvals": 60_000, sniffer: 60_000, projects: 60_000, "office-journal": 60_000 };
 const sectionReads = {tasks: "tasks", "agents-live": "tasks", inbox: "inbox", finance: "finance-menu"};
 
 export function deskContent(desk) {
@@ -19,6 +23,15 @@ export function deskContent(desk) {
       if (visibleWindow(w) && sectionReads[w.section] === key) w.trackLoading(pending);
     }
   });
+  function keepFresh(w, section, node) {
+    if (!sectionAge[section]) return;
+    readShown(node, () => {
+      // Открыт диалог, раскрыт блок или идёт ввод: чтение ждёт.
+      if (w.panel.open || !document.getElementById("popover").hidden || w.body.contains(document.activeElement)
+        || node.querySelector("details[open], [data-picking]")) return false;
+      return refresh(w.id, true);
+    }, { every: sectionAge[section], fresh: true });
+  }
   /** Экран Офиса монтируется один раз; повторный показ — обновление без потери набранного. */
   function showMounted(w, view, quiet, params, force) {
     w.rendered.hidden = true;
@@ -26,7 +39,6 @@ export function deskContent(desk) {
     // Сначала наверх: экран может сразу прокрутить себя к месту из адреса.
     if (!quiet) w.body.scrollTop = 0;
     const slot = w.mounted.get(w.section);
-    w.updated = Date.now();
     if (slot) {
       if ((params?.group || params?.area || params?.search !== undefined || params?.key || params?.routeKey || params?.name) && slot.view.aim)
         return slot.view.aim(params);
@@ -36,13 +48,14 @@ export function deskContent(desk) {
       w.body.append(node);
       const mounted = mount(w.section, view, node, params);
       w.mounted.set(w.section, { node, view: mounted });
+      keepFresh(w, w.section, node);
       return mounted.ready;
     }
   }
 
   function updateStudio(w, current, next) {
     // Во время запроса могли открыть диалог или начать редактирование.
-    if (desk.active !== w.id || document.hidden || w.panel.open || w.body.contains(document.activeElement)
+    if (document.hidden || w.panel.open || w.body.contains(document.activeElement)
       || current.querySelector("details[open]") || !document.getElementById("popover").hidden) return;
     const fields = "input, select, textarea";
     if (current.querySelector(fields) || next.querySelector(fields)) {
@@ -93,9 +106,10 @@ export function deskContent(desk) {
       if (background) updateStudio(w, current, node);
       else {
         w.rendered.replaceChildren(node);
+        keepFresh(w, section, node);
         w.body.scrollTop = quiet ? scroll : 0;
       }
-      w.updated = w.readAt = Date.now();
+      w.readAt = Date.now();
     } catch (err) {
       if (version !== w.version) return;
       if (background) { if (!err.session) showStale(current, w.readAt, () => desk.state.reload()); } // 401: говорит плашка
@@ -110,18 +124,12 @@ export function deskContent(desk) {
     return [...(wins.get(id)?.mounted.values() ?? [])].map((slot) => slot.view);
   }
 
-  /** Живое событие очереди: экраны Офиса во всех видимых окнах, без потери набранного. `all` — и остальные экраны. */
-  async function refreshVisible({ all = false } = {}) {
-    const order = [desk.active, ...[...wins.keys()].filter(id => id !== desk.active)];
-    let ok = true;
-    for (const id of order) {
-      const w = wins.get(id);
-      if (!visibleWindow(w) || (!all && !["inbox", "tasks", "sla", "finance"].includes(w.section))) continue;
-      const result = await w.trackLoading(w.mounted.get(w.section)?.view.refresh({keepInput: true, repaint: all}));
-      if (result === false) ok = false;
+  /** Пришли имена исполнителей: видимые экраны Офиса рисуются заново по прежним данным. */
+  function repaintNames() {
+    for (const w of wins.values()) {
+      if (visibleWindow(w)) void w.mounted.get(w.section)?.view.refresh({keepInput: true, repaint: true});
     }
-    return ok;
   }
 
-  return {refresh, views, refreshVisible};
+  return {refresh, views, repaintNames};
 }

@@ -12,6 +12,10 @@ import { hubServers, SERVER_OF } from "./hub-servers.js";
 import { sites } from "./sites.js";
 import { threadsAccount } from "./threads.js";
 import { addCategory, addConnector } from "./vera-hub-edit.js";
+import { readShown } from "../visible.js";
+
+// Состояние серверов приходит сигналом, возраст только страхует.
+const HUB_MS = 300_000;
 
 const list = name => h("ul", {class:"cn-list", "aria-label":name});
 
@@ -123,14 +127,14 @@ export function connectionsView(host, ctx) {
   }
 
   const reload = () => hub.refresh();
-  const root = h("div", {class:"cn-page", "data-hub-live":""}, h("h1", {}, "Коннекторы"),
+  const root = h("div", {class:"cn-page"}, h("h1", {}, "Коннекторы"),
     h("section", {}, h("h2", {}, "Мои аккаунты"), failure, accounts),
     h("section", {"data-section":"hub"}, h("header", {}, toolsTitle, search), tools,
       h("div", {class:"toolbar"}, button("Добавить сервер", () => addConnector(reload), "plain"),
         button("Добавить категорию", () => addCategory(reload), "plain"))),
     h("details", {"data-section":"service"}, h("summary", {}, h("h2", {}, "Служебное"), alarm), service));
-  root.addEventListener("hubchange", () => hub.refresh({live:true}));
   host.replaceChildren(root);
+  readShown(root, () => hub.refresh({live:true}), {topics:["hub"], every:HUB_MS, fresh:true});
   paint();
   const first = ctx.params?.key;
   aim(first);
