@@ -20,6 +20,11 @@ from vera_shared.room.task_events import record_event
 OWNER, ALARM, ALARM_REVIEW, NO_DEPARTMENT = "owner", "alarm", "alarm_review", "no_department"
 NOTE = "отдел не нашёлся"
 VERIFY = "verify_answer"
+OWNER_REPLIED = (
+    "Найден исходящий ответ владельца. Сверить его с вопросом и продолжить самим; "
+    "не повторять вопрос без нового нерешённого блокера. Ответ не подтверждает завершение дела. "
+    "Записать итог сверки: без действия или завершено (закрыть карточку), решает агент (продолжить работу), "
+    "ждём собеседника (поставить ожидание), ждём владельца (только при новом блокере).")
 _TITLES = {VERIFY: "Проверка ответа", OWNER: "Нужно решение", ALARM: "Тревога", ALARM_REVIEW: "Проверка сигнала",
            NO_DEPARTMENT: "Отдел не нашёлся"}
 _STEPS = {
@@ -52,8 +57,7 @@ async def open_card(db: AsyncSession, row: Row, result: Row, kind: str, *, urgen
     step += context.remarks(row, result)
     reply = result.get("_owner_reply_event")
     if reply:
-        step += (" Найден исходящий ответ владельца. Сверить его с вопросом и продолжить самим; "
-                 "не повторять вопрос без нового нерешённого блокера. Ответ не подтверждает завершение дела.")
+        step += f" {OWNER_REPLIED}"
     if brief and kind not in (ALARM, ALARM_REVIEW):
         step += f" Суть: {brief}"
     card, created = await task_open.open_in_session(
@@ -72,13 +76,13 @@ async def open_card(db: AsyncSession, row: Row, result: Row, kind: str, *, urgen
     elif not any(ref.get("kind") == "event" and ref.get("ref") == str(ident) for ref in card.get("refs") or []):
         raise ValueError("inbox task id conflict")
     if not created and reply:
-        await _link_owner_reply(db, room, key, ident, reply)
+        await link_owner_reply(db, room, key, ident, reply)
     if result.get("_owner_question_unavailable"):
         await escalate(db, key)
     return key
 
 
-async def _link_owner_reply(db: AsyncSession, room: str, key: str, ident: int, reply: int) -> None:
+async def link_owner_reply(db: AsyncSession, room: str, key: str, ident: int, reply: int) -> None:
     """The opener holds the task lock; preserve lifecycle and coordinator instructions."""
     task = await db.get(RoomTaskRow, (room, key), with_for_update=True)
     if task is None:
@@ -88,8 +92,7 @@ async def _link_owner_reply(db: AsyncSession, room: str, key: str, ident: int, r
     task.refs = [*(task.refs or []), {"kind": "event", "ref": str(reply)}]
     await record_event(
         db, room=room, task_id=key, kind="metadata_updated", agent="office_dashboard",
-        source_kind="service", text="Найден исходящий ответ владельца. Сверить его с вопросом и продолжить самим; "
-        "не повторять вопрос без нового нерешённого блокера. Ответ не подтверждает завершение дела.",
+        source_kind="service", text=OWNER_REPLIED,
         data={"event_id": ident, "owner_reply_event": reply},
     )
 
