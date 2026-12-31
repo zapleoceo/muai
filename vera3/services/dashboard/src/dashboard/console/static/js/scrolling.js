@@ -17,3 +17,6 @@ export function scrolledIn(root) {
   for (const node of moved) if (!node.isConnected) moved.delete(node);
   return [...moved].filter((node) => root.contains(node) && (node.scrollTop || node.scrollLeft));
 }
+
+/** Прокрутку вернул код: событие придёт только со следующим кадром, а обновление может случиться раньше. */
+export const noteScrolled = (node) => { moved.add(node); };
