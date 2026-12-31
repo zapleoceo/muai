@@ -100,7 +100,7 @@ async def test_unknown_project_single_question_then_requeue(sqlite_db, role):
     ("waiting_false", "left", "question_mismatch"),
     ("other_question", "left", "question_mismatch"), ("other_room", "left", "question_mismatch"),
     ("outgoing", "left", "question_unavailable"), ("other_source", "left", "question_unavailable"),
-    ("changed_review", "left", "changed"),
+    ("changed_review", "left", "changed"), ("stale_open", "left", "changed"),
 ])
 async def test_progress_uses_the_owners_actual_question(sqlite_db, case: str, expected: str, reason: str | None):
     source = "unlisted" if case == "other_source" else "telegram"
@@ -110,9 +110,10 @@ async def test_progress_uses_the_owners_actual_question(sqlite_db, case: str, ex
     assert await store.rows() == []
     if case in ("answered", "changed_review"):
         assert (await clarifications.answer(81, {"answer": "Ответ по этому событию"}))["accepted"]
-    if case == "changed_review":
+    if case in ("changed_review", "stale_open"):
         await sql(sqlite_db, "UPDATE inbox_items SET tx_id=44 WHERE source_ref='81'")
-    changes = {"resolved": {"status": "resolved"}, "other_question": {"question": "Другой вопрос"},
+    changes = {"stale_open": {"question": "Уточнение владельца"},
+               "resolved": {"status": "resolved"}, "other_question": {"question": "Другой вопрос"},
                "other_room": {"room": "other-room"}, "waiting_false": {"waiting": False}}
     if case in changes:
         kind = event_queue.KIND if case == "waiting_false" else QUESTION
