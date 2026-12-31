@@ -477,7 +477,7 @@ def test_deploy_needs_the_proof_or_every_green_test():
     assert "inputs.receipt_sha != github.sha" in workflow["concurrency"]["group"]
     for job, places in (("test-shard", 3), ("console-e2e", 4)):
         assert f"inputs.background && {places} ||" in jobs[job]["strategy"]["max-parallel"]
-    assert jobs["deploy"]["permissions"] == {"actions": "write", "contents": "read"} and "background=true" in start
+    assert jobs["deploy"]["permissions"] == {"actions": "write", "contents": "read", "packages": "read"} and "background=true" in start
     assert "inputs.background != true" in jobs["deploy"]["if"]
     assert "full-after-merge" not in jobs  # a separate job waited for a runner and held the deploy queue
     condition = jobs["deploy"]["if"]

@@ -3,8 +3,8 @@ name: Deploy vera3 to Hetzner
 run-name: ${{ inputs.background && inputs.receipt_sha && inputs.receipt_sha != github.sha && 'Superseded background dispatch' || inputs.background && 'Full tests of master' || '' }}
 
 # Единый воркфлоу Vera 3: короткие проверки PR, выпуск и полный прогон в фоне.
-# Предслияние проверяет затронутые образы. VPS собирает production-образы
-# после подтверждения проверенного дерева и проверяет запущенные службы.
+# Предслияние проверяет затронутые образы. Образы выпуска собирает и публикует job images,
+# VPS скачивает готовые и проверяет запущенные службы.
 #
 # Имя воркфлоу "Deploy vera3 to Hetzner" и id job'ов (docs, test,
 # build, deploy, notify) не менять: по ним воркфлоу ищут снаружи.
@@ -791,22 +791,49 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,scope=${{ matrix.service }},mode=max
 
+  # ─── Образы выпуска ──────────────────────────────────────────────────────
+  # Идёт рядом с docs. Публикует полный набор образов этого SHA; сбой не пускает выкладку.
+  images:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && inputs.background != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+      - name: Build and publish the release images
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GHCR_TOKEN"
+          python3 vera3/scripts/ci_publish_images.py
+
   # ─── 5. Deploy ───────────────────────────────────────────────────────────
   # Только push в master (или ручной запуск на master); needs — все гейты.
   deploy:
     # A push needs the green quick run of its pull request. Manual recovery tests master anew.
     if: >-
       !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && inputs.background != true
-      && needs.docs.result == 'success'
+      && needs.docs.result == 'success' && needs.images.result == 'success'
       && (needs.docs.outputs.tested == 'true'
       || (github.event_name == 'workflow_dispatch' && needs['test-shard'].result == 'success'
       && needs.test.result == 'success' && (needs.docs.outputs.browser != 'true'
       || needs['console-e2e'].result == 'success')))
-    needs: [docs, test-shard, test, console-e2e]
+    needs: [docs, images, test-shard, test, console-e2e]
     runs-on: ubuntu-latest
     permissions:
       actions: write
       contents: read
+      packages: read   # токен задания уходит на сервер по SSH, чтобы скачать образы
     # Дольше серверного срока: опрос занятого замка до 10 минут плюс 40 минут
     # работы на сервере (DEPLOY_DEADLINE_S). При 25 минутах удачная выкладка
     # 30.12.2026 получила cancelled, хотя сервер её закончил.
@@ -835,6 +862,8 @@ jobs:
 
       - name: Trigger restricted deploy
         id: restricted
+        env:
+          GHCR_TOKEN: ${{ github.token }}
         # The SSH key is wired to `command="/usr/local/bin/vera3-deploy"` on
         # the server. Pass the SHA checked by this run and require the exact
         # acknowledgement after the existing service checks.
@@ -852,7 +881,7 @@ jobs:
           deploy() {
             ssh -p "$PORT" -o ServerAliveInterval=30 \
                 -o BatchMode=yes -o ConnectTimeout=15 \
-                root@"$HOST" "$GITHUB_SHA" | tee "$deploy_log" || return $?
+                root@"$HOST" "$GITHUB_SHA" <<< "$GHCR_TOKEN" | tee "$deploy_log" || return $?
             if ! grep -Fxq "deployed-sha: $GITHUB_SHA" "$deploy_log"; then
               echo "::error::Vera did not confirm the tested SHA $GITHUB_SHA"
               return 18
@@ -894,7 +923,7 @@ jobs:
             22) state='новая версия не запускалась, на проде прошлая';;
             15|17) outside='замок выкладки занят или не открывается';;
             19) outside='на сервере нет записи о последней рабочей версии';;
-            24) outside='мало места, не скопировались файлы или не снята копия базы';;
+            24) outside='мало места, не скопировались файлы, не скачались образы или не снята копия базы';;
             255) outside='нет связи с сервером';;
             '') outside='до сервера дело не дошло';;
             21) state='ВОЗВРАТ НЕ УДАЛСЯ, нужен человек';;
@@ -975,7 +1004,7 @@ jobs:
   # узналось это только когда кто-то заметил, что сервер отстал.
   # Секреты: TELEGRAM_BOT_TOKEN_VERA и OWNER_TELEGRAM_ID (без них молча выходит).
   notify:
-    needs: [docs, collect, test-shard, test, console-e2e, deploy]
+    needs: [docs, images, collect, test-shard, test, console-e2e, deploy]
     # cancelled обязателен наравне с failure: при упоре в timeout-minutes
     # GitHub помечает job как cancelled, и условие только на failure пропускало
     # бы ровно тот случай, от которого этот job и написан — «деплой встал, и
