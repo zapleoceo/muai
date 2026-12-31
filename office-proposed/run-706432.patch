@@ -1,0 +1,112 @@
+diff --git a/.github/workflows/deploy.yml b/.github/workflows/deploy.yml
+index ae439fb454515c11868841551c8f8a582c6d86e6..3ac3dca8b0b7fe076dd5d6049fba0aba6e154c4d 100644
+--- a/.github/workflows/deploy.yml
++++ b/.github/workflows/deploy.yml
+@@ -97,6 +97,11 @@ jobs:
+       - uses: actions/checkout@v7
+         with:
+           fetch-depth: 0
++      - name: Refresh exact PR checkout
++        if: github.event_name == 'pull_request'
++        env:
++          CI_PR_NUMBER: ${{ github.event.number }}
++        run: python3 vera3/scripts/ci_pr_checkout.py
+       - name: Record QA checkout
+         if: github.event_name == 'pull_request'
+         id: qa_checkout
+@@ -381,6 +386,12 @@ jobs:
+         packages: ${{ fromJSON(needs.docs.outputs.browser == 'true' && '["test","e2e-packages"]' || '["test"]') }}
+     steps:
+       - uses: actions/checkout@v7
++      - name: Refresh exact PR checkout
++        if: github.event_name == 'pull_request'
++        env:
++          CI_PR_NUMBER: ${{ github.event.number }}
++          CI_PINNED_BASE: ${{ needs.docs.outputs.base }}
++        run: python3 vera3/scripts/ci_pr_checkout.py
+       - uses: ./.github/actions/qa-checkout-proof
+         if: github.event_name == 'pull_request'
+         with:
+@@ -468,6 +479,12 @@ jobs:
+       COVERAGE_CORE: sysmon
+     steps:
+       - uses: actions/checkout@v7
++      - name: Refresh exact PR checkout
++        if: github.event_name == 'pull_request'
++        env:
++          CI_PR_NUMBER: ${{ github.event.number }}
++          CI_PINNED_BASE: ${{ needs.docs.outputs.base }}
++        run: python3 vera3/scripts/ci_pr_checkout.py
+       - uses: ./.github/actions/qa-checkout-proof
+         if: github.event_name == 'pull_request'
+         with:
+@@ -561,6 +578,12 @@ jobs:
+       - uses: actions/checkout@v7
+         with:
+           fetch-depth: 0     # diff-cover сравнивает с базой диффа
++      - name: Refresh exact PR checkout
++        if: github.event_name == 'pull_request'
++        env:
++          CI_PR_NUMBER: ${{ github.event.number }}
++          CI_PINNED_BASE: ${{ needs.docs.outputs.base }}
++        run: python3 vera3/scripts/ci_pr_checkout.py
+       - uses: ./.github/actions/qa-checkout-proof
+         if: github.event_name == 'pull_request'
+         with:
+@@ -640,6 +663,12 @@ jobs:
+     timeout-minutes: 10
+     steps:
+       - uses: actions/checkout@v7
++      - name: Refresh exact PR checkout
++        if: github.event_name == 'pull_request'
++        env:
++          CI_PR_NUMBER: ${{ github.event.number }}
++          CI_PINNED_BASE: ${{ needs.docs.outputs.base }}
++        run: python3 vera3/scripts/ci_pr_checkout.py
+       - uses: ./.github/actions/qa-checkout-proof
+         if: github.event_name == 'pull_request'
+         with:
+@@ -679,6 +708,12 @@ jobs:
+         shard: ${{ fromJSON(needs.docs.outputs.full_browser == 'true' && '[1,2,3,4,5,6,7,8]' || needs.docs.outputs.browser_parts || '[1]') }}
+     steps:
+       - uses: actions/checkout@v7
++      - name: Refresh exact PR checkout
++        if: github.event_name == 'pull_request'
++        env:
++          CI_PR_NUMBER: ${{ github.event.number }}
++          CI_PINNED_BASE: ${{ needs.docs.outputs.base }}
++        run: python3 vera3/scripts/ci_pr_checkout.py
+       - uses: ./.github/actions/qa-checkout-proof
+         if: github.event_name == 'pull_request'
+         with:
+@@ -741,10 +776,17 @@ jobs:
+     timeout-minutes: 3
+     outputs:
+       services: ${{ steps.changed.outputs.services }}
++      base: ${{ needs.docs.outputs.base }}
+     steps:
+       - uses: actions/checkout@v7
+         with:
+           fetch-depth: 0
++      - name: Refresh exact PR checkout
++        if: github.event_name == 'pull_request'
++        env:
++          CI_PR_NUMBER: ${{ github.event.number }}
++          CI_PINNED_BASE: ${{ needs.docs.outputs.base }}
++        run: python3 vera3/scripts/ci_pr_checkout.py
+       - uses: ./.github/actions/qa-checkout-proof
+         if: github.event_name == 'pull_request'
+         with:
+@@ -769,6 +811,12 @@ jobs:
+         service: ${{ fromJSON(needs.image-plan.outputs.services) }}
+     steps:
+       - uses: actions/checkout@v7
++      - name: Refresh exact PR checkout
++        if: github.event_name == 'pull_request'
++        env:
++          CI_PR_NUMBER: ${{ github.event.number }}
++          CI_PINNED_BASE: ${{ needs.image-plan.outputs.base }}
++        run: python3 vera3/scripts/ci_pr_checkout.py
+       - uses: ./.github/actions/qa-checkout-proof
+         if: github.event_name == 'pull_request'
+         with:

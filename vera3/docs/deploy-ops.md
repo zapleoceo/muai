@@ -90,6 +90,13 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    scheduled chain. Changes to their imports, constants, signatures, decorators,
    classes or top-level names still run Chromium. Mixed PM modules such as
    `console/office_pm.py` keep the regular interface checks.
+   Before PR gates, each job fetches master and the PR head independently.
+   The head must still match the event; downstream jobs also require the base
+   pinned by docs. A moved head/base stops the run and requires a fresh run.
+   If GitHub's merge ref has older parents, CI builds a deterministic merge
+   from the fetched parents and runs the normal gates on that checkout.
+   Conflicts stop before tests. Receipts record the actual checkout; this
+   preparation alone does not enable ready reuse or mark skipped jobs as tested.
    Updates of a draft pull request run `docs` and up to 24 affected unit
    test files. Interface changes also run one Chromium job: quick selection
    includes all explicitly changed browser tests and existing mapped screen tests,
