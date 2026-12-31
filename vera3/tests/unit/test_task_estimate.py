@@ -91,6 +91,23 @@ async def test_claim_confirms_the_pm_estimate_or_records_why_it_changed(sqlite_d
     assert (await log())[-1]["data"]["estimate_reason"] == "Дополнительная проверка"
 
 
+async def test_a_card_taken_without_an_estimate_starts_from_the_forecast_of_pm(sqlite_db):
+    from vera_shared.office.pm_estimates import take_estimate
+
+    async with sqlite_db() as db:
+        db.add(RoomTaskRow(**KEY, created_by="dot", status="open",
+                           refs=[{"kind": "source", "ref": "office_pm:est"}]))
+        db.add(ConsoleStudioItemRow(kind="office_pm", id="est",
+                                    body={"project": None, "work_estimate": {"hours": 2.5, "reason": "Тесты"}}))
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, (KEY["room"], KEY["task_id"]))
+        assert await take_estimate(db, row) == {"previous_estimate_hours": None, "estimate_hours": 2.5,
+                                                "estimate_reason": "Тесты", "estimate_source": "pm"}
+        assert row.estimate_hours == 2.5 and await take_estimate(db, row) == {}
+        bare = RoomTaskRow(room="main", task_id="bare", created_by="dot", status="open")
+        assert await take_estimate(db, bare) == {} and bare.estimate_hours is None
+
+
 async def test_progress_requires_a_reason_only_to_increase_the_remaining_pm_estimate(sqlite_db):
     async with sqlite_db() as db:
         db.add(RoomTaskRow(**KEY, created_by="dot", status="open",

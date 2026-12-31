@@ -171,6 +171,16 @@ def test_rules_name_only_real_short_tool_parameters_and_do_not_teach_open_as_wai
     assert "wait_seconds" in text and "wait_reason" in text and "wait_ci" in text
 
 
+def test_rules_require_an_estimate_in_the_first_turn():
+    from vera_mcp import office_rules
+
+    text = office_rules.snapshot()["text"]
+    assert office_rules.VERSION >= 26
+    rule = text.split("Взял карточку: первым же ходом запиши оценку", 1)[1].split("\n", 1)[0]
+    assert "не времени человека" in rule and "task_update (remaining_hours)" in rule
+    assert "обновляй остаток в каждом отчёте" in rule and "estimate_reason" in rule
+
+
 def test_reserve_preserves_recovery_order_and_live_leases():
     from vera_mcp import office_rules
 

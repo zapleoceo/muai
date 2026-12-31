@@ -13,7 +13,7 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.auto_release import cards, hand_in
 from vera_shared.office.executors import broker_pr, broker_runs
 from vera_shared.office.executors.broker_returns import pickup_returns
-from vera_shared.office.executors.broker_updates import CardUpdates
+from vera_shared.office.executors.broker_updates import GREW, CardUpdates
 from vera_shared.room.task_errors import StaleLease
 from vera_shared.room.task_steps import steps_count
 
@@ -107,6 +107,42 @@ async def test_only_own_card_and_valid_steps(sqlite_db, pickup):  # noqa: F811
                                   {"steps": [{"text": "fake", "ref": "fake"}]}, {"submit": "open"})):
         updates.receive(seq, {"update": fields})
     assert not updates.pending
+
+
+async def _estimates(db):
+    async with db() as s:
+        rows = await s.scalars(select(Event).where(Event.task_id == "t1").order_by(Event.id))
+        return [(e.data.get("previous_estimate_hours"), e.data["estimate_hours"], e.data.get("estimate_reason"))
+                for e in rows if "estimate_hours" in (e.data or {})]
+
+
+async def test_estimate_and_what_is_left_reach_the_card(sqlite_db, pickup):  # noqa: F811
+    ex, broker = await _start(sqlite_db)
+    # Брокер без этих полей событие не передаёт, с ними передаёт ту же строку второй раз.
+    broker.emit(101, "message.delta", text='OFFICE {"remaining_hours":1.5}')
+    broker.emit(101, "office.update", update={"remaining_hours": 1.5})
+    await ex.pump()
+    (run,) = ex.runs.values()
+    assert (await _card(sqlite_db)).estimate_hours == 1.5 and not run.updates.reported
+    broker.emit(101, "office.update", update={"progress": "Первый шаг готов.", "remaining_hours": 1})
+    broker.emit(101, "message.delta", text='OFFICE {"remaining_hours":3}')
+    await ex.pump()
+    row = await _card(sqlite_db)
+    assert row.estimate_hours == 3 and row.last_progress_text == "Первый шаг готов."
+    assert await _estimates(sqlite_db) == [(None, 1.5, None), (1.5, 1, None), (1, 3, GREW)]
+
+
+async def test_only_a_plain_estimate_is_read_from_the_text_of_the_model():
+    updates = CardUpdates()
+    for seq, fields in enumerate(({"remaining_hours": 0}, {"remaining_hours": True}, {"remaining_hours": "2"},
+                                  {"remaining_hours": 10_001}, {"estimate_reason": "Без числа"})):
+        updates.receive(seq, {"update": fields})
+    for seq, text in enumerate(('OFFICE {"remaining_hours":2,"progress":"Готово"}', 'OFFICE {"steps":["План"]}',
+                                "remaining_hours 2", 'OFFICE {"remaining_hours":', "OFFICE [2]", None), start=10):
+        updates.said(seq, text)
+    assert not updates.pending
+    updates.said(20, ' OFFICE {"remaining_hours":2,"estimate_reason":"Нашёлся второй экран"} ')
+    assert updates.pending[20]["remaining_hours"] == 2 and updates.pending[20]["estimate_reason"]
 
 
 async def test_replay_keeps_checked_steps_and_single_report(sqlite_db, pickup):  # noqa: F811
