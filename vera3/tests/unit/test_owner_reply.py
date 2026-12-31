@@ -171,14 +171,15 @@ async def test_reply_never_suppresses_a_real_security_alarm(monkeypatch) -> None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("noise", ["message", "chat"])
+@pytest.mark.parametrize("noise", ["message", "chat", "telegram_slot", "thread_id", "message_thread_id"])
 async def test_unrelated_messages_do_not_evict_confirmed_reply(
     sqlite_db, noise: str,
 ) -> None:
     await seed(sqlite_db)
     reply = outgoing()
     now = utc_naive_now()
-    noise_meta = {"reply_to_msg_id": 9999} if noise == "message" else {"chat_id": 201}
+    noise_meta = {"reply_to_msg_id": 9999} if noise == "message" else {
+        "chat_id" if noise == "chat" else noise: 201}
     await add(sqlite_db, *(event(
         ident, account=reply["account"], nature="my_intent",
         meta={**reply["meta"], "msg_id": ident + 1000,
