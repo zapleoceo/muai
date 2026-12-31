@@ -1,9 +1,10 @@
-"""The hub entry that returns a session with rights to its one keeper without a handle or a key.
+"""The hub entries that return a session with rights to its one keeper without a handle or a key.
 
 A chat without a closed store loses its handle with every new runtime, and the name of a session with
 rights is never freed by itself. The proof here is the login the owner approved for one dedicated agent
-of the hub, never a name the caller writes. `ROOM_ROOT_SEAT` is `agent:principal:session`; empty means
-that the entry does not exist. Only a call the hub delegated counts: the same name behind any other
+of the hub, never a name the caller writes. `ROOM_ROOT_SEAT` lists `agent:principal:session` entries
+separated by commas, one per keeper; empty means that no entry exists. The entries are independent: each
+agent returns only its own session. Only a call the hub delegated counts: the same name behind any other
 token is an ordinary client."""
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ log = logging.getLogger(__name__)
 
 ROOT_SEAT_SCOPE_KEY = "mcp_root_seat"
 MAX_SESSION = 128
+MAX_SEATS = 4
 _NAME = re.compile(r"[a-z][a-z0-9_-]{1,31}")
 
 
@@ -30,27 +32,38 @@ class RootSeat:
     session: str
 
 
-def root_seat() -> RootSeat | None:
-    """The configured entry. A damaged value closes it and is named in the log once per read."""
-    raw = flags.text("ROOM_ROOT_SEAT").strip()
-    if not raw:
-        return None
-    agent, _, rest = raw.partition(":")
+def _parse(entry: str) -> RootSeat | None:
+    agent, _, rest = entry.partition(":")
     principal, _, session = rest.partition(":")
     agent, principal, session = agent.strip(), principal.strip(), session.strip()
     if (not _NAME.fullmatch(agent) or not _NAME.fullmatch(principal) or agent == principal
             or not 0 < len(session) <= MAX_SESSION):
-        log.error("ROOM_ROOT_SEAT is invalid: the root entry stays closed")
         return None
     return RootSeat(agent, principal, session)
+
+
+def root_seats() -> tuple[RootSeat, ...]:
+    """The configured entries. One damaged or ambiguous entry closes them all and is named in the log."""
+    raw = flags.text("ROOM_ROOT_SEAT").strip()
+    if not raw:
+        return ()
+    seats = [_parse(entry) for entry in raw.split(",")]
+    found = [seat for seat in seats if seat is not None]
+    agents = {seat.agent for seat in found}
+    kept = {(seat.principal, seat.session.casefold()) for seat in found}
+    # An agent keeps one session, a session has one keeper, and an account is never somebody's keeper.
+    if (len(found) != len(seats) or len(seats) > MAX_SEATS or len(agents) != len(found)
+            or len(kept) != len(found) or agents & {seat.principal for seat in found}):
+        log.error("ROOM_ROOT_SEAT is invalid: the root entries stay closed")
+        return ()
+    return tuple(found)
 
 
 def seat_of(service: str, client: str) -> RootSeat | None:
     """The seat of a call: `service` is the token's name, `client` the name the hub delegated."""
     if client == service:
         return None
-    seat = root_seat()
-    return seat if seat is not None and seat.agent == client else None
+    return next((seat for seat in root_seats() if seat.agent == client), None)
 
 
 def attested_session_of(ctx: Any) -> str | None:

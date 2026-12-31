@@ -183,6 +183,17 @@ def oauth_client_of(ctx: Any) -> str | None:
     return request.scope.get(OAUTH_CLIENT_SCOPE_KEY) if request is not None else None
 
 
+def _seated(service: str, headers: list[tuple[bytes, bytes]], scope: Scope) -> str:
+    """The client name of a call. The dedicated agent of the hub is the keeper of one session: in the room,
+    the memory and the Pult it works as that account, and the scope carries the session it keeps."""
+    name = delegated_client(service, headers)
+    seat = seat_of(service, name)
+    if seat is None:
+        return name
+    scope[ROOT_SEAT_SCOPE_KEY] = seat.session
+    return seat.principal
+
+
 MEMORY_PATH = "/mcp/memory"
 OAUTH_PATHS = frozenset({
     "/.well-known/oauth-authorization-server",
@@ -275,15 +286,10 @@ class BearerAuthMiddleware:
         # если env сменили на лету — побеждает узкий мир комнаты, не личная память.
         headers = scope.get("headers", [])
         if room_client is not None:
-            name = delegated_client(room_client, headers)
-            # The dedicated agent of the hub is the keeper of one session: it works as that account.
-            seat = seat_of(room_client, name)
-            if seat is not None:
-                name, scope[ROOT_SEAT_SCOPE_KEY] = seat.principal, seat.session
-            scope[CLIENT_SCOPE_KEY] = name
+            scope[CLIENT_SCOPE_KEY] = _seated(room_client, headers, scope)
             scope[REALM_SCOPE_KEY] = ROOM_REALM
         else:
-            scope[CLIENT_SCOPE_KEY] = delegated_client(client or DEFAULT_CLIENT, headers)
+            scope[CLIENT_SCOPE_KEY] = _seated(client or DEFAULT_CLIENT, headers, scope)
             scope[REALM_SCOPE_KEY] = VERA_REALM
         # Род автора — свойство токена, не имени: его читает record_event (room/source_kind).
         with writing_as(kind):
@@ -422,7 +428,7 @@ class BearerAuthMiddleware:
             await JSONResponse({"error": "unauthorized"}, status_code=401,
                                headers={"WWW-Authenticate": challenge})(scope, receive, send)
             return
-        scope[CLIENT_SCOPE_KEY] = delegated_client(client, scope.get("headers", []))
+        scope[CLIENT_SCOPE_KEY] = _seated(client, scope.get("headers", []), scope)
         scope = {**scope, "path": "/mcp", "raw_path": b"/mcp"}
         scope[REALM_SCOPE_KEY] = VERA_REALM
         await self.app(scope, receive, send)
