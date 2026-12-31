@@ -173,10 +173,14 @@ async def test_server_load_charts(served, chromium, snapshot, width, dark):
 
     await shot("day")
     await browser.shot(page, f"server-load-{name}-page")
+    await page.get_by_role("button", name="Ответить").first.wait_for()  # the question above moves the widget down
     await cpu.hover()
     tip = page.get_by_role("tooltip")
     await expect(tip).to_contain_text("Самое занятое ядро")
     await shot("hover")
+    async with browser.answers(page, ["server-load"]):
+        await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    await expect(tip).to_be_visible()  # a refresh keeps the tooltip
     await page.mouse.move(0, 0)
     await expect(tip).to_be_hidden()
     await cpu.focus()

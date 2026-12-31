@@ -193,13 +193,13 @@ function segments(values) {
 }
 
 /**
- * Линии по времени. Узел постоянный: `set(spec)` перерисовывает его, не теряя фокус.
+ * Линии по времени. Узел постоянный: `set(spec)` перерисовывает его, не теряя фокус и открытую подсказку.
  * spec: {start, step (с), series: [{label, color, values: (number|null)[]}], max, axis: (v) => string,
  *        format: (v) => string, tick: (ms) => string, head: (ms) => string, height?}
  */
 export function lines(caption) {
   const host = h("div", { class: "chart chart-lines", role: "slider", tabIndex: 0, "aria-label": caption });
-  let spec = null; let width = 0; let cursor = null; let marker; let x;
+  let spec = null; let width = 0; let cursor = null; let pointer = []; let marker; let x;
 
   function draw() {
     if (!spec || !width) return;
@@ -236,8 +236,8 @@ export function lines(caption) {
     host.replaceChildren(svg);
     host.setAttribute("aria-valuemin", 0);
     host.setAttribute("aria-valuemax", n - 1);
-    describe(cursor ?? n - 1);
-    if (cursor !== null) hide();
+    if (cursor === null) describe(n - 1);
+    else show(cursor, ...pointer);
   }
 
   const rows = (i) => spec.series.map((s) => [s.color, s.label, s.values[i] === null ? "нет данных" : spec.format(s.values[i])]);
@@ -247,6 +247,7 @@ export function lines(caption) {
     host.setAttribute("aria-valuetext", [head(i), ...rows(i).map(([, label, value]) => `${label} ${value}`)].join(", "));
   }
   function show(i, clientX, clientY) {
+    pointer = [clientX, clientY];
     cursor = Math.max(0, Math.min(spec.series[0].values.length - 1, i));
     marker.setAttribute("x1", x(cursor));
     marker.setAttribute("x2", x(cursor));
