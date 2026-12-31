@@ -36,4 +36,4 @@ async def deployed_pulls(db: AsyncSession, room: str, task_ids: set[str]) -> set
         Event.agent == NAME, Event.source_kind == SERVICE, data["action"].as_string() == ACTION,
         data["step"].as_string() == DEPLOYED, data["merge"].as_string().is_not(None),
     ))
-    return {(task_id, repo, pr) for task_id, repo, pr in rows}
+    return set(rows.tuples())
