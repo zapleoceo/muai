@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from ci_docker_services import ROOT, SERVICE_DIR, _changed_paths, _selected_serv
 
 IMAGE = os.environ.get("IMAGE", "ghcr.io/zapleoceo/muai")
 ANCESTORS = 20
+PAUSES_S = (5, 15)  # the registry sometimes refuses a single push: 400 on 2026-12-31
 
 
 def _ref(service: str, sha: str) -> str:
@@ -63,18 +65,28 @@ def bake_file(head: str, base: str | None, services: set[str]) -> dict[str, obje
     }
 
 
+def _push(command: list[str], **options) -> None:
+    """Pushing the same tag again is safe, so one refusal must not cancel the release."""
+    for pause in PAUSES_S:
+        if subprocess.run(command, **options).returncode == 0:
+            return
+        print(f"Push failed, again in {pause} s", flush=True)
+        time.sleep(pause)
+    subprocess.run(command, check=True, **options)
+
+
 def _build(plan: dict[str, object]) -> None:
     with tempfile.TemporaryDirectory() as folder:
         file = Path(folder) / "docker-bake.json"
         file.write_text(json.dumps(plan), encoding="utf-8")
-        subprocess.run(["docker", "buildx", "bake", "--file", str(file), "--push"], cwd=ROOT, check=True,
-                       env={**os.environ, "BUILDX_NO_DEFAULT_ATTESTATIONS": "1"})
+        _push(["docker", "buildx", "bake", "--file", str(file), "--push"], cwd=ROOT,
+              env={**os.environ, "BUILDX_NO_DEFAULT_ATTESTATIONS": "1"})
 
 
 def _retag(service: str, base: str, head: str) -> None:
     # Without prefer-index=false the copy gets a new digest and its container would restart.
-    subprocess.run(["docker", "buildx", "imagetools", "create", "--prefer-index=false",
-                    "--tag", _ref(service, head), _ref(service, base)], check=True)
+    _push(["docker", "buildx", "imagetools", "create", "--prefer-index=false",
+           "--tag", _ref(service, head), _ref(service, base)])
 
 
 def main() -> None:

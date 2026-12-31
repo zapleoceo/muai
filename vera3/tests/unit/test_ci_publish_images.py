@@ -1,7 +1,9 @@
 """Every release commit gets a complete set of images, only the changed ones are built."""
 from __future__ import annotations
 
+import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -63,3 +65,20 @@ def test_failed_images_block_the_release():
     assert "github.event_name != 'pull_request'" in images["if"]
     assert "images" in deploy["needs"] and "needs.images.result == 'success'" in deploy["if"]
     assert "images" in notify["needs"]
+
+
+@pytest.mark.parametrize(("codes", "fails"), [([0], False), ([1, 0], False), ([1, 1, 1], True)])
+def test_one_refused_push_does_not_cancel_the_release(monkeypatch, codes, fails):
+    left = list(codes)
+
+    def run(command, check=False, **_):
+        code = left.pop(0)
+        if check and code:
+            raise subprocess.CalledProcessError(code, command)
+        return subprocess.CompletedProcess(command, code)
+
+    monkeypatch.setattr(publish.subprocess, "run", run)
+    monkeypatch.setattr(publish.time, "sleep", lambda _: None)
+    with pytest.raises(subprocess.CalledProcessError) if fails else nullcontext():
+        publish._retag("bot", "old", "head")
+    assert not left
