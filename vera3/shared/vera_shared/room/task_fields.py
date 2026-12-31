@@ -20,6 +20,16 @@ def validate_project(project: str) -> str:
     return project
 
 
+#: Метка места, а не репозитория: исполнителей у неё нет, и карточка ждала бы вечно. Инфраструктура сервера
+#: живёт в репозитории muai (infra, scripts), туда её карточки и идут.
+_REPOSITORY = {"hetzner": "muai", "contabo": "muai", "server": "muai"}
+
+
+def repository_project(project: str) -> str:
+    """Проект новой карточки равен репозиторию, где её сделают."""
+    return _REPOSITORY.get(project.casefold(), project)
+
+
 def clean_responsible(value: str | None) -> str | None:
     """Метка ответственного: strip, ≤128; пустая = None (поле не меняется)."""
     text = (value or "").strip()
@@ -105,7 +115,7 @@ def validate_open_fields(task_id: str, *, project: str | None, priority: int | N
     if next_action is not None and len(next_action) > MAX_TEXT_CHARS:
         raise ValueError(f"next_action must be at most {MAX_TEXT_CHARS} chars")
     checked = {
-        "project": validate_project(project) if project is not None else None,
+        "project": repository_project(validate_project(project)) if project is not None else None,
         "priority": priority, "auto_pickup": auto_pickup, "next_action": next_action,
         "depends_on": (validate_depends_on(task_id, depends_on)
                        if depends_on is not None else None),
