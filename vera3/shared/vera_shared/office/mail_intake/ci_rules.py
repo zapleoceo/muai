@@ -30,7 +30,16 @@ def skip_reason(run: RunFacts, newest: RunFacts | None) -> str | None:
 
 
 def ci_key(run: RunFacts) -> str:
+    return f"{legacy_key(run)}:{run.head_sha}"
+
+
+def legacy_key(run: RunFacts) -> str:
     return f"ci:{run.repo}:{run.run_id}:{run.run_attempt}"
+
+
+def parse_key(key: str) -> tuple[str, int, int, str | None] | None:
+    match = re.fullmatch(r"ci:([a-z0-9_.-]+/[a-z0-9_.-]+):([1-9]\d{0,18}):([1-9]\d{0,8})(?::([0-9a-f]{40}))?", key)
+    return (match[1], int(match[2]), int(match[3]), match[4]) if match else None
 
 
 def verified_targets(repo: str, run_id: int, attempt: int, sha: str, prs: Iterable[int]) -> set[str]:

@@ -69,6 +69,9 @@ def enabled() -> bool:
 
 
 def _start(ident: int) -> asyncio.Task:
+    existing = next((task for task in _running if task.get_name() == str(ident)), None)
+    if existing is not None:
+        return existing
     task = asyncio.create_task(_mark(ident), name=str(ident))
     _running.add(task)
     task.add_done_callback(_running.discard)

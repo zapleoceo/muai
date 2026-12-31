@@ -80,29 +80,12 @@ def _matching_run(body: dict, failed: Failure, branch: str, sha: str) -> gh.RunF
     return None
 
 
-async def _ordinary_jobs(http: httpx.AsyncClient, failed: Failure) -> bool:
-    # The event only records the first five failed jobs. Inspect the whole original attempt.
-    body = await gh.get(http, f"/repos/{failed.repo}/actions/runs/{failed.run_id}/attempts/"
-                              f"{failed.attempt}/jobs", {"per_page": 100})
-    jobs = body.get("jobs") if isinstance(body, dict) else None
-    if not (isinstance(jobs, list) and jobs and type(body.get("total_count")) is int
-            and len(jobs) == body["total_count"]):
-        return False
-    seen: set[int] = set()
-    failures = []
-    for job in jobs:
-        if not (isinstance(job, dict) and type(job.get("id")) is int and job["id"] > 0
-                and job["id"] not in seen and type(job.get("run_id")) is int
-                and type(job.get("run_attempt")) is int and job["run_id"] == failed.run_id
-                and job["run_attempt"] == failed.attempt and job.get("head_sha") == failed.sha
-                and isinstance(job.get("name"), str) and job["name"].strip() and job.get("conclusion")):
-            return False
-        seen.add(job["id"])
-        if "deploy" in job["name"].casefold() and job["conclusion"] != "skipped":
-            return False
-        if job["conclusion"] in gh.FAILED:
-            failures.append(job["name"][:120])
-    return tuple(failures[:gh.MAX_JOBS]) == failed.jobs
+async def _ordinary_jobs(http: httpx.AsyncClient, run: gh.RunFacts, failed: Failure) -> gh.AttemptJobs | None:
+    jobs = await gh.attempt_jobs(http, run)
+    if (not jobs.complete or jobs.summary()[0] != failed.jobs
+            or any("deploy" in job["name"].casefold() and job["conclusion"] != "skipped" for job in jobs.rows)):
+        return None
+    return jobs
 
 
 async def verify(http: httpx.AsyncClient, failed: Failure, pull: dict) -> Green | None:
@@ -116,7 +99,8 @@ async def verify(http: httpx.AsyncClient, failed: Failure, pull: dict) -> Green 
             and old.conclusion in gh.FAILED and old.run_number
             and ci_rules.task_id_for(old, (failed.pr,)) == failed.task_id):
         return None
-    if not await _ordinary_jobs(http, failed):
+    source_jobs = await _ordinary_jobs(http, old, failed)
+    if source_jobs is None:
         return None
     # Do not filter out a pending or red run that supersedes a successful one.
     page = await gh.get(http, f"{actions}/workflows/{failed.workflow}/runs", {"branch": branch, "per_page": 1})
@@ -128,7 +112,8 @@ async def verify(http: httpx.AsyncClient, failed: Failure, pull: dict) -> Green 
     if not (new and new.conclusion == "success"
             and new.path == old.path and new.run_id > old.run_id
             and new.run_number and new.run_number > old.run_number
-            and _matching_run(await gh.get(http, f"{actions}/runs/{new.run_id}"), failed, branch, sha) == new):
+            and _matching_run(await gh.get(http, f"{actions}/runs/{new.run_id}"), failed, branch, sha) == new
+            and await gh.covers_jobs(http, new, source_jobs)):
         return None
     fresh = await gh.get(http, f"/repos/{failed.repo}/pulls/{failed.pr}")
     if _head(fresh, failed) != head:

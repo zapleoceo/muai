@@ -97,7 +97,7 @@ def test_refs_match_pr_run_and_commit_in_any_spelling():
 
 def test_names_and_holder():
     now = utc_naive_now()
-    assert ci_key(run()) == "ci:zapleoceo/muai:49178270406:1"
+    assert ci_key(run()) == f"ci:zapleoceo/muai:49178270406:1:{SHA}"
     assert task_id_for(run(), (191,)) == "ci-muai-pr191-49178270406"
     assert task_id_for(run(head_branch="Master"), ()) == "ci-muai-master-49178270406"
     assert (project_of("zapleoceo/muai"), project_of("zapleoceo/other")) == ("Vera", "other")

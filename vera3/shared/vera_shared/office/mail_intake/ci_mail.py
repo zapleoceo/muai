@@ -22,6 +22,7 @@ _RUN_URL = re.compile(
 class CiMail:
     repo: str
     run_id: int
+    attempt: int | None = None
 
 
 def failure_repo(sender: str | None, subject: str | None) -> str | None:
@@ -47,5 +48,8 @@ def run_links(text: str) -> set[tuple[str, int, int | None]]:
 
 def run_from_text(repo: str, text: str) -> CiMail | None:
     """Ссылка должна вести на прогон того же репозитория, что в теме."""
-    run = next((m for m in _RUN_URL.finditer(text) if m["repo"].lower() == repo), None)
-    return None if run is None else CiMail(repo=repo, run_id=int(run["run"]))
+    matches = {(run, attempt) for name, run, attempt in run_links(text) if name == repo}
+    runs, attempts = {run for run, _ in matches}, {attempt for _, attempt in matches if attempt is not None}
+    if len(runs) != 1 or len(attempts) > 1:
+        return None
+    return CiMail(repo, runs.pop(), next(iter(attempts), None))

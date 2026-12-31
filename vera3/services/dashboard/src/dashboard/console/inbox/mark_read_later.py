@@ -70,7 +70,8 @@ async def _ready(letters: dict[int, Signal]) -> list[int]:
                 Task.room == ROOM, Task.task_id.in_(set(dependencies.values()))))
             assigned = {source.task_id for source in source_cards if taken(source)}
             held.update(ident for ident, dep in dependencies.items() if dep in assigned)
-    return [ident for ident, item in letters.items() if held.issuperset(item.task_ids)]
+    return [ident for ident, item in letters.items()
+            if item.reason in NOTHING_TO_DO or held.issuperset(item.task_ids)]
 
 
 async def ask_later() -> None:

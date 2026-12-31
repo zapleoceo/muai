@@ -21,7 +21,7 @@ from vera_shared.room.task_open import open_task
 from vera_shared.timeutil import utc_naive_now
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from office_mail_fake import MAILBOX, PR_URL, REPO, FakeGithub, add_mail, run_body
+from office_mail_fake import MAILBOX, PR_URL, REPO, SHA, FakeGithub, add_mail, run_body
 
 pytestmark = pytest.mark.asyncio
 
@@ -71,7 +71,7 @@ async def test_one_wake_for_two_mails_and_telegram_then_new_attempt(sqlite_db, m
     await settle(first, second, 99)
     for n in [first, second, 99]:
         receipt = await st.find(repo.RECEIPT, str(n))
-        assert receipt["ci_key"] == f"ci:{REPO}:19:1"
+        assert receipt["ci_key"] == f"ci:{REPO}:19:1:{SHA}"
         assert receipt["task_ids"] == ["active-pr"]
     data = await feed.inbox("gmail", "action", "", "")
     assert len(data["items"]) == 2 and all(m["task"]["holder"] == "local" for m in data["items"])
@@ -82,8 +82,8 @@ async def test_one_wake_for_two_mails_and_telegram_then_new_attempt(sqlite_db, m
     third = await mail(sqlite_db, "three")
     assert (await ci_service.run_once(gh.transport()))["notified"] == 1
     await settle(third)
-    assert (await st.find(repo.RECEIPT, str(third)))["ci_key"] == f"ci:{REPO}:19:2"
-    assert (await st.find(repo.RECEIPT, str(first)))["ci_key"] == f"ci:{REPO}:19:1"
+    assert (await st.find(repo.RECEIPT, str(third)))["ci_key"] == f"ci:{REPO}:19:2:{SHA}"
+    assert (await st.find(repo.RECEIPT, str(first)))["ci_key"] == f"ci:{REPO}:19:1:{SHA}"
     async with sqlite_db() as s:
         assert (await s.scalars(select(RoomTaskRow))).one().task_id == "active-pr"
         assert len(list(await s.scalars(select(RoomMessageRow)))) == 2
