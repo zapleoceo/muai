@@ -37,6 +37,7 @@ from vera_shared.office.executors.broker_reservations import UNGATED, Admission,
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.executors.broker_run_state import LeaseHolder
 from vera_shared.office.full_brief import whole_step
+from vera_shared.office.pm_estimates import take_estimate
 from vera_shared.office.ports.executor import NotAllowed
 from vera_shared.office.ports.executor_directory import ProjectAccess
 from vera_shared.office.registry import registry_repo
@@ -150,9 +151,10 @@ async def _take(room: str, task_id: str, who: LeaseHolder, free: frozenset[str],
         verify = await delivered.before_pickup(s, task, now)
         apply_claim(task, agent=who.principal, now=now, lease_seconds=ACCEPT_LEASE_S,
                     session=None, account=None, identity=ident)
+        estimated = await take_estimate(s, task)  # the run then reports what is left of it
         await record_event(s, room=room, task_id=task_id, kind="claimed", agent=who.principal,
                            fencing_token=task.fencing_token,
-                           data={"via": "next", "instance_id": ident.instance_id, **verify,
+                           data={"via": "next", "instance_id": ident.instance_id, **verify, **estimated,
                                  **({CLAIMED_MODEL: model} if model else {})})
         picked = OfferedTask("", 0, room, task_id, task.project, task.title, task.note,
                              await whole_step(s, room, task_id, task.next_action), steps=tuple(task.steps or ()))

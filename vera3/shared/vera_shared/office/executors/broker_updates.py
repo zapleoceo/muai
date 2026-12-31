@@ -24,7 +24,12 @@ if TYPE_CHECKING:
     from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
 
 log = logging.getLogger(__name__)
-_FIELDS = {"progress", "steps", "step_done", "result", "submit"}
+#: оценка своей работы: остаток в часах и причина его роста
+_ESTIMATE = {"remaining_hours", "estimate_reason"}
+_FIELDS = {"progress", "steps", "step_done", "result", "submit"} | _ESTIMATE
+_PREFIX = "OFFICE "
+_MAX_MESSAGE = 4000
+GREW = "Исполнитель уточнил остаток по ходу работы."
 
 
 def _text(value: Any) -> str:
