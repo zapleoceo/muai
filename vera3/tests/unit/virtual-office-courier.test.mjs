@@ -27,7 +27,7 @@ globalThis.matchMedia=()=>({get matches(){return reduced;},addEventListener(){},
 const {officeCourier}=await import("../../services/dashboard/src/dashboard/console/static/js/shell/virtual-office-courier.js");
 const tick=()=>{const pending=[...frames.values()];frames.clear();for(const fn of pending)fn();};
 
-function setup() {
+function setup(scale=1) {
   const seats=new Map(),trays=new Map(),now=Date.now(),poses=[];
   for(const [index,id] of [..."abcdefghij"].entries()) {
     const seat=new Element("article");seat.box=rect(50+(index%2)*450,30+Math.floor(index/2)*180,200,100);
@@ -42,6 +42,11 @@ function setup() {
     const [,seat,kind]=selector.match(/data-seat="([^"]+)".*data-tray="([^"]+)"/);return trays.get(seat+":"+kind);
   }};
   const mail=officeCourier(scene,{onPose:(...args)=>poses.push(args)});
+  mail.layer.offsetWidth=1000;
+  mail.layer.box=rect(0,0,1000*scale,1000*scale);
+  for(const node of [...seats.values(),...trays.values()]) {
+    const r=node.box;node.box=rect(r.left*scale,r.top*scale,r.width*scale,r.height*scale);
+  }
   const offer=(n,from,to,extra={})=>({id:"event-"+n,offer_id:"offer-"+n,task_id:"D-"+n,
     room:"demo",task_number:47,kind:"offered",active:true,at:new Date(now).toISOString(),from,to,...extra});
   const pairs=[offer(1,"a","b"),offer(2,"d","c"),offer(3,"e","f"),offer(4,"h","g"),offer(5,"i","j")];
@@ -104,4 +109,21 @@ test("baseline, revoked numbers, reduced motion and destruction do not replay ma
     s.mail.stop();reduced=true;s.send([]);s.send(s.pairs);assert.equal(s.packets().length,0);
     reduced=false;s.mail.destroy();s.send([]);s.send(s.pairs);assert.equal(s.packets().length,0);
   } finally {reduced=false;s.mail.destroy();}
+});
+
+
+test("scaled couriers retain the same four legal tracks and cancel on scale change",()=>{
+  let baseline;
+  for(const scale of [.25,.5,1,2]) {
+    const s=setup(scale);
+    try {
+      s.send([]);s.send(s.pairs);
+      assert.equal(s.packets().length,4);
+      const paths=s.packets().map(packet=>packet.children[1].style.offsetPath);
+      baseline??=paths;assert.deepEqual(paths,baseline);
+      s.mail.layer.box=rect(0,0,1000*scale*1.1,1000*scale*1.1);
+      tick();assert.equal(s.packets().length,0);
+      s.send(s.pairs);assert.equal(s.packets().length,0);
+    } finally {s.mail.destroy();}
+  }
 });
