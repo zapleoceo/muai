@@ -1,4 +1,6 @@
 """Почта студии в Chromium. Координаты берём с реальных элементов во время движения."""
+from __future__ import annotations
+
 from urllib.parse import urlsplit
 
 import pytest
@@ -196,3 +198,27 @@ async def test_office_motion_does_not_repeat_public_mail(studio):
       return {first,second,sheets};
     }""")
     assert result == {"first": ["№47", 0], "second": ["№47", 0], "sheets": ["Второе дело", "Вопрос"]}
+
+
+@pytest.mark.parametrize("width", [375, 768, 1280, 1440])
+async def test_opposing_ports_take_shortest_route_after_responsive_layout(studio, width):
+    await studio.set_viewport_size({"width": width, "height": 900})
+    await studio.evaluate("""() => {
+      document.querySelector('main').style.width = (innerWidth - 66) + 'px';
+      document.querySelector('section').style.gridTemplateColumns = 'repeat(2,minmax(0,1fr))';
+      send([]);
+      send([{...offer,to:'b'}]);
+      seek(.2);
+    }""")
+    result = await studio.evaluate("""() => {
+      const rail=document.querySelector('.vo-mail-track path');
+      const a=document.querySelector('[data-seat=a] [data-tray=out]').getBoundingClientRect();
+      const b=document.querySelector('[data-seat=b] [data-tray=in]').getBoundingClientRect();
+      return {length:rail.getTotalLength(),direct:Math.abs((b.left+b.right-a.left-a.right)/2)};
+    }""")
+    assert result["length"] == pytest.approx(result["direct"], abs=0.2)
+    assert await studio.evaluate("seek(1)") == await center(studio, "b", "in")
+    await studio.evaluate("finish()")
+    await studio.wait_for_function("!folder()")
+    await studio.evaluate("send([{...offer,id:'back',offer_id:'back',from:'b',to:'a'}]); seek(.2)")
+    assert await studio.evaluate("seek(1)") == await center(studio, "a", "in")
