@@ -151,7 +151,7 @@ async def overview(desk: bool = False) -> Overview:
     return await _snapshot[desk].get(lambda: _build_overview(desk))
 
 
-async def _nothing(*_: Any) -> list[Any]:
+async def _nothing() -> list[Any]:
     return []
 
 
@@ -163,14 +163,14 @@ async def _build_overview(desk: bool) -> Overview:
     gate = asyncio.Semaphore(READ_CONCURRENCY)
     (created, done, seen, kinds, registered, pairs, (book, busy), sessions, receipts,
      (live, environments, assigned_rows, waiting), models) = await asyncio.gather(
-        _read(gate, _nothing if desk else overview_repo.created_since, day), _read(gate, overview_repo.done_since, week),
+        _nothing() if desk else _read(gate, overview_repo.created_since, day), _read(gate, overview_repo.done_since, week),
         _read(gate, overview_repo.last_seen, week),
         _read(gate, overview_repo.writer_kinds, now - KIND_WINDOW),
         _registered(gate, now, desk),
-        _read(gate, _nothing if desk else repo.created_and_first_claim, now - timedelta(days=SLA_DAYS)),
+        _nothing() if desk else _read(gate, repo.created_and_first_claim, now - timedelta(days=SLA_DAYS)),
         _read(gate, overview_name_data, now), _read(gate, overview_repo.current_sessions),
         _read(gate, role_activity, now), _tasks(gate, now),
-        _read(gate, session_models if desk else _nothing, now))
+        _read(gate, session_models, now) if desk else _nothing())
     leases = [(actor(r.lease_holder, r.holder_session),
                ActiveTask(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),
                           brief=overview_repo.task_brief(r),
