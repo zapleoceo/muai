@@ -20,21 +20,24 @@ from vera_shared.inbox.read_policy import (
     work_source,
 )
 from vera_shared.ingest.event_text import describe, parse_content
+from vera_shared.office.mail_intake import trust
+from vera_shared.office.mail_intake.ci_mail import failure_repo
 from vera_shared.room import privacy
 
 from dashboard.console import whatsapp
-from dashboard.console.inbox import mail_parts
+from dashboard.console.inbox import ci_journal, mail_parts
 
 _MISSING = "Сообщение недоступно"
 _UNAVAILABLE = "Не удалось получить вложения из источника"
 
 
-async def _event(request: Request, event_id: int) -> Row:
+async def _event(request: Request, event_id: int, *, proof_only: bool = False) -> Row:
     if request.headers.get("sec-fetch-site") not in (None, "same-origin", "none"):
         raise HTTPException(403, _MISSING)
     if not 0 < event_id < 2**63:
         raise HTTPException(404, _MISSING)
-    rows = await repo.events(ident=event_id, sources=CHANNELS + SYSTEM, detail=True)
+    rows = await repo.events(ident=event_id, sources=("gmail",) if proof_only else CHANNELS + SYSTEM,
+                             detail=not proof_only, text=not proof_only)
     # A decided input stays readable whatever its text names: an alarm about IT STEP links to it.
     if (not rows or not visible(rows[0]) or work_source(rows[0], await repo.work_chats())
             or not rows[0].get("receipt") and names_work(rows[0])):
@@ -70,7 +73,20 @@ async def read_files(row: Row, index: int | None = None) -> tuple[list[media.Fil
         raise media.Unavailable from None
 
 
-async def detail(request: Request, event_id: int) -> dict:
+async def detail(request: Request, event_id: int, ci_proof: bool = False,
+                 expected_ci_key: str | None = None) -> dict:
+    if ci_proof:
+        row = await _event(request, event_id, proof_only=True)
+        meta = row.get("meta") or {}
+        repository = failure_repo(meta.get("from"), meta.get("subject"))
+        if not repository or repository not in trust.office_repos() or not trust.trusted_mailbox(row.get("account")):
+            raise HTTPException(404, _MISSING)
+        try:
+            return await ci_journal.for_event(event_id, repository, expected_ci_key)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+    if expected_ci_key is not None:
+        raise HTTPException(422, "Ключ CI допустим только в режиме ci_proof")
     row = await _event(request, event_id)
     problem = ""
     try:
