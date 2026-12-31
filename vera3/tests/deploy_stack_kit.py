@@ -38,6 +38,7 @@ case "$*" in
   "login "*) cat > "$S/token"; echo "$DOCKER_CONFIG" > "$S/docker_config"; [ -d "$DOCKER_CONFIG" ] && ! fail login ;;
   "pull "*)
     fail pull && exit 1
+    if fail pull_once; then unlink "$S/fail_pull_once"; exit 1; fi
     if fail hang; then echo $$ > "$S/hung"; while :; do sleep 0.2; done; fi
     fail big_build && echo 3221225472 > "$S/free"
     ref="${@: -1}"; mkdir -p "$S/pulled"; cat "$S/next" > "$S/pulled/${ref##*:}" ;;
@@ -147,7 +148,7 @@ class Stack:
     def _env(self, **extra: str) -> dict[str, str]:
         return {**os.environ, "PATH": f"{self.bin.as_posix()}{os.pathsep}{os.environ['PATH']}",
                "CHECKOUT_DIR": self.checkout.as_posix(), "TARGET_DIR": self.target.as_posix(),
-               "LOCK_FILE": (self.state / "lock").as_posix(), "SETTLE_S": "0", "GATEWAY_TRIES": "1",
+               "LOCK_FILE": (self.state / "lock").as_posix(), "SETTLE_S": "0", "GATEWAY_TRIES": "1", "PULL_RETRY_S": "0",
                "TODAY": "2026-12-25",
                "PYTHON": Path(sys.executable).as_posix(), "DEPLOY_LOG_DIR": (self.state / "logs").as_posix(),
                "PRE_MIGRATION_DIR": (self.state / "copies").as_posix(), **extra}
