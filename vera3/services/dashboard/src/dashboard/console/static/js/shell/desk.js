@@ -62,6 +62,9 @@ export function desktop({ render, mount, onChange, layout }) {
   compact.addEventListener("change", resizeWindows);
   const launcher = box("desktop");
   launcher.id = "launcher";
+  // Рядом с обычным окном лента видна, её закрывает только окно на весь стол.
+  desk.updateCoverage = () => launcher.toggleAttribute("data-covered",
+    [...wins.values()].some(w => !w.min && (compact.matches || w.max)));
   launcher.style.zIndex = "0";
   stage.append(launcher);
   for (const [id, app] of Object.entries(APPS)) {

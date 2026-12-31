@@ -13,6 +13,7 @@ import { filterControls } from "./inbox-filters.js";
 import { buildScreen } from "./inbox-parts.js";
 import { reading } from "./inbox-read.js";
 import { createState } from "./inbox-state.js";
+import { visibleInbox } from "./inbox-visibility.js";
 
 export function inboxView(root, ctx) {
   const s = createState(ctx);
@@ -29,7 +30,13 @@ export function inboxView(root, ctx) {
   void n.scope.refresh();
   const initial = filter.load();
   n.proposals.aim(ctx.params);
-  store.subscribe("inbox", read.show);
+  const stop = visibleInbox("inbox", root, read.show);
+  function dispose() {
+    stop();
+    clearTimeout(s.timer);
+    recoveryView.destroy();
+    n.proposals.destroy();
+  }
   if (s.target) initial.then(() => { if (s.target) read.aim(ctx.params); });
   return {
     /** Фоновый сигнал обработало хранилище; явный вызов перечитывает страницу. */
@@ -41,6 +48,6 @@ export function inboxView(root, ctx) {
       return keepInput ? Promise.resolve(true) : store.refresh("inbox");
     },
     aim: params => { n.proposals.aim(params); return read.aim(params); },
-    destroy: () => { recoveryView.destroy(); n.proposals.destroy(); },
+    dispose, destroy: dispose,
   };
 }
