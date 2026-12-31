@@ -169,10 +169,10 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
         # Владелец не агент: фигуры нет, вопрос к нему виден у того, кто ждёт ответа.
         await expect(office.locator("[data-vo-station=owner]")).to_have_count(0)
         await expect(person("Server-A").locator(".vo-tasks i[data-s=asks]")).to_have_text("?")
-        # Лицо даёт модель: две сессии Opus одинаковы, DOT и Duet со своими лицами, без модели — силуэт.
+        # Разработчики — силуэты семейства; DOT и Duet сохраняют собственные лица.
         face = {name: await person(name).locator(".portrait").get_attribute("data-portrait")
                 for name in ("Claude-A", "Claude-B", "DOT", "Duet-1", "Codex-A")}
-        assert face == {"Claude-A": "face-opus", "Claude-B": "face-opus", "DOT": "stik", "Duet-1": "mentor", "Codex-A": None}
+        assert face == {"Claude-A": None, "Claude-B": None, "DOT": "stik", "Duet-1": "mentor", "Codex-A": None}
         await expect(person("Claude-A").locator(".vo-plate")).to_have_text("Opus 5.6")
         await expect(person("Codex-A").locator(".vo-plate")).to_have_text("модель не сообщена")
         await expect(office.locator("[data-vo-station=dispatch] .portrait")).to_have_attribute("data-portrait", "face-haiku")
@@ -180,7 +180,8 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
         await expect(office.locator("[data-vo-station=vera] .portrait")).to_have_attribute("data-maker", "none")
         await expect(office.locator("[data-vo-station=check] .portrait")).to_have_attribute("data-portrait", "face-sonnet")
         await expect(office.locator("[data-vo-station=pm] .portrait")).to_have_attribute("data-maker", "none")
-        await expect(person("Claude-A").locator(".portrait img")).to_be_visible()
+        await expect(person("Claude-A").locator(".portrait img")).to_have_count(0)
+        await expect(person("Claude-A").locator(".vo-developer")).to_have_attribute("data-maker", "claude")
 
         assert await office.evaluate(OVERLAPS) == []
         assert await browser.no_sideways_scroll(page)
@@ -216,7 +217,8 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
         team = page.locator(".win[data-win=team]")
         await expect(team.locator(".am-selection h2")).to_have_text("Claude-A")
         face = await team.locator(".am-selection .portrait").get_attribute("data-portrait")
-        assert face == await lead.locator(".portrait").get_attribute("data-portrait")
+        assert face == "face-opus"
+        await expect(lead.locator(".vo-developer")).to_have_attribute("data-maker", "claude")
         await browser.shot(page, f"virtual-office-passport-{width}")
         assert not errors
     finally:
@@ -463,8 +465,8 @@ async def test_missing_portrait_is_asked_once_and_leaves_a_fallback(served, chro
     try:
         office = page.locator("#launcher .vo-office")
         await expect(office.locator(".vo-person")).to_have_count(11)
-        await expect(office.locator(".vo-person", has_text="Claude-A").locator(".portrait")).to_have_text("Op")
-        await expect(office.locator(".vo-person", has_text="Codex-A").locator(".portrait svg")).to_have_count(1)
+        await expect(office.locator(".vo-person", has_text="Claude-A").locator(".vo-matrix-dot").first).to_be_visible()
+        await expect(office.locator(".vo-person", has_text="Codex-A").locator(".portrait svg")).to_have_count(2)
         await office.locator("[data-vo-control=refresh]").click()
         await expect(office.locator("[data-vo-control=refresh]")).to_be_enabled()
         await expect(office.locator(".portrait img")).to_have_count(0)

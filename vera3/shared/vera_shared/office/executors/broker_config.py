@@ -27,15 +27,19 @@ from vera_shared.office.registry.directory import NoVerifiedAccess
 ENV = "OFFICE_BROKER_EXECUTORS"
 MAX_PARALLEL_CAP = 16
 CODEX_MAX_PARALLEL_CAP = 16
+KIMI_PRINCIPAL = "broker-opencode-kimi"
+KIMI_MODEL = "kimi-k3.1-pro"
+KIMI_ACCOUNT = "owner"
 #: точное имя модели без `claude-sub/`, как в политике проекта брокера
 MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
-_ENTRY_RE = re.compile(r"^(broker-[a-z0-9_-]{1,57})=(claude|codex)"
+_ENTRY_RE = re.compile(r"^(broker-[a-z0-9_-]{1,57})=(claude|codex|opencode)"
                        r":([A-Za-z0-9][A-Za-z0-9_.-]{0,127})@"
                        r"([A-Za-z0-9][A-Za-z0-9_.:-]{0,63})(?:/([1-9][0-9]?))?$")
 
-BrokerCapability = Literal["agent:claude", "agent:codex"]
+BrokerCapability = Literal["agent:claude", "agent:codex", "agent:opencode"]
 #: чем платит исполнитель: так же Брокер называет провайдера подписочных заданий
-PROVIDERS: dict[str, str] = {"agent:claude": "claude-sub", "agent:codex": "codex-sub"}
+PROVIDERS: dict[str, str] = {"agent:claude": "claude-sub", "agent:codex": "codex-sub",
+                            "agent:opencode": "opencode-sub"}
 ACCESS_ENV = "OFFICE_BROKER_PROJECT_ACCESS"
 ACCESS_MODULE = "vera_shared.office.registry.pg_project_access"
 ACCESS_CLASS = "PgProjectAccess"
@@ -60,7 +64,18 @@ class BrokerWorker:
     idle_timeout_s: int = 10_800
     effort: str | None = None
 
+    def __post_init__(self) -> None:
+        if self.capability == "agent:opencode" and (
+                self.principal != KIMI_PRINCIPAL or self.model != KIMI_MODEL
+                or self.account_id != KIMI_ACCOUNT or self.max_parallel != 1
+                or self.models not in (None, (KIMI_MODEL,))):
+            raise ValueError("Kimi developer requires its single pinned owner worker")
+        if self.principal == KIMI_PRINCIPAL and self.capability != "agent:opencode":
+            raise ValueError("Kimi developer principal is reserved")
+
     def may_run(self, model: str) -> bool:
+        if self.capability == "agent:opencode":
+            return model == KIMI_MODEL
         return self.models is None or model in self.models
 
     @property
@@ -85,7 +100,10 @@ def parse_workers(raw: str | None) -> tuple[BrokerWorker, ...]:
         principal, kind, model, account, parallel = m.groups()
         if principal in workers:
             raise ValueError(f"{ENV} lists {principal} twice")
-        capability: BrokerCapability = "agent:claude" if kind == "claude" else "agent:codex"
+        capability: BrokerCapability = {"claude": "agent:claude", "codex": "agent:codex",
+                                        "opencode": "agent:opencode"}[kind]  # type: ignore[assignment]
+        if capability == "agent:opencode" and int(parallel or 1) != 1:
+            raise ValueError("Kimi developer has exactly one slot")
         cap = CODEX_MAX_PARALLEL_CAP if capability == "agent:codex" else MAX_PARALLEL_CAP
         workers[principal] = BrokerWorker(principal, capability, account, model, min(int(parallel or 1), cap))
     return tuple(workers.values())
