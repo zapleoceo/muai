@@ -90,8 +90,10 @@ export function widgets(ctx) {
   const root = document.getElementById("launcher");
   const scope = document.createTextNode("Расходы API");
   const cost = metric(scope, "wallet", () => openSpending(ctx));
-  const inboxSla = metric("SLA · Входящие", "gauge", () => ctx.open("sla"));
-  const devSla = metric("SLA · Разработка", "exec", () => ctx.open("sla"));
+  const inboxSla = metric("Входящие", "gauge", () => ctx.open("sla"));
+  const devSla = metric("Разработка", "exec", () => ctx.open("sla"));
+  const sla = h("section", { class: "desk-sla", "aria-label": "SLA" },
+    h("header", {}, h("h2", {}, "SLA")), h("div", { class: "desk-sla-stages" }, inboxSla.node, devSla.node));
   const schedule = gantt(ctx);
   const people = metric("Исполнители", "team", () => {
     names.hidden = !names.hidden;
@@ -115,20 +117,21 @@ export function widgets(ctx) {
     h("header", {}, h("h2", {}, "Сейчас в Офисе"), hint), events);
   const side = h("section", { class: "desk-side" }, schedule.root);
   const officeMap = virtualOffice(ctx, () => visible() && !ctx.focus());
+  const load = serverLoad(() => visible() && !ctx.focus());
   const unified=h("div", { id: "vo-unified-dashboard", class: "desk-grid" },
-    h("div", { class: "desk-metrics" }, inboxSla.node, devSla.node, cost.node, people.node, health.node, names, connectorDetails), feed, side);
+    h("div", { class: "desk-metrics" }, cost.node, people.node, health.node, names, connectorDetails),
+    sla, feed, side, load.root);
   arrange({ name: "desk", container: unified, key: el => el.classList[0],
     handle: "header, summary, .desk-metric", halves: ".now, .inbox-feed", fail: toast,
-    items: () => [...unified.querySelectorAll(".desk-metrics, .inbox-feed, .now")] });
-  const load = serverLoad(() => visible() && !ctx.focus());
-  root.append(asks, load.root, officeMap.root, unified);
+    items: () => [...unified.querySelectorAll(".desk-metrics, .desk-sla, .inbox-feed, .now, .server-load")] });
+  root.append(asks, officeMap.root, unified);
 
   let version = 0;
   let lastStats = 0;
   let statsTimer = null;
   let rosterVersion = 0;
   let home;
-  function visible() { return !document.hidden && !root.hidden; }
+  function visible() { return !document.hidden && !root.hidden && !root.hasAttribute("data-covered"); }
   let serviceVersion = 0;
   let connectorGroups = [];
   function connectorRows() {
