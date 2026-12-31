@@ -32,6 +32,10 @@ def _plain(value: Decimal | None) -> str | None:
     return None if value is None else format(value, "f")
 
 
+def _legacy_id(currency: str, name: str) -> str:
+    return overview.account_id("ledger", f"self:{currency}:{_label(name)}")
+
+
 def _accounts(data: dict, first: str) -> dict[str, dict]:
     """Read individual balances; the existing aggregate can carry stale values or assume zero."""
     by_name: dict[tuple[str, str], list[str]] = defaultdict(list)
@@ -49,21 +53,25 @@ def _accounts(data: dict, first: str) -> dict[str, dict]:
             possible = by_name[label]
             if len(possible) > 1:
                 # A legacy label alone cannot allocate a confirmed balance to either account.
-                if any(day >= first and value is not None and Decimal(value) != 0
-                       for day, value in zip(days, chart["values"], strict=True)):
-                    for key in possible:
-                        accounts[key]["ambiguous"] = True
+                for key in possible:
+                    accounts[key]["ambiguous"] = True
                 continue
-            key = possible[0] if possible else overview.account_id("balance", f"{currency}:{label[1]}")
+            legacy_id = _legacy_id(currency, name)
+            key = possible[0] if possible else legacy_id
             if key not in accounts:
                 accounts[key] = {"id": key, "name": name, "source": connections.get(label) or "Журнал",
                                  "currency": currency, "facts": {}, "movement": False}
                 by_name[label].append(key)
             account = accounts[key]
+            account["legacy_id"] = legacy_id
             account["excluded"] = chart["excluded"]
             account["facts"] = {day: Decimal(value) for day, value, estimate in
                                 zip(days, chart["values"], chart["estimated"], strict=True)
                                 if day >= first and value is not None and not estimate}
+            if (balance := chart.get("latest_confirmed")) is not None:
+                account["latest_confirmed"] = Decimal(balance)
+            elif account["facts"]:
+                account["latest_confirmed"] = next(reversed(account["facts"].values()))
     for row in data["items"]:
         if row["movement_day"] < first or ledger.foreign(row):
             continue
@@ -145,17 +153,34 @@ def build(data: dict, entries: list[dict], today: date, radius: int, *, currency
     roster = []
     for account in accounts.values():
         key = account["id"]
-        if not (account["movement"] or account.get("ambiguous") or any(account["facts"].values()) or by_account[key]):
+        if (account.get("latest_confirmed") == ZERO and not account["movement"]
+                and not any(account["facts"].values()) and not by_account[key]):
             continue
         roster.append(account)
     roster.sort(key=lambda a: (a["source"], _label(a["name"]), a["currency"], a["id"]))
+    aliases = {a["legacy_id"]: a["id"] for a in roster if a.get("legacy_id") and a["legacy_id"] not in accounts}
+    account_ids = frozenset(aliases.get(key, key) for key in account_ids)
     selected = [a for a in roster if (currency == "ALL" or a["currency"] == currency)
                 and (not sources or a["source"] in sources)
                 and (a["id"] in account_ids if account_ids else not a.get("excluded"))]
     selected_ids = {a["id"] for a in selected}
     codes = {a["currency"] for a in selected}
-    rates = {code: (Decimal(1) if currency != "ALL" else None if rate_details[code]["gap"]
-                    or rate_details[code]["rate"] is None else Decimal(rate_details[code]["rate"])) for code in codes}
+    rates: dict[str, Decimal | None] = {}
+    approximate_rates, stale_rates = [], []
+    for code in sorted(codes):
+        if currency != "ALL":
+            rates[code] = Decimal(1)
+            continue
+        quote = rate_details[code]
+        if quote.get("approximate"):
+            rates[code] = None
+            approximate_rates.append(code)
+        elif quote["gap"] or quote["rate"] is None:
+            rates[code] = None
+        else:
+            rates[code] = Decimal(quote["rate"])
+            if quote.get("stale"):
+                stale_rates.append({"currency": code, "quoted_at": quote.get("quoted_at")})
     observations = [[a["facts"].get(d) for a in selected] for d in dates[:radius + 1]]
     facts = [_plain(_point(values, selected, rates)) for values in observations]
     scoped = [item for item in attached if item["account_id"] in selected_ids]
@@ -188,12 +213,14 @@ def build(data: dict, entries: list[dict], today: date, radius: int, *, currency
                        "item_count": len(active)})
     return {"today": anchor, "radius": radius, "dates": dates, "actual": facts, "forecast": future,
             "actual_coverage": [sum(v is not None for v in day) for day in observations],
+            "account_filter": sorted(account_ids),
             "accounts": [{k: a[k] for k in ("id", "name", "currency", "source")} for a in roster],
             "coverage": {"selected": len(selected), "anchored": sum(v is not None for v in actual.values()),
                          "planned": sum(not e["estimate"] for e in included), "estimated": sum(e["estimate"] for e in included),
                          "unmodelled": len(scoped) - len(included), "unassigned": unavailable,
                          "ambiguous": sum(bool(a.get("ambiguous")) for a in selected),
-                         "missing_rates": sorted(code for code in codes if rates[code] is None)}}
+                         "missing_rates": sorted(code for code in codes if rates[code] is None and code not in approximate_rates),
+                         "approximate_rates": approximate_rates, "stale_rates": stale_rates}}
 
 
 async def read(radius: int, currency: str, sources: frozenset[str], account_ids: frozenset[str]) -> dict:

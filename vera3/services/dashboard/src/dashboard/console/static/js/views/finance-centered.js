@@ -133,6 +133,9 @@ export function financeCentered(finance) {
       c.unassigned ? `без однозначной привязки к счёту: ${c.unassigned}` : "",
       c.ambiguous ? `совпадающие названия, баланс не распределён: ${c.ambiguous}` : "",
       c.missing_rates.length ? "нет курса: "+c.missing_rates.join(", ") : "",
+      c.approximate_rates?.length ? "не использовано неподтверждённое приближение курса: "+c.approximate_rates.join(", ") : "",
+      c.stale_rates?.length ? "использован устаревший курс: "+c.stale_rates.map(q =>
+        q.currency+(q.quoted_at ? " от "+shortDay(q.quoted_at.slice(0,10)) : "")).join(", ") : "",
     ].filter(Boolean).join(" · ");
     content.replaceChildren(chart.node,dateControl,detail,events,
       h("div", {class:"fin-centered-key"},h("span",{},"Факт"),h("span",{},"Оценка и её диапазон")),
@@ -152,6 +155,7 @@ export function financeCentered(finance) {
     try {
       const data = await finance("/balance/centered?"+params);
       if (seq !== request) return;
+      if (data.account_filter) selected.account = data.account_filter;
       controls(data.accounts);
       draw(data);
       status.textContent = "";

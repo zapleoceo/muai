@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 from console_kit import client, console_app
-from dashboard.console.finance import balance_forecast, ledger
+from dashboard.console.finance import balance_forecast, balances, ledger, overview as finance_overview
+from dashboard.console.studio_team import state as st
 from test_finance_calendar_month import dump, journal
 
 TODAY = date(2026, 12, 31)
@@ -36,7 +37,7 @@ def payment(title, **kw):
 
 
 def chart(data, entries=(), **kwargs):
-    return balance_forecast.build(data, list(entries), TODAY, 2, rate_details=RATES,
+    return balance_forecast.build(data, list(entries), TODAY, 2, rate_details=kwargs.pop("rate_details", RATES),
                                   currency=kwargs.pop("currency", "ALL"), **kwargs)
 
 
@@ -56,7 +57,8 @@ def test_centered_day_uses_confirmed_balance_then_a_range_and_no_unplaced_or_flo
     assert [(p["low"], p["center"], p["high"]) for p in result["forecast"]] == [("12", "20", "20"), ("6", "10", "12")]
     assert result["forecast"][0]["items"] == [{"title": "Историческая серия", "kind": "План"}]
     assert result["coverage"] == {"selected": 1, "anchored": 1, "planned": 1, "estimated": 1,
-                                  "unmodelled": 3, "unassigned": 1, "ambiguous": 0, "missing_rates": []}
+                                  "unmodelled": 3, "unassigned": 1, "ambiguous": 0, "missing_rates": [],
+                                  "approximate_rates": [], "stale_rates": []}
 
 
 def test_source_and_account_intersection_reaggregates_without_using_another_accounts_payments():
@@ -86,6 +88,19 @@ def test_idle_zero_is_hidden_and_zero_with_forecast_is_retained():
     result = chart(data, [payment("Известное списание")])
     assert [a["id"] for a in result["accounts"]] == ["a"]
     assert result["forecast"][-1]["center"] == "-6"
+
+
+def test_unconfirmed_peg_is_a_gap_and_a_stale_real_quote_is_named():
+    data = overview(account("t", "USDT", currency="USDT"), account("e", "Евро", currency="EUR"))
+    rates = {"USDT": {"rate": "1", "approximate": True, "gap": False},
+             "EUR": {"rate": "2", "stale": True, "gap": False, "quoted_at": "2026-12-29T12:00:00Z"}}
+    result = chart(data, rate_details=rates)
+    coverage = result["coverage"]
+    assert result["actual"][-1] is None
+    assert coverage["approximate_rates"] == ["USDT"] and coverage["missing_rates"] == []
+    assert coverage["stale_rates"] == [{"currency": "EUR", "quoted_at": "2026-12-29T12:00:00Z"}]
+    assert chart(data, account_ids=frozenset({"e"}), rate_details=rates)["actual"][-1] == "40"
+    assert chart(data, currency="USDT", rate_details=rates)["actual"][-1] == "20"
 
 
 def test_zero_with_actual_movement_is_visible_without_a_fabricated_forecast():
@@ -141,6 +156,51 @@ async def test_read_route_composes_synthetic_calendar_and_ledger_without_writing
     assert result["forecast"][0]["center"] == "80"
     assert result["forecast"][0]["items"] == [{"kind": "Платёж по плану", "title": "Аренда"}]
     assert await dump() == before
+
+
+@pytest.mark.asyncio
+async def test_old_confirmed_nonzero_account_stays_visible_as_unavailable_in_short_period(sqlite_db, monkeypatch):
+    monkeypatch.setattr(ledger, "today", lambda: TODAY)
+    monkeypatch.setenv("FINANCE_READ", "kv")
+    await journal("old", kind="opening", title="Старый остаток", amount="50", day="2026-10-01", account="Старый счёт")
+    await journal("current", kind="opening", title="Сегодняшний остаток", amount="100", day="2026-12-31", account="Текущий счёт")
+    await journal("plan", kind="bill", title="Запланированное списание", amount="20", day="2027-01-01", account="Текущий счёт")
+    async with client(console_app()) as owner:
+        response = await owner.get("/console/api/finance/balance/centered", params={"days": 7, "currency": "USD"})
+    assert response.status_code == 200
+    result = response.json()
+    assert {a["name"] for a in result["accounts"]} == {"Старый счёт", "Текущий счёт"}
+    assert (result["coverage"]["anchored"], result["coverage"]["selected"]) == (1, 2)
+    assert result["actual"][-1] is None and result["forecast"][0]["center"] is None
+
+
+@pytest.mark.asyncio
+async def test_manual_snapshot_id_survives_first_operation_on_same_account(sqlite_db, monkeypatch):
+    monkeypatch.setattr(ledger, "today", lambda: TODAY)
+    monkeypatch.setenv("FINANCE_READ", "kv")
+    await st.edit(balances.STORE, "USD", 0, {"snapshots": [{"day": TODAY.isoformat(), "account": "Мой счёт", "balance": "100"}]})
+    url = "/console/api/finance/balance/centered"
+    params = {"days": 7, "currency": "USD"}
+    async with client(console_app()) as owner:
+        before = (await owner.get(url, params=params)).json()
+        key = before["accounts"][0]["id"]
+        assert key == finance_overview.account_id("ledger", "self:USD:мой счёт")
+        await journal("first-expense", kind="expense", title="Тест", amount="10", day="2026-12-31", account="Мой счёт")
+        after = (await owner.get(url, params={**params, "account": key})).json()
+    assert len(after["accounts"]) == 1 and after["accounts"][0]["id"] == key
+    assert after["account_filter"] == [key] and after["coverage"]["selected"] == 1
+    assert after["actual"][-1] == "100"
+
+
+def test_legacy_filter_resolves_one_owned_provider_account_but_cannot_join_two():
+    alias = finance_overview.account_id("ledger", "self:USD:счёт")
+    one = account("a", "Счёт", "Mono")
+    mixed = account("b", "Счёт", "Журнал")
+    resolved = chart(overview(one), account_ids=frozenset({alias}))
+    assert resolved["actual"][-1] == "20" and resolved["account_filter"] == ["a"]
+    ambiguous = chart(overview(one, mixed), account_ids=frozenset({alias}))
+    assert ambiguous["actual"][-1] is None and ambiguous["coverage"]["selected"] == 0
+    assert ambiguous["account_filter"] == [alias]
 
 
 def test_graph_shows_the_center_desktop_hover_mobile_touch_and_keyboard_detail():

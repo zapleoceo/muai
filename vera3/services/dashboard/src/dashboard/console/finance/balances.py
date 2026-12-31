@@ -58,12 +58,13 @@ class AccountDays:
     closing: dict[date, Decimal | None] = field(default_factory=dict)
     movements: dict[date, Decimal] = field(default_factory=lambda: defaultdict(Decimal))
 
-    def series(self, days: list[date], excluded: bool, confirmed: bool = False) -> dict:
+    def series(self, days: list[date], excluded: bool, confirmed: bool = False, *, latest: bool = False) -> dict:
         anchors = self.opening.keys() | self.closing.keys()
         current = None
         values = []
         estimated = []
         uncertain = False
+        last_known: Decimal | None = None
         requested = set(days)
         points_only = confirmed and self.name.strip().casefold() == "bidv"
         through = max(anchors | self.movements.keys())
@@ -76,15 +77,18 @@ class AccountDays:
             if day in self.closing:
                 current = self.closing[day]
                 uncertain = day in self.approximate
+            if points_only:
+                value = self.closing.get(day) if day not in self.approximate else None
+            else:
+                value = None if confirmed and day > through else current
+            if latest and value is not None and not uncertain:
+                last_known = value
             if day in requested:
                 estimated.append(uncertain)
-                if points_only:
-                    value = self.closing.get(day) if day not in self.approximate else None
-                else:
-                    value = None if confirmed and day > through else current
                 values.append(format(value, "f") if value is not None else None)
         return {"account": self.name, "excluded": excluded, "values": values,
-                "estimated": estimated, "observed_at": self.times, "anchors": [d.isoformat() for d in sorted(anchors)]}
+                "estimated": estimated, "observed_at": self.times, "anchors": [d.isoformat() for d in sorted(anchors)],
+                **({"latest_confirmed": format(last_known, "f") if last_known is not None else None} if latest else {})}
 
 
 def _total(accounts: list[dict], index: int) -> str | None:
@@ -121,7 +125,8 @@ def lines(group: dict) -> dict:
 
 
 def timeline(rows: list[dict], settings: list[dict], month: str, *,
-             bounds: tuple[date, date] | None = None, confirmed: bool = False, uncounted: frozenset[str] = frozenset()) -> dict:
+             bounds: tuple[date, date] | None = None, confirmed: bool = False, uncounted: frozenset[str] = frozenset(),
+             latest: bool = False) -> dict:
     start, end = bounds or ledger.period(month)
     today = ledger.today()
     end = min(end, today + timedelta(days=1))
@@ -178,7 +183,7 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
         colors = config.get("colors", {})
         accounts = []
         for key, a in sorted(groups[cur].items()):
-            item = a.series(days, key in excluded, confirmed)
+            item = a.series(days, key in excluded, confirmed, latest=latest)
             item["color"] = colors.get(key)
             item["hidden"] = key in set(config.get("hidden", []))
             accounts.append(item)
