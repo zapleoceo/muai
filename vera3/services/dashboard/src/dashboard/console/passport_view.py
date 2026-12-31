@@ -51,6 +51,12 @@ def _limits(raw: Any, mask: Mask) -> list[LimitView] | None:
             for w in quota_windows(raw) if (window := _text(w.get("window"), mask=mask))]
 
 
+def named_by(model: Any, hardware: Any) -> tuple[str | None, str | None]:
+    """Модель и компьютер из паспорта: всё, что нужно имени на карточке. Правила те же, что в `passport_view`."""
+    model, hardware = (raw if isinstance(raw, dict) else {} for raw in (model, hardware))
+    return _text(model.get("declared")), _text(hardware.get("name"))
+
+
 def _hardware(raw: Any, mask: Mask) -> dict[str, str]:
     if not isinstance(raw, dict):
         return {}

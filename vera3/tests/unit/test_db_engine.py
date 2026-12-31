@@ -12,12 +12,15 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
+import aiosqlite
 import pytest
 import yaml
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
+from vera_shared.db import engine as engine_module
 from vera_shared.db.engine import (
     _connect_args,
+    _ping_idle,
     _pool_kwargs,
     _process_name,
     _server_settings,
@@ -36,7 +39,7 @@ def test_pool_kwargs_defaults():
         kw = _pool_kwargs()
     assert kw["pool_size"] == 3
     assert kw["max_overflow"] == 7
-    assert kw["pool_pre_ping"] is True
+    assert "pool_pre_ping" not in kw  # проверяет _ping_idle
     assert kw["pool_recycle"] == 1800
     assert kw["pool_timeout"] == 30
 
@@ -46,6 +49,42 @@ def test_pool_kwargs_reads_env_overrides():
         kw = _pool_kwargs()
     assert kw["pool_size"] == 10
     assert kw["max_overflow"] == 20
+
+
+@pytest.mark.asyncio
+async def test_only_an_idle_or_closed_connection_is_checked(tmp_path, monkeypatch):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'pool.db'}")
+    _ping_idle(engine)
+    dialect = engine.sync_engine.dialect
+    pings, closed, broken = [], [], []
+
+    def ping(connection):
+        pings.append(connection)
+        if broken:
+            broken.clear()
+            raise dialect.loaded_dbapi.OperationalError("gone")
+        return True
+
+    monkeypatch.setattr(dialect, "do_ping", ping)
+    monkeypatch.setattr(dialect, "is_disconnect", lambda *_: True)
+    monkeypatch.setattr(aiosqlite.Connection, "is_closed", lambda _: bool(closed), raising=False)
+
+    async def use():
+        async with engine.connect() as conn:
+            assert await conn.scalar(text("SELECT 1")) == 1
+
+    for _ in range(3):
+        await use()
+    assert pings == []
+    closed.append(True)
+    await use()
+    assert len(pings) == 1
+    closed.clear()
+    monkeypatch.setattr(engine_module, "PING_IDLE_S", 0)
+    broken.append(True)
+    await use()  # порвалось в простое: запрос идёт по новому соединению
+    assert len(pings) == 2
+    await engine.dispose()
 
 
 def test_server_settings_defaults_30_10_60():

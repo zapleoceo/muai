@@ -96,9 +96,9 @@ export function deskContent(desk) {
     return [...(wins.get(id)?.mounted.values() ?? [])].map((slot) => slot.view);
   }
 
-  /** Живое событие очереди: экраны Офиса во всех видимых окнах, без потери набранного. */
-  function refreshVisible() {
-    const jobs = [...wins.values()].filter((w) => !w.min && ["inbox", "tasks", "sla", "finance"].includes(w.section))
+  /** Живое событие очереди: экраны Офиса во всех видимых окнах, без потери набранного. `all` — и остальные экраны. */
+  function refreshVisible({ all = false } = {}) {
+    const jobs = [...wins.values()].filter((w) => !w.min && (all || ["inbox", "tasks", "sla", "finance"].includes(w.section)))
       .map((w) => w.mounted.get(w.section)?.view.refresh({ keepInput: true }));
     return Promise.all(jobs).then((results) => !results.includes(false));
   }

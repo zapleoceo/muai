@@ -156,8 +156,9 @@ def test_compose_gives_every_flag_to_its_services_and_to_nobody_else() -> None:
 
 def test_the_worker_has_the_environment_of_the_console() -> None:
     assert WORKER["NAS_QUEUE_PRODUCER_TOKEN"] == ""
+    pool = {"DB_POOL_SIZE", "DB_MAX_OVERFLOW"}  # размер пула у экранов и у циклов свой
     expected = {**ENV["dashboard"], "NAS_QUEUE_PRODUCER_TOKEN": ""}
-    assert {k: v for k, v in WORKER.items() if k not in ("DB_POOL_SIZE", "DB_MAX_OVERFLOW")} == expected
+    assert {k: v for k, v in WORKER.items() if k not in pool} == {k: v for k, v in expected.items() if k not in pool}
 
 
 def _compose_default(name: str, value: str) -> str:

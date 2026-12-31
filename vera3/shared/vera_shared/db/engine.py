@@ -6,8 +6,10 @@ import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import PurePath
+from time import monotonic
 
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.exc import InvalidatePoolError
 from sqlalchemy.ext.asyncio import (
     AsyncConnection,
     AsyncEngine,
@@ -26,6 +28,7 @@ class Base(DeclarativeBase):
 
 _engine: AsyncEngine | None = None
 AsyncSessionLocal: async_sessionmaker[AsyncSession] | None = None
+PING_IDLE_S = 5.0  # соединение, вернувшееся в пул недавно и не закрытое, не проверяют
 
 _LIMITS_SQL = text(
     "SELECT set_config('statement_timeout',"
@@ -64,12 +67,34 @@ def _pool_kwargs() -> dict:
     DB_POOL_SIZE позволяет поднять на службе, которой реально нужно больше.
     """
     return {
-        "pool_pre_ping": True,
         "pool_size": int(os.environ.get("DB_POOL_SIZE", "3")),
         "max_overflow": int(os.environ.get("DB_MAX_OVERFLOW", "7")),
         "pool_recycle": 1800,   # переоткрывать соединение раз в 30 мин (свежесть)
         "pool_timeout": 30,
     }
+
+
+def _ping_idle(engine: AsyncEngine) -> None:
+    """Проверка соединения перед выдачей, если оно простаивало `PING_IDLE_S` или уже закрыто.
+
+    `pool_pre_ping` проверяет каждую выдачу, а это ещё BEGIN, запрос и ROLLBACK: половина обменов
+    с базой у короткого чтения. Порвавшееся соединение обрабатывается так же: весь пул открывается заново."""
+    @event.listens_for(engine.sync_engine, "checkin")
+    def returned(connection, record) -> None:
+        record.info["idle_since"] = monotonic()
+
+    @event.listens_for(engine.sync_engine, "checkout")
+    def taken(connection, record, proxy) -> None:
+        since = record.info.pop("idle_since", None)  # нет у только что открытого
+        if since is None or (monotonic() - since < PING_IDLE_S and not proxy.driver_connection.is_closed()):
+            return
+        dialect = engine.sync_engine.dialect
+        try:
+            dialect.do_ping(connection)
+        except dialect.loaded_dbapi.Error as exc:
+            if not dialect.is_disconnect(exc, connection, None):
+                raise
+            raise InvalidatePoolError() from exc
 
 
 def _ms(seconds: float) -> str:
@@ -152,6 +177,8 @@ async def init_engine(url: str | None = None, echo: bool = False) -> AsyncEngine
     if connect_args := _connect_args(actual_url):
         kwargs["connect_args"] = connect_args
     _engine = create_async_engine(actual_url, **kwargs)
+    if not actual_url.startswith("sqlite"):
+        _ping_idle(_engine)
     AsyncSessionLocal = async_sessionmaker(
         bind=_engine, expire_on_commit=False, class_=AsyncSession,
     )

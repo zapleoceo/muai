@@ -2,6 +2,7 @@
 from datetime import timedelta
 
 import pytest
+from dashboard.console import executor_passports
 from dashboard.console.queue_view import board_view
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
@@ -40,6 +41,26 @@ async def test_holder_and_responsible_come_from_their_own_passports(sqlite_db):
     assert board["two"].assignee is None  # имя носят двое, угадывать нельзя
     assert board["three"].assignee is None
     assert board["four"].holder.passport.model == "GPT-6.1 Sol"
+
+
+async def test_names_are_built_only_for_the_shown_logins(sqlite_db, monkeypatch):
+    """Сотня прошлых входов под одной учёткой: на карточках последний вход и держатель, остальные не разбираются."""
+    now, built = utc_naive_now(), []
+    monkeypatch.setattr(executor_passports, "_view", lambda e, real=executor_passports._view: built.append(e.instance_id) or real(e))
+    async with sqlite_db() as db:
+        for n in range(100):
+            db.add(_instance(f"li_{n}", "codex", None, executor_model="gpt-6.1-sol", label=f"Codex Acer: Разбор {'я' * (n % 9 + 1)}"))
+        await db.flush()
+        for n in range(100):
+            (await db.get(RoomLeaseInstanceRow, f"li_{n}")).last_seen_at = now - timedelta(minutes=n)
+        db.add_all([RoomTaskRow(room="main", task_id=f"t{n}", title="t", created_by="owner", responsible="codex",
+                                **({"status": "in_progress", "lease_holder": "codex", "holder_instance": "li_7", "holder_epoch": 1,
+                                    "lease_until": now + timedelta(hours=1)} if n < 3 else {"status": "open"})) for n in range(6)])
+        await db.commit()
+    items = (await board_view(now)).items
+    assert {item.holder.passport.name for item in items if item.holder} == {"Codex, Acer: Разбор яяяяяяяя"}
+    assert {item.assignee.name for item in items} == {"Codex, Acer: Разбор я"}
+    assert sorted(built) == ["li_0", "li_7"]
 
 
 async def test_server_agent_shows_the_model_of_its_run(sqlite_db):
