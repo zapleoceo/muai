@@ -2,6 +2,7 @@
 import { h } from "./dom.js";
 import { patchChildren } from "./patch.js";
 import { preserve } from "./preserve.js";
+import { scrollEnd } from "./scrolling.js";
 import { clearStale, showStale } from "./stale.js";
 
 /** Набранный, но не отправленный текст не должен пропадать при автообновлении. */
@@ -119,6 +120,7 @@ export function liveView(root, load, draw) {
     pending = false;
     try {
       const data = await load();
+      if (background) await scrollEnd();
       if ((board && !root.isConnected) || current !== sequence || (background && editable && isEditing(root))) return;
       const version = JSON.stringify(data);
       root.querySelector(":scope > .load-error")?.remove();

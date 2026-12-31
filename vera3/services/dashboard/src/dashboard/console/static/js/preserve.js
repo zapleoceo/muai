@@ -3,6 +3,7 @@
  * Состояние записи (поле, фокус, details) возвращается только узлу с тем же устойчивым адресом:
  * звено адреса — ключ объекта (data-key, data-id, id…), имя самого поля или единственный узел
  * своего тега и класса. Узел, найденный лишь по порядку среди одинаковых, состояния не получает. */
+import { scrolledIn } from "./scrolling.js";
 
 // Пользователь трогал поле или раскрывал блок: только такое состояние принадлежит ему.
 const USER = Symbol("user");
@@ -32,6 +33,8 @@ function secret(el) {
     || SECRET.test(`${el.name} ${el.autocomplete} ${el.id}`);
 }
 
+const shape = (node) => node.tagName + "." + node.className;
+
 /** Звено адреса или null, если узел нельзя отличить от соседей. */
 function segment(el) {
   let id = null;
@@ -46,7 +49,6 @@ function segment(el) {
   }
   const peers = [...el.parentElement.children];
   if (id !== null) return peers.filter((s) => s !== el && segment1(s) === id).length ? null : id;
-  const shape = (n) => n.tagName + "." + n.className;
   return peers.filter((s) => shape(s) === shape(el)).length === 1 ? shape(el) : null;
 }
 
@@ -60,24 +62,52 @@ function segment1(el) {
   return null;
 }
 
-/** Адрес узла от корня; null, если на пути есть неотличимый узел. */
+/** Адрес узла: звенья от корня к узлу; null, если на пути есть неотличимый узел. */
 function address(node, root) {
   const parts = [];
   for (let el = node; el && el !== root; el = el.parentElement) {
     const part = segment(el);
     if (part === null) return null;
-    parts.push(part);
+    parts.unshift(part);
   }
-  return parts.join("/");
+  return parts;
 }
 
 /** Прокрутке адрес нужен только как подсказка: контейнеры без ключа сопоставляются по порядку. */
 function looseAddress(node, root) {
   const parts = [];
   for (let el = node; el && el !== root; el = el.parentElement) {
-    parts.push(segment1(el) ?? el.tagName + [...el.parentElement.children].filter((s) => s.tagName === el.tagName).indexOf(el));
+    parts.unshift(segment1(el) ?? el.tagName + [...el.parentElement.children].filter((s) => s.tagName === el.tagName).indexOf(el));
   }
-  return parts.join("/");
+  return parts;
+}
+
+/** Узел по адресу: спуск от корня. Адреса всего дерева не считаются: на списке в сотни строк это секунды. */
+function follow(root, parts, step) {
+  let el = root;
+  for (const part of parts) if (!(el = step([...el.children], part))) return null;
+  return el;
+}
+
+const strictStep = (children, part) => {
+  const found = children.find((el) => (segment1(el) ?? shape(el)) === part);
+  return found && segment(found) === part ? found : null;
+};
+
+const looseStep = (children, part) => {
+  const seen = {};
+  return children.filter((el) => {
+    const index = seen[el.tagName] = (seen[el.tagName] ?? -1) + 1;
+    return (segment1(el) ?? el.tagName + index) === part;
+  }).at(-1);
+};
+
+const within = (root, node) => node.isConnected && root.contains(node);
+
+/** Тот же узел, если он остался на своём месте, иначе узел нового дерева с тем же адресом. */
+function heir(root, { node, addr }) {
+  if (within(root, node) && address(node, root)?.join("\n") === addr.join("\n")) return node;
+  return follow(root, addr, strictStep);
 }
 
 function scrollers(root) {
@@ -86,8 +116,8 @@ function scrollers(root) {
   for (let el = root.parentElement; el; el = el.parentElement) {
     if (el.scrollTop || el.scrollLeft) found.push({ node: el, top: el.scrollTop, left: el.scrollLeft });
   }
-  for (const el of [root, ...root.querySelectorAll("*")]) {
-    if (el.scrollTop || el.scrollLeft) found.push({ node: el, addr: looseAddress(el, root), top: el.scrollTop, left: el.scrollLeft });
+  for (const el of scrolledIn(root)) {
+    found.push({ node: el, addr: looseAddress(el, root), top: el.scrollTop, left: el.scrollLeft });
   }
   return found;
 }
@@ -102,7 +132,7 @@ export function capture(root) {
   }
   for (const el of root.querySelectorAll("details")) {
     const addr = el[USER] ? address(el, root) : null;
-    if (addr !== null) snap.details.push({ addr, open: el.open });
+    if (addr !== null) snap.details.push({ node: el, addr, open: el.open });
   }
   const active = document.activeElement;
   if (active && active !== document.body && root.contains(active) && !secret(active)) {
@@ -117,22 +147,14 @@ export function capture(root) {
 
 /** Вернуть снимок в новое дерево. `fire` повторяет oninput/onchange у замкнутых на поле фильтров. */
 export function restore(root, snap, { fire = false } = {}) {
-  if (!snap.scroll.length && !snap.fields.length && !snap.details.length && !snap.focus) return;
-  const strict = new Map();
-  const loose = new Map();
-  for (const el of [root, ...root.querySelectorAll("*")]) {
-    const addr = address(el, root);
-    if (addr !== null) strict.set(addr, el);
-    loose.set(looseAddress(el, root), el);
-  }
   for (const saved of snap.details) {
-    const el = strict.get(saved.addr);
+    const el = heir(root, saved);
     if (el?.tagName !== "DETAILS") continue;
     if (el.open !== saved.open) el.open = saved.open;
     el[USER] = true;
   }
   for (const saved of snap.fields) {
-    const el = strict.get(saved.addr);
+    const el = heir(root, saved);
     if (!el || el === saved.node || el.tagName !== saved.node.tagName || el.type !== saved.node.type) continue;
     if (el.type === "checkbox" || el.type === "radio") {
       if (el.checked === saved.checked) continue;
@@ -146,8 +168,8 @@ export function restore(root, snap, { fire = false } = {}) {
     el[USER] = true;
     if (fire) el.dispatchEvent(new Event(el.tagName === "SELECT" || el.type === "checkbox" ? "change" : "input", { bubbles: true }));
   }
-  if (snap.focus && !(snap.focus.node.isConnected && root.contains(snap.focus.node))) {
-    const el = strict.get(snap.focus.addr);
+  if (snap.focus && !within(root, snap.focus.node)) {
+    const el = follow(root, snap.focus.addr, strictStep);
     if (el?.matches("input, textarea, select, button, summary, a[href], [tabindex]") && !secret(el)) {
       el.focus({ preventScroll: true });
       const range = snap.focus.range;
@@ -155,7 +177,7 @@ export function restore(root, snap, { fire = false } = {}) {
     }
   }
   for (const saved of snap.scroll) {
-    const el = saved.addr === undefined ? saved.node : saved.node.isConnected && root.contains(saved.node) ? saved.node : loose.get(saved.addr);
+    const el = saved.addr === undefined || within(root, saved.node) ? saved.node : follow(root, saved.addr, looseStep);
     if (!el) continue;
     if (el.scrollTop !== saved.top) el.scrollTop = saved.top;
     if (el.scrollLeft !== saved.left) el.scrollLeft = saved.left;
