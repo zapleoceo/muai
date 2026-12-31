@@ -1,13 +1,14 @@
-"""Номер прогона GitHub больше INTEGER: на SQLite разницы нет, на PostgreSQL запрос падал."""
+"""Номер прогона GitHub больше INTEGER: правило отметки находит свою попытку и на PostgreSQL."""
 from __future__ import annotations
 
 import os
 
 import pytest
+from ci_mail_kit import ci_env, ci_letter
+from office_mail_fake import REPO, SHA, mail_meta
 from vera_shared.db.engine import close_engine, get_session, init_engine
-from vera_shared.inbox.runtime_rapid.mark_read_ci import _incident
-from vera_shared.room.source_kind import SERVICE
-from vera_shared.room.task_events import record_event
+from vera_shared.db.models_office_mail import OfficeMailItemRow
+from vera_shared.inbox.runtime_rapid.mark_read_ci import admitted
 
 pytestmark = [
     pytest.mark.skipif(not os.environ.get("RUN_INTEGRATION_TESTS"),
@@ -15,26 +16,30 @@ pytestmark = [
     pytest.mark.asyncio,
 ]
 RUN = 52_153_367_430
-REPO = "zapleoceo/muai"
-SHA = "ab" * 20
+KEY = f"ci:{REPO}:{RUN}:1:{SHA}"
+
+
+def letter(key=KEY):
+    return ci_letter(content=mail_meta(RUN)[1], receipt__ci_key=key, receipt__decision="memory",
+                     receipt__task_id=None, receipt__task_ids=[])
 
 
 async def test_a_real_run_number_finds_its_own_attempt(monkeypatch, pg_schema_reset):
     url = os.environ["TEST_DATABASE_URL"]
     monkeypatch.setenv("DATABASE_URL", url)
+    ci_env(monkeypatch)
     await close_engine()
     engine = await init_engine(url)
     async with engine.begin() as conn:
         await pg_schema_reset(conn)
     try:
         async with get_session() as s:
-            await record_event(s, room="main", task_id="card-1", kind="ci_failed", agent="intake",
-                               source_kind=SERVICE, text="red",
-                               data={"repo": REPO, "run_id": RUN, "run_attempt": 1, "head_sha": SHA})
+            s.add(OfficeMailItemRow(key=KEY, kind="ci", decision="ignored",
+                                    reason="branch_without_card", task_ids=[]))
             await s.commit()
-            assert (await s.scalar(_incident("card-1", f"ci:{REPO}:{RUN}:1:{SHA}"))).data["run_id"] == RUN
-            assert await s.scalar(_incident("card-1", f"ci:{REPO}:{RUN}:2:{SHA}")) is None
-            assert await s.scalar(_incident("card-1", f"ci:{REPO}:{RUN + 1}:1:{SHA}")) is None
-            assert await s.scalar(_incident("card-1", f"ci:{REPO}:{RUN}:1:{'cd' * 20}")) is None
+        assert await admitted(*letter())  # only information: nothing for the owner to do
+        assert not await admitted(*letter(), exact=True)
+        assert not await admitted(*letter(f"ci:{REPO}:{RUN}:2:{SHA}"))
+        assert not await admitted(*letter(f"ci:{REPO}:{RUN + 1}:1:{SHA}"))
     finally:
         await close_engine()

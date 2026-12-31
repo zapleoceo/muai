@@ -9,7 +9,11 @@ from pydantic import BaseModel, Field
 from vera_shared.office import agent_answer
 from vera_shared.room import privacy
 from vera_shared.room.handoff import HandoffError
-from vera_shared.room.owner_actions import OWNER_DEFAULT_REASON
+from vera_shared.room.owner_actions import (
+    OWNER_AGENT,
+    OWNER_DEFAULT_REASON,
+    resume_holder_pause,
+)
 from vera_shared.room.questions import QuestionNotFound, QuestionState
 from vera_shared.room.source_kind import HUMAN
 from vera_shared.room.tasks import StaleLease, TaskBusy, TaskNotFound
@@ -33,6 +37,7 @@ from dashboard.console.ports import (
     NotAvailable,
 )
 from dashboard.console.queue_view import task_card
+from dashboard.console.waits import reads_personal
 from dashboard.csrf import same_origin_or_403
 from dashboard.tasks_service import (
     owner_close_question,
@@ -173,12 +178,17 @@ async def close_question(room: str, task_id: str, body: CloseQuestionBody) -> di
 async def task_action(room: str, task_id: str, action: str,
                       body: TaskActionBody | None = None) -> dict[str, bool]:
     reason = body.reason.strip() if body else ""
-    if not reason and agent_answer.caller():
+    agent = agent_answer.caller()
+    if not reason and agent:
         raise HTTPException(422, "agent must give a reason")
     reason = reason or OWNER_DEFAULT_REASON
     calls: dict[str, Callable[[], Awaitable[Any]]] = {
         "pause": lambda: owner_pause(room, task_id, reason, paused=True),
         "resume": lambda: owner_pause(room, task_id, reason, paused=False),
+        # The executor's own pause, lifted under the name of the caller. The owner's pause stays.
+        "resume_holder": lambda: resume_holder_pause(
+            room=room, task_id=task_id, reason=reason, actor=agent or OWNER_AGENT,
+            curator=reads_personal(), via="pult_mcp" if agent else "dashboard"),
         "wait_resolve": lambda: owner_resolve_wait(room, task_id, reason),
         "continue": lambda: owner_move(room, task_id, reason, action="continue"),
         "snooze": lambda: owner_move(room, task_id, reason, action="snooze",

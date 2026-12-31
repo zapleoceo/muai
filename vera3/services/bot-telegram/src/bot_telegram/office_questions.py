@@ -18,7 +18,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.tx_retry import run_transaction
-from vera_shared.office import owner_text, pm_engine
+from vera_shared.office import advocate_text, owner_text, pm_engine
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.question_handoff import route_next, silence_counts
 from vera_shared.office.question_route import in_jira
@@ -94,6 +94,11 @@ async def _claim() -> Delivery | None:
         if text is None and claim is None and owner_text.pm_writes(question, task):
             await _new_receipt(db, question.qid, owner_text.KIND, owner_text.wanted(question, moment))
             return None
+        if text is None and claim is None and owner_text.advocate_writes(question, task):
+            # PM does not write: the Advocate puts the question into plain words before the owner reads it.
+            await _new_receipt(db, question.qid, owner_text.KIND,
+                               owner_text.wanted(question, moment, owner_text.ADVOCATE))
+            return None
         if claim is None:
             claim = await _new_receipt(db, question.qid)
         elif not await _unchanged(db, claim):
@@ -155,6 +160,10 @@ async def send_next(send: Send, owner: int, bot: int) -> bool:
         await settle_unclear(utc_naive_now())
     except Exception as exc:
         log.warning("Office receipts check failed: %s", type(exc).__name__)
+    try:
+        await advocate_text.write_next(utc_naive_now())
+    except Exception as exc:  # the question then goes out in its own words after `owner_text.WAIT`
+        log.warning("Advocate text failed: %s", type(exc).__name__)
     row = await _claim()
     if row is None:
         return False

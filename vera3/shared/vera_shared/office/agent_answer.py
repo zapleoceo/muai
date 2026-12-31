@@ -1,5 +1,8 @@
 """An agent answers a question: any agent through the owner MCP, Duet and DOT also by a reply in Room.
 
+Nothing here is the only way to the owner. A refusal leaves the question open, and `question_handoff.route_next`
+gives it to him by the deadline when Duet and DOT are silent, have no session or have used up their limits.
+
 It is written under the agent's name, never as the owner. The name comes from the signed envelope of the call
 (`pult_bridge.ACTOR`) or from the token of the Room client, not from the request.
 """
@@ -24,16 +27,20 @@ from vera_shared.room.personal import is_personal, private_recipient
 from vera_shared.room.task_store import _locked
 from vera_shared.voice_help.policy import AGENT as VOICE
 
+#: Minutes after which the silence of Duet and DOT brings a question to the owner: the request and one repeat.
+_DEADLINE = int(2 * pm_engine.PRIVATE_WINDOW.total_seconds() // 60)
 REFUSED = ("Этот вопрос решает только Дима: доступы, необратимое или его согласие. "
            "Он отвечает сам в Пульте или в Telegram. Ответ агента не записан, вопрос остаётся открытым. "
-           "Чтобы передать вопрос ему, Дуэт или DOT отвечает в Room на просьбу с этим вопросом: status=blocked, "
-           "причина и свой instance.")
+           "Ждать Дуэта или DOT для этого не нужно: если они молчат, вопрос обычной карточки сам уходит владельцу "
+           f"в Telegram через {_DEADLINE} минут после просьбы к ним. Раньше его передаёт Дуэт или DOT ответом в Room "
+           "на просьбу с этим вопросом: status=blocked, причина и свой instance.")
 OWN = ("Автор не отвечает на свой вопрос. Другая сессия той же учётной записи передаёт свой instance. "
        "Ненужный вопрос автор снимает сам.")
-UNVERIFIED = ("Ответ не записан: вопрос закрывает или передаёт владельцу только сессия DOT. "
-              "Передай свой instance из hello.")
-ANOTHER = ("Ответ не записан: закрыть или передать вопрос можно только ответом на просьбу о нём, адресованную твоей учётной "
-           "записи (dot или claude-duet), с task_id той же карточки или без него.")
+UNVERIFIED = ("Ответ не записан: раньше срока вопрос закрывает или передаёт владельцу только сессия DOT. "
+              "Передай свой instance из hello. Без этого вопрос обычной карточки уйдёт владельцу сам по сроку.")
+ANOTHER = ("Ответ не записан: закрыть или передать вопрос раньше срока можно только ответом на просьбу о нём, адресованную "
+           "твоей учётной записи, dot или claude-duet, с task_id той же карточки или без него. Без такого ответа вопрос "
+           "обычной карточки уйдёт владельцу сам по сроку.")
 PRIVATE = "На вопрос личной карточки отвечают только DOT и Claude Duet. DOT передаёт свой instance."
 
 

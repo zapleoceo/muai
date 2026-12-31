@@ -47,6 +47,8 @@ async def intake() -> None:
         rows = [row.body for row in await db.scalars(select(Item).where(
             Item.kind == owner_text.KIND, Item.body["state"].as_string() == owner_text.WANTED).order_by(Item.id))]
     for row in rows:
+        if row.get("by") == owner_text.ADVOCATE:
+            continue  # the bot asked the Advocate, PM does not take new work
         try:
             await roles.enqueue(pm_engine.PM, SOURCE, TEXT, str(row["qid"]), {"qid": row["qid"]}, rank=0)
         except Exception as exc:  # one question must not hold the others
@@ -57,6 +59,8 @@ async def _wanted(db: AsyncSession, qid: int) -> tuple[Task, Question] | None:
     item = await db.get(Item, (owner_text.KIND, str(qid)), populate_existing=True)
     question = await db.get(Question, qid, populate_existing=True)
     if not item or item.body["state"] != owner_text.WANTED or not question or question.status != "open":
+        return None
+    if item.body.get("by") == owner_text.ADVOCATE:
         return None
     task = await db.get(Task, (question.room, question.task_id), populate_existing=True)
     return (task, question) if task and not is_personal(task) and not jira_only(task) else None
