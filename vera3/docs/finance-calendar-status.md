@@ -112,3 +112,28 @@ completeness is unverified: absent rows alone cannot establish complete account
 coverage. Categories without sufficient history stay unknown. Seasonality is not
 estimated by this initial twelve-week model. Weekly calendar estimates alone do not establish a complete balance forecast
 or confirm the completeness of future obligations.
+
+## Persisted account inclusion
+
+The centered chart saves account checkboxes through the existing
+`POST /console/api/finance/balances/selection` endpoint. The `excluded` list
+accepts stable account IDs, including accounts with negative balances. Settings
+remain in the server-side `finance_balances` document per currency, with the
+existing revision check. Reloading, signing in again, changing the period or
+renaming an identified account retains its inclusion. Excluding every account
+is supported and leaves the total unknown until accounts are included again.
+
+The same saved selection controls balance totals, historical balance charts and
+the centered forecast. It does not remove transactions from the journal or
+change balances and payments. Source and currency filters remain local chart
+filters. The existing `balances/shown` preference controls display separately.
+Legacy account names are accepted only when they identify a single account;
+an ambiguous name or stale revision returns 409 and requires a refresh.
+Saving a selection replaces preferences for the available accounts in that
+currency and retains preferences for accounts absent from the current data.
+The centered response exposes `selection_revisions` per currency for conflict
+checks and `selection_excluded` to retain exclusions outside the visible roster.
+Zero accounts omitted from the centered controls keep their saved exclusion
+when other checkboxes are changed; imported accounts without a confirmed
+balance use the same saved inclusion setting.
+Saving inclusion does not run the nightly refresh or change `nightly_as_of_day`.

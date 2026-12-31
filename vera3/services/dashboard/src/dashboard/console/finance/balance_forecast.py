@@ -164,7 +164,13 @@ def build(data: dict, entries: list[dict], today: date, radius: int, *, currency
     return {"today": anchor, "radius": radius, "dates": dates, **series,
             "partial": balance_projection.partial(selected, included, dates, radius, rates),
             "account_filter": sorted(account_ids),
-            "accounts": [{k: a[k] for k in ("id", "name", "currency", "source")} for a in roster],
+            "accounts": [{**{k: a[k] for k in ("id", "name", "currency", "source")},
+                          "excluded": bool(a.get("excluded"))} for a in roster],
+            "selection_excluded": {code: sorted(a["id"] for a in accounts.values()
+                                                 if a["currency"] == code and a.get("excluded"))
+                                   for code in {a["currency"] for a in accounts.values()}},
+            "selection_revisions": {code: group.get("rev", 0)
+                                    for code, group in data["balances"]["currencies"].items()},
             "coverage": {"selected": len(selected), "anchored": series["actual_coverage"][radius],
                          "planned": sum(not e["estimate"] for e in included), "estimated": sum(e["estimate"] for e in included),
                          "unmodelled": len(scoped) - len(included), "unassigned": unavailable,

@@ -143,7 +143,7 @@ export function balanceChart({data,code,finance,onChange}){
     rows.append(line);
     names.append(h("option",{value:a.account}));
     check.onchange=async()=>{
-      const excluded=accounts.filter((item,j)=>i===j?!check.checked:item.excluded).map(item=>item.account);
+      const excluded=accounts.filter((item,j)=>i===j?!check.checked:item.excluded).map(item=>item.account_id || item.account);
       if(!await save("selection",{currency:code,rev,excluded}))check.checked=!a.excluded;
     };
   });

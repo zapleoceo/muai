@@ -225,11 +225,11 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
         excluded = set(config.get("excluded", []))
         colors = config.get("colors", {})
         accounts = []
-        for key, a in sorted(groups[cur].items()):
+        for key, a in sorted(groups[cur].items(), key=lambda pair: (pair[1].name.casefold(), pair[0])):
             label = a.name.casefold()
-            item = a.series(days, label in excluded, confirmed, latest=latest)
+            item = a.series(days, key in excluded or label in excluded, confirmed, latest=latest)
             item["color"] = colors.get(label)
-            item["hidden"] = label in set(config.get("hidden", []))
+            item["hidden"] = bool({key, label} & set(config.get("hidden", [])))
             if identities is not None:
                 item["account_id"] = key
                 item["ambiguous_snapshot"] = a.ambiguous_snapshot
@@ -245,7 +245,10 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
 
 async def read(month: str, rows=fr.rows) -> dict:
     book = await rows(ledger.STORE)
-    return timeline(book, await st.rows(STORE), month, uncounted=same_purchase.uncounted(book, await same_purchase.known(book)))
+    settings = await st.rows(STORE)
+    identities = account_identity.Index([*book, *account_identity.keyed_snapshots(settings, ledger.today().isoformat())])
+    return timeline(book, settings, month, identities=identities,
+                    uncounted=same_purchase.uncounted(book, await same_purchase.known(book)))
 
 
 async def save(change: Selection | Snapshot | Color | Shown) -> dict:
@@ -279,11 +282,8 @@ async def save(change: Selection | Snapshot | Color | Shown) -> dict:
             points.append({"account": name, "day": day, "balance": format(change.balance, "f")})
             state["snapshots"] = points
         else:
-            group = (await read(change.month, st.rows))["currencies"].get(change.currency, {})
-            visible = {a["account"].casefold() for a in group.get("accounts", [])}
-            selected = {name.casefold() for name in change.excluded}
-            if not selected <= visible:
-                raise HTTPException(409, "Список счетов изменился. Обновите страницу")
-            state["excluded"] = sorted((set(state.get("excluded", [])) - visible) | selected)
+            from dashboard.console.finance import account_selection
+
+            state["excluded"] = await account_selection.exclusions(change, state)
         await st.edit(STORE, change.currency, state.get("rev", 0) if style else change.rev, state)
         return await read(change.month, st.rows)
