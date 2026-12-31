@@ -221,4 +221,14 @@ async def test_folded_server_load_skips_desktop_refresh(served, chromium, snapsh
         await summary.click()
     await expect(widget.get_by_role("slider").first).to_be_visible()
     assert len(seen) == 1
+    await page.evaluate("""() => {
+        document.querySelector('#launcher').setAttribute('data-covered', '');
+        document.dispatchEvent(new Event('visibilitychange'));
+    }""")
+    async with page.expect_response("**/api/server-load?period=day"):
+        await page.evaluate("""() => {
+            document.querySelector('#launcher').removeAttribute('data-covered');
+            document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+    assert len(seen) == 2
     assert not problems

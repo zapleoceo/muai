@@ -131,7 +131,7 @@ export function widgets(ctx) {
   let statsTimer = null;
   let rosterVersion = 0;
   let home;
-  function visible() { return !document.hidden && !root.hidden; }
+  function visible() { return !document.hidden && !root.hidden && !root.hasAttribute("data-covered"); }
   let serviceVersion = 0;
   let connectorGroups = [];
   function connectorRows() {
