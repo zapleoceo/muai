@@ -80,8 +80,11 @@ async def get_inbox(source: str = "", decision: str = "", q: str = Query("", max
                     since: str = Query("", max_length=64), reaction: str = Query("", max_length=24),
                     waiting: bool = False, oldest: bool = False,
                     project: str = Query("", max_length=128), area: Area | None = None,
-                    cards: bool = True) -> dict:
-    """`since` — etag прошлой страницы: без изменений ответ без тела (docs/console-live-store.md)."""
+                    cards: bool = True, brief: bool = False) -> dict:
+    """`brief` — только счётчики и короткий список «Ждут решения» для стола, остальные фильтры не читаются.
+    `since` — etag прошлой страницы: без изменений ответ без тела (docs/console-live-store.md)."""
+    if brief:
+        return await feed.undecided_brief()
     if (source and source not in (*NAMES, "finance")) or decision not in (
             "", *feed.DECISIONS, *feed.TASK_FILTERS, feed.UNDECIDED, "history"):
         raise HTTPException(422, "Неизвестный фильтр")
