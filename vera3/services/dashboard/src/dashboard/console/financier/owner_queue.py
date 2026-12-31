@@ -60,10 +60,10 @@ def _item(found: list[Row], offer: Row | None = None) -> Row:
 
 async def _items(refs: set[str]) -> list[Row]:
     """Все вопросы, свежие операции первыми. Каждая операция стоит в одном вопросе."""
-    known = [tx for named in (True, False) for tx in await backlog_reads.operations(refs, named=named)]
-    unexplained = {tx["id"]: tx for tx in known if not tx["known"]}
+    own, left = await backlog_reads.without_rules(refs)
+    unexplained = {tx["id"]: tx for tx in await backlog_reads.operations(refs, only=left) if not tx["known"]}
     asked = await _askable(refs, unexplained)
-    own, items, taken = {tx["id"] for tx in known}, [], set[int]()
+    items, taken = [], set[int]()
     for row in await suggestions.open_list(None):
         named = journal.named_in(row)
         # Догадка о чужой операции владельцу не показывается; догадка об уже отвеченных операциях не вопрос.

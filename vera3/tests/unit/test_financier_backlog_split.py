@@ -39,6 +39,7 @@ FUNCTIONS = {
 SHARED = {
     "backlog_reads": {
         "ruled_ids": ["refs", "only"],  # был _by_rules
+        "without_rules": ["refs"],
         "known_column": [],  # был _known
         "bind_lists": ["sql", "params"],  # был _bound
     },
@@ -64,7 +65,7 @@ def test_every_external_function_kept_its_parameters_and_lives_in_one_module():
     for name, expected in FUNCTIONS.items():
         assert _own_functions(_module(name)) == {**expected, **SHARED.get(name, {})}, name
     names = [function for functions in (*FUNCTIONS.values(), *SHARED.values()) for function in functions]
-    assert len(names) == len(set(names)) == 18
+    assert len(names) == len(set(names)) == 19
     assert sum(len(functions) for functions in FUNCTIONS.values()) == 14  # столько было у прежнего модуля
 
 

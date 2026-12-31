@@ -6,7 +6,7 @@ import pytest
 import pytest_asyncio
 from console_kit import client, console_app
 from dashboard.console.finance import scope
-from dashboard.console.financier import journal, owner_queue, suggestions
+from dashboard.console.financier import backlog_reads, journal, owner_queue, suggestions
 from dashboard.console.financier.question_text import Operation, question
 from financier_support import create_tables, sql
 from test_finance_auto_rules import M139
@@ -152,6 +152,24 @@ async def test_operations_still_under_review_or_explained_are_not_asked(sqlite_d
     assert "Слова модели" not in str(await owner_queue._items(REFS))
     await sql(sqlite_db, "DROP TABLE financier_seen")
     assert await owner_queue.current() == {"available": False, "question": None, "left": 0}  # это не «вопросов нет»
+
+
+async def test_rules_are_tried_only_on_operations_nothing_else_explains(sqlite_db, monkeypatch):
+    """Счётчик меню спрашивает очередь постоянно: объяснённые операции правилами не перебираются."""
+    rows = [(1, 1, "card", 1, "-10", "Shop One", "unknown"), (2, 1, "card", 2, "-20", None, "explained"),
+            (3, 1, "card", 3, "-30", "Shop Three", "explained")]
+    await seed_queue(sqlite_db, rows, monkeypatch)
+    await sql(sqlite_db, "UPDATE fin_transactions SET explained_by = 'owner' WHERE id IN (2, 3)")
+    tried, whole = [], backlog_reads.ruled_ids
+
+    async def ruled(refs, only=None):
+        tried.append(sorted(only))
+        return await whole(refs, only)
+
+    monkeypatch.setattr(backlog_reads, "ruled_ids", ruled)
+    assert [item["id"] for item in await owner_queue._items(REFS)] == ["tx:1"]
+    assert await backlog_reads.unexplained(REFS) == {1}
+    assert tried == [[1], [1]]
 
 
 TODAY = date(2026, 12, 20)
