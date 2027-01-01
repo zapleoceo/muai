@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 from console_kit import client, console_app
@@ -16,6 +17,7 @@ from dashboard.console.financier import (
     pair_sources,
 )
 from dashboard.console.studio_team import state as st
+from sqlalchemy import delete
 from test_finance import URL
 from test_finance_bidv import CARD, SENDER
 from test_finance_pairs import post
@@ -27,6 +29,7 @@ from test_financier_pair_agent import (  # noqa: F401  (scope is an autouse fixt
 )
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
+from vera_shared.db.models_money import EventMoneyRow
 
 OWN = "9876xx1234"
 # Repeated total, goods, subtotal, delivery, fee and discount in one paragraph with the padding of an HTML letter.
@@ -191,7 +194,7 @@ async def test_hidden_mail_is_never_shown(sqlite_db):
     receipt_id, _, ref = await posted()
     async with get_session() as db:
         (await db.get(EventRow, receipt_id)).triage_status = "hidden"
-    assert await pair_agent.gather(ref, []) == "no_candidates"
+    assert await pair_agent.gather(ref, []) == "no_candidates:no_other_source"
     assert await pair_sources.read({receipt_id}, frozenset()) == ({}, {receipt_id: "not_permitted"})
 
 
@@ -210,6 +213,65 @@ async def test_own_side_refusals_are_named(sqlite_db, monkeypatch):
         saved = await st.find(ledger.STORE, key)
         await st.edit(ledger.STORE, key, saved["rev"], {**saved, "account_key": account})
     assert await pair_agent.gather(ref, []) == "posted_bank"
+
+
+async def unindex(ident: int) -> None:
+    async with get_session() as db:
+        await db.execute(delete(EventMoneyRow).where(EventMoneyRow.event_id == ident))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", [PREFIX, PREFIX.replace("USD 2.20", "USD 2,20")])
+async def test_receipt_without_a_money_index_row_is_still_a_candidate(sqlite_db, text):
+    """The index is filled by backfills: Finance shows the lines of such a letter, so the search must find it too."""
+    receipt_id, bank_id, ref = await posted(text)
+    await unindex(receipt_id)
+    await pair_agent.schedule()
+    bundle = await pair_agent.load(ref, [])
+    assert [view["receipt_event"] for view in bundle.views] == [receipt_id]
+    await answered(claims(receipt_id, bank_id, text, total_quote=text[text.index("Total"):text.index(" \t Nomor")]))
+    assert await stage(ref) == "confirmed"
+    assert len(await st.rows(same_purchase.STORE)) == 1 and len(await st.rows(ledger.STORE)) == 1
+    # The link stays readable: the same search finds no source outside the proof.
+    page = await budget_agent.BudgetAgent.review("2026-12", size=None)
+    assert any(k.startswith(f"evt-{receipt_id}-") for k in page["attached"][ref]["evidence"])
+
+
+@pytest.mark.asyncio
+async def test_unindexed_refused_receipt_names_its_code(sqlite_db):
+    receipt_id, _, ref = await posted(owner="other")
+    await unindex(receipt_id)
+    assert await pair_agent.gather(ref, []) == "candidate_source:other_payer"
+
+
+@pytest.mark.asyncio
+async def test_empty_search_reports_impersonal_sizes(sqlite_db):
+    receipt_id, _, ref = await posted("Katalog 2.20 kg")  # the digits of the sum, but no money at all
+    await unindex(receipt_id)
+    await st.put(pair_pending.EXACT_PENDING, ref, {})
+    await pair_agent.schedule()
+    code = "sources_unavailable:no_candidates:no_other_source"
+    assert await stage(ref) == code
+    progress = await pair_pending.progress()
+    sizes = progress["sizes"][code]
+    assert sizes["scanned"] >= 1 and sizes["read"] == 1 and "unindexed" not in sizes
+    assert sum(n for name, n in sizes.items() if name.startswith("unmatched_")) >= 1
+    assert "2.20" not in str(progress) and REF not in str(progress)
+
+
+@pytest.mark.asyncio
+async def test_remembered_purchase_that_is_not_eligible_says_so(sqlite_db):
+    _, _, ref = await posted()
+    saved = await st.find(ledger.STORE, ref)
+    await st.edit(ledger.STORE, ref, saved["rev"], {**saved, "payer": "unknown"})
+    await st.put(pair_pending.EXACT_PENDING, ref, {})
+    await pair_agent.schedule()
+    assert await stage(ref) == "sources_unavailable:saved_ineligible"
+
+
+def test_amount_prefilter_covers_separators():
+    for amount, written in (("2.20", "2,2"), ("1234567.00", "1 234.567"), ("50000", "50000"), ("1500.05", "1,500.05")):
+        assert re.search(pair_sources._amount_pattern(amount), written)
 
 
 def test_total_quote_holds_one_labelled_sum():

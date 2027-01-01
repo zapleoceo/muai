@@ -128,7 +128,14 @@ DOT запускает `python scripts/financier_exact_retry.py` из `vera3` в
 с банковским письмом), `no_candidates:<коды>`. Коды чека: `receipt_no_amounts`, `receipt_other_payer`, `receipt_subject`
 (возврат, отказ, выписка), `receipt_declined`, `receipt_hold`, `receipt_offer`, `receipt_quoted`, `receipt_currency`,
 `receipt_other_total`, `receipt_breakdown` (части не складываются в итог), `receipt_amount_unproven`, `bank_notice`,
-`already_posted`, `bank_account`. Несколько кодов стоят через `+`. Прежний след без причины дополняет ближайший дневной проход.
+`already_posted`, `bank_account`, `not_bank`, `bank_money`, `no_other_source` (поиск не нашёл ни одного источника,
+кроме самой покупки). Несколько кодов стоят через `+`. Прежний след без причины дополняет ближайший дневной проход.
+Запомненная покупка, которую проход не может взять, получает `saved_ineligible`.
+
+Рядом с `stages` для `sources_unavailable` лежит `sizes`: только количества по этапам поиска. `indexed` (нашёл денежный
+индекс), `misfiled` (банковские письма другого проекта), `scanned` (личные письма тех же дней с цифрами суммы),
+`unindexed` (из них взяты без строки индекса), `unmatched_<код>` (просмотрены и не взяты: код закрытого источника или
+`money`, когда подтверждённой суммы покупки в письме нет), `ids`, `read`, `refused` и число пропусков по каждому коду.
 
 `<проверка>` называет первое несовпадение: форма ответа (`answer_shape`, `answer_events`, `reference_shape`), банковский источник, сумма, счёт или карта (`bank_source`, `bank_money`, `bank_account`, `bank_card`), сумма в чеке (`receipt_amount`), номер и цитаты (`reference_absent_in_bank`, `reference_absent_in_receipt`, `receipt_quote`, `bank_quote`, `card_quote`, `card_mask`), единственность (`reference_not_single`, `reference_is_bank_code`, `reference_in_other_source`, `second_bank_candidate`, `second_receipt_candidate`, `receipt_card_not_single`), итог чека (`total_quote` и коды чека выше), прежние решения и итоговые проверки учёта (`saved_ineligible`, `peer_ineligible`, `pair_decided`, `other_reference_known`, `evidence_gate`, `peer_changed`, `pair_gate`).
 
@@ -137,7 +144,9 @@ DOT запускает `python scripts/financier_exact_retry.py` из `vera3` в
 или изменения сумм. Эта read-only проекция повторно проверяет источники, денежные факты и решения владельца;
 недействующее доказательство не отображается.
 `pair_sources` ищет только разрешённые личные Gmail события по текущей сумме/валюте/дате и известным ID,
-не больше 12. Метка проекта, которую письму дал разбор входящих, говорит о назначении расхода и не решает,
+не больше 12. Денежный индекс `event_money` заполняют дозаполнения, а не приём письма, поэтому поиск читает и сами
+личные письма тех же дней, где есть цифры суммы (не больше 200, иначе сверка откладывается): берёт письмо с
+подтверждённой суммой чека или банковским списанием своей карты. Метка проекта, которую письму дал разбор входящих, говорит о назначении расхода и не решает,
 чей счёт платил. Официальное банковское уведомление из разрешённого ящика с меткой другого проекта читается
 наравне с личным при трёх условиях: это покупка по карте, которую журнал подтверждает как свою, сумма,
 валюта и дата совпадают с проведённой покупкой, метка не относится к IT STEP. Денежный индекс `event_money`

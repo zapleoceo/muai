@@ -63,11 +63,18 @@ async def remember_historical(ref: str) -> bool:
     return True
 
 
-async def progress() -> dict[str, int | dict[str, int]]:
-    """Сколько запомненных покупок на каком шаге сверки. Только коды шагов и количества."""
+async def progress() -> dict[str, int | dict]:
+    """Сколько запомненных покупок на каком шаге сверки. Только коды шагов и количества.
+
+    `sizes` есть только у шагов, где поиск источников не дал кандидата: сколько на каком этапе найдено и отброшено."""
     rows = await st.rows(EXACT_PENDING)
     stages: Counter[str] = Counter()
+    sizes: dict[str, Counter[str]] = {}
     for row in rows:
         state = await st.find(pair_agent.STATE, pair_agent.state_key(row["id"]))
-        stages[pair_agent.stage_of(state, row.get("retry"))] += 1
-    return {"remembered": len(rows), "stages": dict(sorted(stages.items()))}
+        stage = pair_agent.stage_of(state, row.get("retry"))
+        stages[stage] += 1
+        if state and state.get("stage") == stage and state.get("sizes"):
+            sizes.setdefault(stage, Counter()).update(state["sizes"])
+    return {"remembered": len(rows), "stages": dict(sorted(stages.items())),
+            **({"sizes": {stage: dict(sorted(found.items())) for stage, found in sorted(sizes.items())}} if sizes else {})}

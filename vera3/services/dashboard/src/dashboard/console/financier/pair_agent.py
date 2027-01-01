@@ -1,6 +1,7 @@
 """One evidence investigation on the existing private Finance engine. Never posts money."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -77,8 +78,11 @@ def _codes(name: str, codes: Iterable[str]) -> str:
     return ":".join((name, "+".join(sorted(set(codes))))).rstrip(":")
 
 
-async def gather(ref: str, options: list[str]) -> Bundle | str:
-    """The evidence of one purchase, or the code of the first refused step. A code holds no source text, number or sum."""
+async def gather(ref: str, options: list[str], sizes: Counter[str] | None = None) -> Bundle | str:
+    """The evidence of one purchase, or the code of the first refused step. A code holds no source text, number or sum.
+
+    `sizes` collects impersonal counts of the search: how many sources each step found and left out."""
+    sizes = Counter() if sizes is None else sizes
     policy = await load_policy("personal", "finance")
     if not policy.allowed:
         return "policy"
@@ -87,14 +91,17 @@ async def gather(ref: str, options: list[str]) -> Bundle | str:
     own = bidv.owned(book)
     if saved is None:
         return "saved_ineligible"
-    if (near := await src.near_ids(saved, own)) is None:
+    if (near := await src.near_ids(saved, own, sizes)) is None:
         return "too_many_candidates"
     ids = near | {n for k in [ref, *options] if (n := src.event_id(k)) is not None}
     ids |= {n for r in book if src.event_id(r["id"]) is not None and not r.get("archived")
             and r.get("kind") == "expense" and src.same_money(saved, r) if (n := src.event_id(r["id"])) is not None}
+    sizes["ids"] += len(ids)
     if len(ids) > src.LIMIT:
         return "too_many_candidates"
     documents, refused = await src.read(ids, own)
+    sizes["read"] += len(documents)
+    sizes["refused"] += len(refused)
     current = src.event_id(ref)
     if current not in documents:
         return _codes("own_source", [refused.get(current, "")])
@@ -123,7 +130,11 @@ async def gather(ref: str, options: list[str]) -> Bundle | str:
                 continue
             views.append({"receipt_event": n, "receipt_text": pair_receipt.context(
                 row, saved, [{"descriptor": descriptor, "card_last4": bank["card"]}], whole=True)})
-        elif found and src.same_money(saved, found[0]):
+        elif not found:
+            skipped.append("not_bank")
+        elif not src.same_money(saved, found[0]):
+            skipped.append("bank_money")
+        else:
             item, descriptor = found
             if ((item["classification"] == "unverified" and not same_purchase.proven_account(saved, item))
                     or saved.get("account_key") not in (None, "", item["account_key"])
@@ -133,7 +144,8 @@ async def gather(ref: str, options: list[str]) -> Bundle | str:
             views.append({"event_id": n, "descriptor": descriptor, "card_last4": item["card"], "amount": item["amount"],
                           "currency": item["currency"], "date": item["day"], "confirmed_bank": item["classification"] == "receipt"})
     if not views:
-        return _codes("no_candidates", skipped)
+        sizes.update(skipped)
+        return _codes("no_candidates", skipped or ["no_other_source"])
     docs = await st.rows(same_purchase.STORE)
     given = await same_purchase.known(book)
     book = [{**r, **given.evidence.get(r["id"], {})} for r in book]
@@ -146,10 +158,11 @@ async def gather(ref: str, options: list[str]) -> Bundle | str:
 
 
 async def _state(ref: str, group: str, stamp: str, decision: str, reason: str, stage: str,
-                 retry: str | None = None) -> None:
+                 retry: str | None = None, sizes: dict[str, int] | None = None) -> None:
     """`stage` is the impersonal trace of the last step; `retry` is the addressed repeat this state answers."""
     await st.put(STATE, state_key(ref), {"group": group, "stamp": stamp, "decision": decision, "reason": reason,
-                                         "stage": stage, **({"retry": retry} if retry else {})})
+                                         "stage": stage, **({"retry": retry} if retry else {}),
+                                         **({"sizes": sizes} if sizes else {})})
 
 
 def stage_of(state: Row | None, retry: str | None) -> str:
@@ -182,6 +195,10 @@ async def schedule() -> None:
     proven = {saved["id"] for saved, _, _ in await evidence_links.read(book, docs)}
     pending = [{**r, "asks": "pair"} for r in book
                if r["id"] in remembered and r["id"] not in proven]
+    for row in pending:  # a remembered purchase that the pass cannot take says so instead of staying silent
+        if not eligible(row) and await st.find(STATE, state_key(row["id"])) is None:
+            await _state(row["id"], group_mark(row), "unavailable", "owner", "Покупка не подходит для сверки.",
+                         "sources_unavailable:saved_ineligible", retries.get(row["id"]))
     for row in [*pending, *page["items"]]:
         if row["id"] in proven or not eligible(row):
             continue
@@ -191,12 +208,14 @@ async def schedule() -> None:
         # An addressed repeat is one new investigation, even when the sources are the same as last time.
         retry = retries.get(ref)
         seen = bool(current) and current.get("retry") == retry
-        bundle = await gather(ref, options)
+        counted: Counter[str] = Counter()
+        bundle = await gather(ref, options, counted)
         if isinstance(bundle, str):
-            stage = "sources_unavailable:" + bundle
-            if not seen or (current.get("group"), current.get("stamp"), current.get("stage")) != (group, "unavailable", stage):
+            stage, sizes = "sources_unavailable:" + bundle, dict(sorted((+counted).items()))
+            kept = (current.get("group"), current.get("stamp"), current.get("stage"), current.get("sizes", {}))
+            if not seen or kept != (group, "unavailable", stage, sizes):
                 await _state(ref, group, "unavailable", "owner", "Не найден доступный первоисточник подтверждённой операции владельца.",
-                             stage, retry)
+                             stage, retry, sizes)
             continue
         if seen and current.get("stamp") == bundle.stamp:
             continue
