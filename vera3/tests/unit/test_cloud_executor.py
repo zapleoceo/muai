@@ -54,15 +54,15 @@ async def test_a_pm_card_goes_from_the_entry_to_the_result(office, sqlite_db, pr
     assert names[f"{CLOUD}/{SESSION}"].startswith("Claude, облако") and names["claude"] == "Claude"
 
 
-async def test_a_personal_card_stays_closed(office, sqlite_db):  # noqa: F811
+async def test_a_personal_card_is_read_taken_and_closed(office, sqlite_db):  # noqa: F811
     await pm_card(sqlite_db, "muai", personal=True)
     async with office() as o:
-        instance = await o.enter(CLOUD, session=SESSION)
-        result = await o.rpc(CLOUD, "tools/call", {
-            "name": "task_claim", "arguments": {"task_id": "work", "instance": instance}})
-    assert result.get("isError") or result["structuredContent"]["ok"] is False
-    async with sqlite_db() as db:
-        assert (await db.get(Task, ("main", "work"))).lease_holder is None
+        me = {"instance": await o.enter(CLOUD, session=SESSION), "task_id": "work"}
+        assert (await o.call(CLOUD, "task_get", **me))["task"]["personal"] is True
+        taken = await o.call(CLOUD, "task_claim", **me, estimate_hours=1)
+        done = await o.call(CLOUD, "task_finish", **me, fencing_token=taken["task"]["fencing_token"],
+                            owner_result="Личная карточка закрыта.", note="Приёмка")
+    assert done["status"] == "done"
 
 
 async def test_every_start_needs_its_own_session_name(office):  # noqa: F811

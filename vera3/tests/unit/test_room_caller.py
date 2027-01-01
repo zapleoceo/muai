@@ -110,7 +110,8 @@ async def test_parallel_calls_of_two_agents_see_only_their_own_caller(sqlite_db,
             both.set()
         await asyncio.wait_for(both.wait(), 5)  # both calls are inside the boundary at once
         caller = current_caller()
-        return {"agent": caller.agent, "instance": caller.instance, "personal": privacy.may_name(CLOSED),
+        assert privacy.may_name(CLOSED)  # reading is open to both
+        return {"agent": caller.agent, "instance": caller.instance, "personal": caller.personal,
                 "session": await short_tools.session_of(caller.agent, instance)}
 
     checked = require_executor(probe)
@@ -164,7 +165,7 @@ async def test_a_foreign_handle_is_refused_as_before(sqlite_db):
 @pytest.mark.parametrize(("actor", "session"), [
     ("claude-duet", "Duet"), ("dot", "DOT"), ("codex", "DOT"), ("dot", "Dev"), ("codex", "Fresh"),
     ("claude", "DOT"), ("claude", "Fresh")])
-async def test_personal_cards_are_read_by_the_same_callers_as_before(sqlite_db, actor, session):
+async def test_the_senders_for_the_owner_are_the_same_callers_as_before(sqlite_db, actor, session):
     joined = await _join(sqlite_db, actor, session)
     for handle in (joined["instance"], None):
         assert (await collect_caller(actor, handle)).personal is await privacy.reader(actor, handle), handle

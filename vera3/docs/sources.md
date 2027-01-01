@@ -719,7 +719,7 @@ FROM sample
 
 Личный WhatsApp: `vera3-ingestor-whatsapp` на Baileys (Node), события через
 `POST /event/whatsapp`, состояние подключения — `POST /event/whatsapp/status`
-(`gateway/events.py`). Медиа media-worker читает через сокет `wa_control`. Дуэт и DOT читают переписку через
+(`gateway/events.py`). Медиа media-worker читает через сокет `wa_control`. Исполнители Офиса читают переписку через
 `room_whatsapp`, а сообщения, ответы и реакции идут через `room_task_outgoing` (сокет `wa_send`).
 Подробности: [owner-inbox.md](owner-inbox.md), [event-money.md](event-money.md).
 

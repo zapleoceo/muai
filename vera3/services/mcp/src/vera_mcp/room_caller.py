@@ -1,7 +1,7 @@
 """Who calls a Room tool: read once per call and shared by everything that runs inside it.
 
-`require_executor` reads the instance profile once, decides whether the caller reads personal cards and keeps
-both for the call. The tools take the profile from here instead of reading the row again. The value is reset
+`require_executor` reads the instance profile once, decides whether the caller acts for the owner's personal
+channels (`Caller.personal`: sends to WhatsApp) and keeps both for the call. The tools take the profile from here instead of reading the row again. The value is reset
 when the call ends, and asyncio gives every request its own copy of the context, so parallel calls never see
 each other's caller. Code outside a call, or asking about another agent or handle, reads the row as before."""
 from __future__ import annotations
@@ -25,7 +25,7 @@ FRESH_S = 5.0
 
 @dataclass(frozen=True)
 class Caller:
-    """The agent of the token, its handle, the profile of the handle and the right to read personal cards."""
+    """The agent of the token, its handle, the profile of the handle and the right to send to personal WhatsApp."""
 
     agent: str
     instance: str | None
@@ -83,7 +83,7 @@ async def caller_profile(agent: str, instance: str | None) -> dict[str, Any]:
         return dict(caller.profile)
     info = await instance_profile(agent, instance)
     if caller is not None:
-        # The right to read personal cards stays as the call began, the boundary set it once before too.
+        # The right to send stays as the call began.
         _current.set(replace(caller, profile=info, read_at=time.monotonic()))
     return dict(info)
 

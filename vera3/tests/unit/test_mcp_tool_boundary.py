@@ -11,7 +11,7 @@ from mcp.shared.exceptions import MCPError
 from vera_mcp import link_tools, room_common, server
 from vera_mcp.tool_boundary import GuardedServer, raised_by_us
 from vera_shared.room import task_wait
-from vera_shared.room.task_errors import PersonalCard, TaskBusy
+from vera_shared.room.task_errors import TaskBusy, TaskNotFound
 
 pytestmark = pytest.mark.asyncio
 SECRET = "SELECT secret FROM t -- sk-live-123"
@@ -44,11 +44,11 @@ async def test_listed_refusals_need_no_wrapper():
     async def busy() -> None:
         raise TaskBusy("held: codex")
 
-    async def personal() -> None:
-        raise PersonalCard("card-1")
+    async def missing() -> None:
+        raise TaskNotFound("main", "card-1")
 
     assert await said(busy) == "task_busy: held: codex"
-    assert (await said(personal)).startswith("not_allowed: ")
+    assert (await said(missing)).startswith("task_not_found: ")
 
 
 @pytest.mark.parametrize("kind", [ValueError, RuntimeError, LookupError, PermissionError, OSError])

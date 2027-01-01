@@ -1,8 +1,8 @@
 """Every point through which an agent reads cards, messages or events, in one table.
 
 The set of points comes from the registered MCP tools, handlers and routes. A new one fails the test
-until it is listed here as checked or as exempt with a reason. The rule of a card is personal.is_personal:
-the mark, and without a mark the project. An incoming item is personal until its mark is cleared."""
+until it is listed here as checked or as exempt with a reason. A personal card or item is read like any other;
+what is still closed is what reaches an agent unasked."""
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,7 +22,7 @@ from vera_shared.db.models_room_events import (
 from vera_shared.room import event_outbox, privacy
 from vera_shared.timeutil import utc_naive_now
 
-# Tools that name a card. Each must refuse a personal one before its body runs.
+# Tools that name a card. Reading a personal one is open, writes keep their own checks.
 NAMED = """post task_open task_claim task_finish ask_owner task_get task_update room_post room_inbox
 room_history room_task_open room_task_claim room_task_update room_task_progress room_task_state
 room_task_history room_task_wait room_task_release room_task_cancel room_task_image room_task_qa_submit
@@ -30,16 +30,15 @@ room_task_ask room_task_answer_ack
 room_task_questions room_task_handoff room_task_handoff_accept room_task_handoff_decline room_task_attest
 room_task_attested_complete room_task_personal room_task_outgoing room_task_prepare_message room_closure_notice
 room_task_metadata_correct""".split()
-# Tools that list without being told what: the argument sets, and an ordinary card the answer must hold,
-# so that an empty answer cannot pass for a clean one.
+# Tools that list without being told what, with their argument sets. Lists hold the personal cards.
 LISTS = {
-    "hello": ([{"model": "fixture-1"}], "plain-own"),
-    "task_list": ([{}, {"queue": "all"}, {"queue": "mine"}], "plain-"),
-    "task_next": ([{}], "plain-"), "room_task_next": ([{}], "plain-"),
-    "inbox": ([{}], "plain"), "room_inbox": ([{}], "plain"), "room_inbox_wait": ([{"timeout_s": 0}], "plain"),
-    "room_history": ([{}], "plain"), "room_tasks": ([{}, {"queue": "open"}], "plain-"),
-    "room_task_inventory": ([{}], "plain-"), "room_task_changes": ([{"after_id": 0}], "plain-"),
-    "machine_sessions": ([{}, {"computer": "acer"}], "plain-"),
+    "hello": [{"model": "fixture-1"}],
+    "task_list": [{}, {"queue": "all"}, {"queue": "mine"}],
+    "task_next": [{}], "room_task_next": [{}],
+    "inbox": [{}], "room_inbox": [{}], "room_inbox_wait": [{"timeout_s": 0}],
+    "room_history": [{}], "room_tasks": [{}, {"queue": "open"}],
+    "room_task_inventory": [{}], "room_task_changes": [{"after_id": 0}],
+    "machine_sessions": [{}, {"computer": "acer"}],
 }
 NEXT = ("task_next", "room_task_next")
 BY_MESSAGE = {"inbox": "message_id", "room_message_get": "id"}
@@ -54,8 +53,8 @@ ROOM_EXEMPT = {
     "room_executor_report": "receipt of the caller's own passport",
     "room_rules_ack": "rules version",
     "office_guard_check": "verdict of pure rules over the caller's facts, reads no card",
-    "room_whatsapp": "the owner's WhatsApp for Duet and DOT, refusals are checked in test_whatsapp_send.py",
-    "room_zalo": "the owner's Zalo for Duet and DOT, refusals are checked in test_zalo_read.py and test_mcp_room_auth.py",
+    "room_whatsapp": "the owner's WhatsApp, reading and send refusals are checked in test_whatsapp_send.py",
+    "room_zalo": "the owner's Zalo, checked in test_zalo_read.py and test_mcp_room_auth.py",
     "room_family_add": "write only, answers with id and rev",
     "office_hello": "enrolment and rules", "office_report": "receipt of the caller's own passport",
     "office_probe_result": "probe verdict",
@@ -123,63 +122,52 @@ def test_the_hub_reads_nothing_of_its_own():
     assert [path.name for path in sources if own_reads.search(path.read_text(encoding="utf-8"))] == []
 
 
-def _leaks(text: str) -> list[str]:
-    return [mark for mark in (world.SECRET, *world.HIDDEN) if mark in text]
-
-
 FOREIGN = [("claude", "Fresh"), ("dot", "Dev")]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("actor", "session"), FOREIGN)
-async def test_a_named_personal_card_is_refused(sqlite_db, actor, session):
+async def test_a_named_personal_card_is_read(sqlite_db, actor, session):
     joined, _ = await world.build(sqlite_db, actor, session)
     tools = _tools(server.build_room_mcp())
-    for name in NAMED:
-        # The mark is changed only by those who read it: refused by its own check.
-        extra = {"personal": False} if name == "room_task_personal" else {}
+    for name in ("task_get", "room_task_history", "room_history"):
         for key in world.HIDDEN:
-            ok, text = await _answer(tools[name], joined, actor, task_id=key, **extra)
-            assert not ok and ("личн" in text.lower() or "not_allowed" in text), (name, key, text)
-            assert world.SECRET not in text, (name, key, text)
+            ok, text = await _answer(tools[name], joined, actor, task_id=key)
+            assert ok and world.SECRET in text, (name, key, text)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("actor", "session"), FOREIGN)
 @pytest.mark.parametrize("name", LISTS)
-async def test_a_list_holds_nothing_personal(sqlite_db, name, actor, session):
+async def test_a_list_holds_personal_cards(sqlite_db, name, actor, session):
     joined, _ = await world.build(sqlite_db, actor, session)
     if name in NEXT:
         await world.free_every_card(sqlite_db)
     if name == "machine_sessions":
         await world.sits_at(sqlite_db, joined, "Acer")
-    variants, ordinary = LISTS[name]
-    for arguments in variants:
+    for arguments in LISTS[name]:
         if name == "hello":  # its own cards are those of the instance it resumes
             arguments = {**arguments, "resume": joined["instance"]}
         ok, text = await _answer(_tools(server.build_room_mcp())[name], joined, actor, **arguments)
         if name in NEXT:  # the mark does not limit a lease (owner, 01.01.2027): the taker gets the first card of the queue
             assert ok and any(key in text for key in world.HIDDEN), text
             continue
-        assert not _leaks(text), text
-        assert ok and ordinary in text, text
+        assert ok and any(mark in text for mark in (world.SECRET, *world.HIDDEN)), text
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("actor", "session"), FOREIGN)
-async def test_a_message_or_item_by_number_is_refused(sqlite_db, actor, session):
+async def test_a_personal_message_or_item_by_number_is_read(sqlite_db, actor, session):
     joined, messages_of = await world.build(sqlite_db, actor, session)
     tools = _tools(server.build_room_mcp())
     for name, argument in BY_MESSAGE.items():
         for key, ident in messages_of.items():
             ok, text = await _answer(tools[name], joined, actor, **{argument: ident})
-            assert not ok and "not found" in text and world.SECRET not in text, (name, key, text)
+            assert ok and world.SECRET in text, (name, key, text)
     for name in BY_EVENT:
         for ident in world.CLOSED_EVENTS:
             ok, text = await _answer(tools[name], joined, actor, event_id=ident)
-            assert not ok and "not_allowed" in text and world.SECRET not in text, (name, ident, text)
-        ok, text = await _answer(tools[name], joined, actor, event_id=world.OPEN_EVENT)
-        assert ok and "cleared" in text and world.SECRET not in text, (name, text)
+            assert ok and f"{world.SECRET} {ident}" in text, (name, ident, text)
 
 
 @pytest.mark.asyncio

@@ -23,7 +23,7 @@ from vera_mcp.auth import client_of
 from vera_mcp.room_common import Ident, Instance, Room, _room
 from vera_mcp.room_message_format import size_issue
 from vera_mcp.room_prepare_message import room_task_prepare_message
-from vera_mcp.whatsapp_read_tool import require_reader
+from vera_mcp.whatsapp_read_tool import require_sender
 
 Step = Literal["prepare", "show", "ok", "reject", "start", "sent", "failed", "unknown"]
 Channel = Literal["telegram", "zalo", "whatsapp", "email", "calendar", "other"]
@@ -95,7 +95,7 @@ async def room_task_outgoing(task_id: Ident, step: Step, channel: Channel, recip
                              locked: bool = False) -> dict[str, Any]:
     """Журнал писем и сообщений: кому, по какой карточке и отпечаток содержания. Подтверждение владельца или координатора не требуется. Для своего коннектора после доставки вызови sent с recipient, text и коротким to; failed или unknown записывают другой исход. Подготовка и проверка необязательны, прежние шаги сохранены для совместимости.
     Перед внешней отправкой подготовь текст через room_task_prepare_message. Передавай готовый или согласованный текст с locked=true на всех шагах. to — только короткое имя для журнала. Проверь адрес recipient отдельно.
-    Для channel=zalo и channel=whatsapp шаг start отправляет сообщение сервером и записывает итог. Личный WhatsApp доступен только DOT и Дуэту. request_id привязывает одну доставку к точному получателю и тексту; повтор возвращает сохранённый итог. После неизвестного исхода проверь переписку перед повтором. Сервисные права, форматы адресов и лимиты каналов сохраняются. Полный текст и адрес в журнале не сохраняются, только отпечаток, имя получателя, канал, время и ссылка."""
+    Для channel=zalo и channel=whatsapp шаг start отправляет сообщение сервером и записывает итог. Отправляют в личный WhatsApp только DOT и Дуэт. request_id привязывает одну доставку к точному получателю и тексту; повтор возвращает сохранённый итог. После неизвестного исхода проверь переписку перед повтором. Сервисные права, форматы адресов и лимиты каналов сохраняются. Полный текст и адрес в журнале не сохраняются, только отпечаток, имя получателя, канал, время и ссылка."""
     room, me = _room(room), await _actor(ctx, instance)
     zalo = channel == zalo_send.CHANNEL
     ready = zalo_send.require_ready if zalo else None
@@ -105,7 +105,7 @@ async def room_task_outgoing(task_id: Ident, step: Step, channel: Channel, recip
     if zalo:
         zalo_send.recipient_of(recipient)
     elif server_sent:
-        await require_reader(me.agent, instance)
+        await require_sender(me.agent, instance)
         await whatsapp_send.require_known(recipient, text)
         ready = partial(whatsapp_send.require_ready, recipient)
     if server_sent:

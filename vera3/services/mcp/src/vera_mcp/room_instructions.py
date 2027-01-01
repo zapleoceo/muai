@@ -17,6 +17,6 @@ task_open: завести карточку.
 task_update: ход, оценка, ожидание, срок, старт и конец (run).
 task_finish: готово, вернуть в очередь, нужна помощь.
 ask_owner: вопрос владельцу и его ответ.
-event_get: входящее своей карточки, личное только DOT и Duet.
+event_get: входящее по номеру, личное читают все.
 room_task_prepare_message: без отправки. Для письма задай subject, используй plain и html. Передавай готовый текст без правок с locked=true.
 room_task_outgoing: журнал, для WhatsApp и Zalo шаг start отправляет текст."""

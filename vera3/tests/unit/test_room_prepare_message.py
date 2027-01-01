@@ -32,7 +32,6 @@ from vera_mcp.room_prepare_message import ChartItem, room_task_prepare_message
 from vera_shared import outgoing_editor
 from vera_shared.office.outbound_message import message_digest, request_fingerprint
 from vera_shared.room import privacy
-from vera_shared.room.task_errors import PersonalCard
 
 pytestmark = pytest.mark.asyncio
 RID = "preview-unit-01"
@@ -100,8 +99,9 @@ async def test_ai_is_opt_in_and_takes_neither_address_nor_display_name(sqlite_db
     edit.assert_awaited_once_with("Встреча", channel="threads", audience="public", purpose="report", markup="plain")
     await privacy.mark_card(room="main", task_id=key, personal=True, agent="claude-duet")
     await preview(key, "threads", "Встреча", ai=True, anonymized=True)
-    with pytest.raises(PersonalCard):
-        await preview(key, "threads", "Встреча", reader=False)
+    assert (await preview(key, "threads", "Встреча", reader=False))["text"] == "Встреча"
+    with pytest.raises(ToolError, match="not_allowed"):
+        await preview(key, "whatsapp", "Встреча", reader=False)
     edit.assert_awaited_once()
 
 

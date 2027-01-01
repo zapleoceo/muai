@@ -15,7 +15,6 @@ from vera_mcp.zalo_read_tool import room_zalo
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_mcp import McpAuditRow
-from vera_shared.room import privacy
 
 pytestmark = pytest.mark.asyncio
 ACCOUNT = "zalo:" + "a" * 24
@@ -46,23 +45,16 @@ async def seed() -> None:
 
 
 @pytest_asyncio.fixture
-async def permitted(sqlite_db, monkeypatch):
-    async def profile(agent, handle):
-        return {"session": {"d": "DOT", "u": "Duet", "c": "dev"}.get(handle)}
-    monkeypatch.setattr(privacy, "instance_profile", profile)
+async def permitted(sqlite_db):
     await seed()
 
 
-@pytest.mark.parametrize("agent,instance", [("dot", "c"), ("dot", None), ("pm", "c"), ("codex", "c")])
-async def test_denied_before_audit_or_receiver(permitted, monkeypatch, agent, instance):
-    async def forbidden():
-        pytest.fail("unauthorized socket access")
-    monkeypatch.setattr(zalo_send, "receiver_status", forbidden)
-    for action in ("status", "chats", "history"):
-        with pytest.raises(ToolError, match="not_allowed"):
-            await room_zalo(action, ctx(agent), instance=instance)
+@pytest.mark.parametrize("agent", ["dot", "codex", "claude"])
+async def test_any_executor_reads_and_is_audited(permitted, agent):
+    """Registration is checked by the Room boundary, see test_mcp_room_auth.py."""
+    assert len((await room_zalo("chats", ctx(agent), instance="c"))["chats"]) == 3
     async with get_session() as db:
-        assert list(await db.scalars(select(McpAuditRow))) == []
+        assert [row.client for row in await db.scalars(select(McpAuditRow))] == [agent]
 
 
 @pytest.mark.parametrize("agent,instance", [("dot", "d"), ("claude-duet", "u")])

@@ -4,7 +4,6 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
-from mcp.server.mcpserver.exceptions import ToolError
 from sqlalchemy import select
 from test_new_answer import NEW, _brief, _by_agent, _owner_silence
 from test_one_answer_rule import DUET, _answer, _body, _inbox
@@ -70,23 +69,14 @@ def _is_new(answer):
 
 
 @pytest.mark.parametrize("status,holder", [("open", None), ("in_progress", "claude-duet"), ("in_progress", "dot"),
-                                           ("in_progress", "claude"), ("done", None), ("cancelled", None)])
-async def test_duet_and_dot_read_the_answer_in_force(sqlite_db, status, holder):
+                                           ("in_progress", "claude"), ("in_progress", "broker-codex"),
+                                           ("done", None), ("cancelled", None)])
+async def test_every_executor_reads_the_answer_in_force(sqlite_db, status, holder):
     ident, _, joined = await _world(sqlite_db, status, holder)
-    for actor in ("claude-duet", "dot"):
+    for actor in ("claude-duet", "dot", "claude", "broker-codex"):
         _is_new((await _short("event_get", joined[actor], actor, event_id=ident))["answer"])
         _is_new((await _call(room_inbox_event, joined[actor], actor, event_id=ident))["answer"])
     assert NEW not in await _public() and OLD not in await _public() and await _owner_silence()
-
-
-@pytest.mark.parametrize("status,holder", [("open", None), ("in_progress", "dot"), ("in_progress", "broker-codex"), ("done", None)])
-async def test_a_stranger_gets_a_refusal_without_the_text(sqlite_db, status, holder):
-    ident, _, joined = await _world(sqlite_db, status, holder)
-    for read in (_short("event_get", joined["claude"], "claude", event_id=ident),
-                 _call(room_inbox_event, joined["claude"], "claude", event_id=ident)):
-        with pytest.raises(ToolError, match="not_allowed") as refused:
-            await read
-        assert NEW not in str(refused.value) and OLD not in str(refused.value)
 
 
 async def test_the_holder_of_the_card_reads_it_and_needs_nobody(sqlite_db):
@@ -96,14 +86,11 @@ async def test_the_holder_of_the_card_reads_it_and_needs_nobody(sqlite_db):
     async with get_session() as s:
         note, = await s.scalars(select(RoomMessageRow))
         assert note.to_agent == "claude" and f"event_get {ident}" in note.body
-        (await s.get(RoomTaskRow, ("main", key))).lease_until = utc_naive_now() - timedelta(minutes=1)
-    with pytest.raises(ToolError, match="not_allowed"):  # the right ends together with the lease
-        await _short("event_get", joined["claude"], "claude", event_id=ident)
 
 
 @pytest.mark.parametrize("holder,card", [("broker-codex", None), ("claude", "another-card")])
-async def test_a_holder_who_cannot_open_the_message_is_checked_by_duet_and_dot(sqlite_db, holder, card):
-    """A run of the broker has no Office tools, a card with another number gives no right to the message."""
+async def test_a_holder_who_is_not_told_to_read_gets_a_second_card(sqlite_db, holder, card):
+    """A run of the broker has no Office tools, a card with another number is not the card of the message."""
     ident, key, joined = await _world(sqlite_db, "in_progress", holder, card=card)
     assert (await _card(key)).holder_instance == joined[holder]["instance_id"]  # a real seat, not only a name
     follow = await _card(f"inbox-answer-{ident}")
@@ -117,7 +104,7 @@ async def test_a_holder_who_cannot_open_the_message_is_checked_by_duet_and_dot(s
     _is_new((await _short("event_get", joined["dot"], "dot", event_id=ident))["answer"])
 
 
-async def test_a_closed_message_is_not_opened_by_its_card(sqlite_db):
+async def test_a_personal_message_is_read_while_its_card_still_gets_a_check(sqlite_db):
     ident, key = await _by_agent(None, OLD, pm_preparing=False)
     joined = await _join(sqlite_db, "claude", "Fresh")
     async with get_session() as s:
@@ -128,8 +115,7 @@ async def test_a_closed_message_is_not_opened_by_its_card(sqlite_db):
                           holder_instance=seat.instance_id, lease_until=utc_naive_now() + timedelta(minutes=10)))
     assert await _answer(ident, NEW)
     assert key in (await _card(f"inbox-answer-{ident}")).next_action
-    with pytest.raises(ToolError, match="not_allowed"):
-        await _short("event_get", joined, "claude", event_id=ident)
+    assert (await _short("event_get", joined, "claude", event_id=ident))["answer"]["text"] == NEW
 
 
 async def test_a_free_card_waits_for_the_check_and_then_goes_on(sqlite_db):
