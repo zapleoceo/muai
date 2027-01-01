@@ -32,6 +32,7 @@ OWN_WINDOW = timedelta(days=365)
 ASKS = ("needs_owner", "reply_needed")
 ASKED = "В группе обращаются к владельцу по нику. Нужен ли ответ?"
 TO_OTHER = "обращение к другому"
+DETACHED = "ответ на сообщение из другого чата без участия владельца"
 _NOT_NAMES = re.compile(r"https?://\S+|www\.\S+|\S+@\S+\.\S+|\b[\w-]+(?:\.[\w-]+)+/\S*", re.I)
 _NICK = r"@[A-Za-z0-9_]{4,32}(?!\w)"
 _AND = r"(?:и|та|і|and|&|\+)"
@@ -239,6 +240,31 @@ async def _addressee(row: Row) -> tuple[str | None, bool]:
     return OTHER, bool(address)
 
 
+def _detached(meta: Row) -> bool:
+    """A reply to another chat, where the owner never wrote: its original is not stored and cannot be checked."""
+    return (meta.get("external_reply") is True and meta.get("owner_participates") is False
+            and meta.get("chat_kind") in ("group", "channel") and meta.get("direction") == "received")
+
+
+async def _calls_nobody_here(row: Row) -> bool:
+    """The words do not reach the owner: no name, tag, unknown username, money, term or access. A doubt is False."""
+    if sensitive(row) or _keeps(row):
+        return False
+    text = _NOT_NAMES.sub(" ", parse_content(row.get("content")).body)
+    named = {name.casefold() for name in USERNAME.findall(text)}
+    plain = re.sub(_NICK, " ", text)
+    try:
+        async with asyncio.timeout(READ_S):
+            owner = await _owner()
+            if (not owner or not owner.nick or not owner.words or owner.nick in named or named & _TAGS
+                    or _SHARED.search(plain) or _is_named(plain, owner.words, owner.tokens)):
+                return False
+            return not (named and not await _other_people(named, owner) or await foreign_accounts(owner.ids))
+    except (TimeoutError, SQLAlchemyError) as exc:
+        log.warning("addressee unknown: %s", type(exc).__name__)
+        return False
+
+
 async def apply(result: Row, row: Row, *, waits: int = 0) -> Row:
     """A question to another member is not the owner's, a question to the owner is not closed silently.
 
@@ -246,7 +272,10 @@ async def apply(result: Row, row: Row, *, waits: int = 0) -> Row:
     The decision of the model stays when the model is unsure, at importance from 70, a threat, or the owner's own
     words. Money, terms or access close the question only when another known person is called by his username: a
     reply alone leaves it. Before the first triage these are unknown, so the input waits for it as a quiet doubt
-    does (`waits`)."""
+    does (`waits`).
+
+    An external reply in a chat without the owner (`_detached`), with no action seen by the first triage and no call
+    to him, is only remembered: there is no original to check."""
     audit = result.get("_dispatcher") or {}
     reaction = audit.get("reaction")
     if row.get("source") != "telegram" or row.get("owner_answer") or result.get("route") not in ("memory", "reply"):
@@ -256,13 +285,20 @@ async def apply(result: Row, row: Row, *, waits: int = 0) -> Row:
         untriaged = row.get("status") in doubts.UNTRIAGED
         if not untriaged and not _triaged(row) or untriaged and waits >= doubts.TRIAGE_WAITS:
             return result
-        to, by_name = await addressed(row)
-        if to != OTHER or not by_name and (sensitive(row) or _keeps(row)):
-            return result
+        if _detached(row.get("meta") or {}):
+            acts = not untriaged and (row.get("triage") or {}).get("needs_action") is not False
+            if audit.get("urgent") or acts or not await _calls_nobody_here(row):
+                return result
+            outcome = DETACHED
+        else:
+            to, by_name = await addressed(row)
+            if to != OTHER or not by_name and (sensitive(row) or _keeps(row)):
+                return result
+            outcome = TO_OTHER
         if untriaged:
             return {**doubts.wait_triage(result), "triage_waits": waits + 1}
         return {**kept, "route": "memory", "own": False, "linked": None, "review": False, "question": None,
-                "outcome": TO_OTHER, "_dispatcher": {**audit, "reaction": "no_action"}}
+                "outcome": outcome, "_dispatcher": {**audit, "reaction": "no_action"}}
     if reaction == "no_action" and is_request(row) and await addressee(row) == OWNER:
         return {**kept, "review": True, "question": ASKED, "_dispatcher": {**audit, "reaction": "needs_owner"}}
     return result
