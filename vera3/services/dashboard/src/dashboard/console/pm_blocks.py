@@ -8,18 +8,17 @@ from __future__ import annotations
 import logging
 from typing import Any, NamedTuple
 
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from vera_shared.db.models_department import DepartmentRunRow as Run
-from vera_shared.db.models_room import RoomTaskAnswerRow as Answer
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import (
     block_rules,
     delivered,
-    event_wait,
+    external_wait,
     pm_acceptance,
     pm_engine,
 )
@@ -50,8 +49,9 @@ BLOCK = "block"
 FAILURES = 3
 STEP = 4000
 WAIT_S = 600
-ANSWERED = 3
 GONE = "Карточка уже не ждёт PM"
+PM_READS = (pm_acceptance.ACTION, external_wait.FACT)  # PM reads them without the automatic pickup too
+UNCLEAR = "факт, которого не хватает для приёмки, он назван в карточке"
 Row = dict[str, Any]
 
 
@@ -65,6 +65,11 @@ class Found(NamedTuple):
     reason: str
     used: set[str]  # rules that have already returned this card and did not help
     cancelled_improvement: bool
+    released: bool = False  # the code is out: PM may wait for an outside fact
+
+    def facts(self) -> list[str] | None:
+        """Messages that may prove the awaited fact. None: this block is not about one."""
+        return self.block.data["facts"] if external_wait.action(self.block) == external_wait.FACT else None
 
     def may_improve(self) -> bool:
         return not self.cancelled_improvement and pm_improvements.may_open(self.task)
@@ -72,8 +77,7 @@ class Found(NamedTuple):
 
 async def _last_block(db: AsyncSession, task: Task) -> Event | None:
     # A later claim raises the fence and leaves the card blocked: the reason is still the last block.
-    return await db.scalar(select(Event).where(
-        Event.room == task.room, Event.task_id == task.task_id, stopped(Event)).order_by(Event.id.desc()).limit(1))
+    return await external_wait.last_block(db, task)
 
 
 def _reason(task: Task, event: Event) -> str:
@@ -92,7 +96,9 @@ async def _find(db: AsyncSession, key: str, block: int, *, lock: bool = False) -
         return None
     event = await _last_block(db, task)
     if not task.auto_pickup and not (event and event.agent == pm_engine.PM and event.source_kind == SERVICE
-                                     and (event.data or {}).get("action") == pm_acceptance.ACTION):
+                                     and (event.data or {}).get("action") in PM_READS):
+        return None
+    if external_wait.action(event) == external_wait.WAIT:
         return None
     if not event or event.id != block or not (event.text or "").strip() or await _dependency_block(db, task):
         return None
@@ -108,7 +114,8 @@ async def _find(db: AsyncSession, key: str, block: int, *, lock: bool = False) -
         Event.data["rule"].as_string().is_not(None))))
     cancelled_improvement = (event.agent == pm_engine.PM and event.source_kind == SERVICE
                              and (event.data or {}).get("action") == pm_improvements.CANCELLED_RECHECK)
-    return Found(task, event, _reason(task, event), used, cancelled_improvement)
+    return Found(task, event, _reason(task, event), used, cancelled_improvement,
+                 bool(await delivered.delivery(db, task)))
 
 
 async def _same_block(db: AsyncSession, key: str, block: int) -> bool:
@@ -133,6 +140,7 @@ async def intake() -> None:
     if not pm_engine.takes_new():
         return
     await _cancelled()
+    await _external()
     async with st.atomic(), st._use() as db:
         await pm_improvements.withdraw_unneeded(db)
     now, later = utc_naive_now(), aliased(Event)
@@ -141,7 +149,7 @@ async def intake() -> None:
             Event.room == Task.room) & (Event.task_id == Task.task_id)).where(
             Task.room == office_room(), Task.status == "blocked", or_(
                 Task.auto_pickup.is_(True), (Event.agent == pm_engine.PM) & (Event.source_kind == SERVICE)
-                & (Event.data["action"].as_string() == pm_acceptance.ACTION)),
+                & (Event.data["action"].as_string().in_(PM_READS))),
             Task.pending_handoff_to.is_(None), Task.waiting_decision_owner.is_(None),
             or_(Task.lease_holder.is_(None), Task.lease_until <= now),
             stopped(Event), ~exists().where(
@@ -156,6 +164,22 @@ async def intake() -> None:
                                 {"task_id": row.task_id, "block": row.id}, rank=row.priority)
         except Exception as exc:  # one card must not hold the others
             log.warning("Block of %s was not taken: %s", row.task_id, type(exc).__name__)
+
+
+async def _external() -> None:
+    """Waits for an outside fact: the news goes to PM, a missed date goes to the operator, never to the queue."""
+    async with st._use() as db:
+        keys = list(await db.scalars(select(Event.task_id).join(Task, (
+            Task.room == Event.room) & (Task.task_id == Event.task_id)).where(
+            Task.room == office_room(), Task.status == "blocked", Event.kind == "blocked", Event.agent == pm_engine.PM,
+            Event.data["action"].as_string() == external_wait.WAIT).distinct()))
+    for key in keys:
+        try:
+            async with st.atomic(), st._use() as db:
+                if task := await _locked(db, office_room(), key):
+                    await external_wait.check(db, task, utc_naive_now())
+        except Exception as exc:  # one card must not hold the others
+            log.warning("Outside wait of %s was not checked: %s", key, type(exc).__name__)
 
 
 async def _cancelled() -> None:
@@ -201,16 +225,6 @@ async def _asked(db: AsyncSession, project: str | None) -> dict[int, str]:
     return {qid: text for qid, text, task in rows.all() if not is_personal(task)}
 
 
-async def _answered(db: AsyncSession, task: Task) -> list[Row]:
-    """What PM has already asked on this very card, the newest last."""
-    last = select(Answer.qid, func.max(Answer.id).label("id")).group_by(Answer.qid).subquery()
-    rows = await db.execute(select(Question.question, Answer.text).join(last, last.c.qid == Question.qid).join(
-        Answer, Answer.id == last.c.id).where(
-        Question.room == task.room, Question.task_id == task.task_id, Question.asked_by == pm_engine.PM,
-    ).order_by(Question.qid.desc()).limit(ANSWERED))
-    return [{"question": redact_view(question), "answer": redact_view(text)} for question, text in reversed(rows.all())]
-
-
 async def on_quota(_event: Row, _message: str) -> roles.Wait:
     return roles.Wait("PM ждёт лимита подписки", WAIT_S)
 
@@ -220,7 +234,10 @@ async def prepare(event: Row) -> roles.Request | roles.Done | roles.Wait:
     async with st._use() as db:
         if not (found := await _find(db, key, block)):
             return await _not_now(db, key, block)
+        answered = await external_wait.answered(db, found.task) if found.released else []
         if event.get("failures", 0) >= FAILURES:
+            if answered:  # the same question again is worse than one more check by the curator
+                return _wait(key, block, (found.block.data or {}).get("who") or "dot", UNCLEAR)
             return _question(key, block, "")
         policy = await office_pm._policy(found.task.project, db)
         rules = await _rules(db, found, policy.project_rules)
@@ -230,7 +247,8 @@ async def prepare(event: Row) -> roles.Request | roles.Done | roles.Wait:
             redact_view(found.reason),
             policy.prompt if policy.allowed else "", rules, await _asked(db, found.task.project),
             await pm_improvements.open_ones(db, found.task.project) if found.may_improve() else None,
-            correction=event.get("correction"), answered=await _answered(db, found.task))
+            correction=event.get("correction"), released={"answered": answered, **(
+                {"facts": facts} if (facts := found.facts()) is not None else {})} if found.released else None)
 
 
 async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Again | roles.Wait:
@@ -243,8 +261,23 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Again | 
             return roles.Again("Ответ не по форме")
         if verdict.kind == "finished":
             if await pm_finished.has_release_remainder(db, found.block):
-                return roles.Done("После выпуска сохранился явно указанный остаток работы")
+                return roles.Again("После выпуска остался явный остаток: выбери wait, resume или question")
+            if (facts := found.facts()) is not None and verdict.ref not in facts:
+                return roles.Again("Для finished нужен ref сообщения из facts, где назван сам факт")
             return _finished(key, block, verdict.text)
+        if verdict.kind in ("wait", "resume"):
+            if not found.released:
+                return roles.Again("wait и resume только для выпущенной карточки")
+            if verdict.kind == "resume":
+                if await external_wait.resumed(db, found.task, found.block):
+                    return roles.Again("Исполнитель уже получал остаток, нового факта нет: выбери wait или question")
+                return _resume(key, block, verdict.text)
+            if verdict.ref not in pm_engine.PRIVATE_RECIPIENTS:
+                return roles.Again("В ref нужен dot или claude-duet")
+            return _wait(key, block, verdict.ref, verdict.text)
+        if (verdict.kind == "question" and verdict.ref != "new" and found.released
+                and await external_wait.answered(db, found.task)):
+            return roles.Again("На вопросы карточки уже ответили: выбери wait или resume, для другого решения ref new")
         policy = await office_pm._policy(found.task.project, db)
         rules, open_ = await _rules(db, found, policy.project_rules), await _asked(db, found.task.project)
         improvements = await pm_improvements.open_ones(db, found.task.project) if found.may_improve() else {}
@@ -256,8 +289,6 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Again | 
         if verdict.ref.isdecimal() and int(verdict.ref) in open_:
             return roles.Wait(f"Такой же вопрос №{verdict.ref} уже задан, PM ждёт ответа", WAIT_S)
         return roles.Again("На такой же вопрос уже ответили", memo={"answered": verdict.ref})
-    if verdict.kind == "wait" and not names_owner_matter(verdict.text, found.reason):
-        return _wait(key, block, verdict.ref, verdict.text)
     if verdict.kind == "lack":
         if found.may_improve():
             if verdict.ref and verdict.ref not in improvements:
@@ -290,16 +321,6 @@ def _improve(key: str, block: int, ref: str, lack: str) -> roles.Done:
     return roles.Done("Нехватка исполнителя стала доработкой", effect)
 
 
-def _wait(key: str, block: int, responsible: str, what: str) -> roles.Done:
-    async def effect() -> None:
-        async with st._use() as db:
-            if found := await _locked_find(db, key, block):
-                await delivered.only_rest(db, found.task, found.reason)
-                await event_wait.start(db, found.task, what, responsible, utc_naive_now())
-
-    return roles.Done("Карточка ждёт внешнего события", effect)
-
-
 def _lift(key: str, block: int, ident: str, rule: Rule) -> roles.Done:
     async def effect() -> None:
         async with st._use() as db:
@@ -311,6 +332,28 @@ def _lift(key: str, block: int, ident: str, rule: Rule) -> roles.Done:
                     {"from": "blocked", "block": "rule", "rule": ident, "version": rule.version, **verify})
 
     return roles.Done("Блокировка снята по правилу", effect)
+
+
+def _resume(key: str, block: int, rest: str) -> roles.Done:
+    async def effect() -> None:
+        async with st._use() as db:
+            if found := await _locked_find(db, key, block):
+                rest_ = redact_view(rest)
+                verify = await delivered.only_rest(db, found.task, f"{rest_}\n{found.reason}")
+                await pm_blockers.give_back(db, found.task, utc_naive_now(), f"PM вернул карточку ради остатка: {rest_}",
+                                            {"from": "blocked", "block": external_wait.REMAINDER, **verify})
+
+    return roles.Done("Остался шаг исполнителя", effect)
+
+
+def _wait(key: str, block: int, who: str, condition: str) -> roles.Done:
+    async def effect() -> None:
+        async with st._use() as db:
+            if found := await _locked_find(db, key, block):
+                await delivered.only_rest(db, found.task, found.reason)
+                await external_wait.start(db, found.task, found.block, who, condition, utc_naive_now())
+
+    return roles.Done("Карточка ждёт внешнего факта", effect)
 
 
 def _question(key: str, block: int, text: str) -> roles.Done:

@@ -17,10 +17,9 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
-from vera_shared.office import delivered, event_wait, pm_engine, pm_owner_choice
+from vera_shared.office import pm_engine, pm_owner_choice
 from vera_shared.office.auto_release import HAND_IN, HAND_IN_ENDS
 from vera_shared.office.auto_release import NAME as RELEASE_HOLDER
-from vera_shared.office.question_route import jira_only
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room import release_queue
 from vera_shared.room.owner_block import (
@@ -31,7 +30,6 @@ from vera_shared.room.owner_block import (
     clear_all_wait,
     owner_wait,
 )
-from vera_shared.room.personal import is_personal
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
@@ -93,24 +91,8 @@ async def _submitted_for_release(s: AsyncSession, row: RoomTaskRow) -> bool:
     return latest == "metadata_updated"
 
 
-async def _wait_for_event(s: AsyncSession, row: RoomTaskRow, qid: int, text: str, by: str | None,
-                          now: datetime) -> bool:
-    """Ответ велит ждать события: исполнителю делать нечего, карточка ждёт, а ответ уже исполнен сервером."""
-    if (jira_only(row) or is_personal(row) or owner_wait(row) or row.pending_handoff_to or row.waiting_until and row.waiting_until > now
-            or not event_wait.says_wait(text, released=(row.next_action or "").startswith(delivered.MARK))
-            or await event_wait.unread_answers(s, row, qid)):
-        return False
-    question = await s.get(RoomTaskQuestionRow, qid)
-    question.status, question.acked_at, question.ack_by = "acked", now, ACTOR
-    await record_event(s, room=row.room, task_id=row.task_id, kind="ack_answer", agent=ACTOR,
-                       fencing_token=row.fencing_token, data={"qid": qid, "event_wait": True}, source_kind=SERVICE)
-    row.owner = None
-    await event_wait.start(s, row, text, by, now, qid=qid)
-    return True
-
-
 async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int, *, replaces: bool = False) -> bool:
-    """True, если карточка вернулась в очередь. Ответ «ждать события» её не возвращает. Замена ответа отменяет сдачу по старому решению.
+    """True, если карточка вернулась в очередь. Замена ответа отменяет сдачу по старому решению.
 
     Кто ответил, берётся из последнего ответа: поздний вызов не примет слова PM или агента за слово владельца.
 
@@ -125,9 +107,8 @@ async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int, *, r
         return False
     now = utc_naive_now()
     answer = RoomTaskAnswerRow
-    by, text = (await s.execute(select(answer.answered_by, answer.text).where(
-        answer.qid == qid).order_by(answer.id.desc()).limit(1))).one_or_none() or (None, None)
-    instead = pm_engine.stand_in(by)
+    instead = pm_engine.stand_in(await s.scalar(
+        select(answer.answered_by).where(answer.qid == qid).order_by(answer.id.desc()).limit(1)))
     if instead:
         if owner_wait(row):
             return False
@@ -146,11 +127,15 @@ async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int, *, r
         return False
     if not stale_submission and row.status == "open" and await answer_was_requeued(s, row):
         return False  # уже в очереди: второй ответ не пишет второе событие
+    from vera_shared.office import (
+        external_wait,  # it reads the queue conditions, which import this module
+    )
+
+    if not stale_submission and await external_wait.read_again(s, row, now, qids=(qid,)):
+        return False  # код выпущен: ответ сначала читает PM, он не доказывает ожидаемый факт
     if row.waiting_until and (await awaited_answered(s, row) or stale_submission and (
-            release_queue.queued(row) or await awaited_ci(s, row)) or await event_wait.current(s, row)):
+            release_queue.queued(row) or await awaited_ci(s, row))):
         clear_holder_wait(row)
-    if not stale_submission and await _wait_for_event(s, row, qid, text, by, now):
-        return False
     prior = return_to_queue(row, by=By.ANSWER, now=now)
     row.owner = None
     # при самоподборе карточки никто не раздаёт: без автоподбора после ответа PM её не возьмут

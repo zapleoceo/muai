@@ -15,7 +15,6 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.project_rules import inbox_project_key
-from vera_shared.office.event_wait import says_wait
 from vera_shared.office.pm_consent import names_owner_matter
 from vera_shared.office.question_route import jira_only
 from vera_shared.redact_view import redact_view
@@ -64,13 +63,12 @@ def asked(db: AsyncSession, task: Task, qid: int, reason: str) -> None:
 
 
 async def learn(db: AsyncSession, task: Task, question: Question, text: str) -> bool:
-    """Any answer to a question of PM is a rule. Consent to rights or an irreversible step and a wait are for one case."""
+    """Any answer to a question of PM is a rule. Consent to a payment, rights or an irreversible step is for one case."""
     case = await db.get(Item, (CASE, str(question.qid)), with_for_update=True, populate_existing=True)
     if case is None or is_personal(task):
         return False
     body: dict[str, Any] = case.body
-    reusable = (not names_owner_matter(text, body["reason"], question.question) and redact_view(text) == text
-                and not says_wait(text, released=True))
+    reusable = not names_owner_matter(text, body["reason"], question.question) and redact_view(text) == text
     case.body = {**body, "state": KNOWN if reusable else ASKED, "method": text if reusable else None,
                  "question": question.question,  # a short "yes" means nothing without it
                  "version": int(body.get("version") or 0) + 1, "source": f"question:{question.qid}",

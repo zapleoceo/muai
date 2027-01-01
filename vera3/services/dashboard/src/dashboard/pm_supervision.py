@@ -14,7 +14,7 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.delivery import delivery_hold, selection
-from vera_shared.office import device_route, event_wait, fitness, pm_owner_choice
+from vera_shared.office import device_route, fitness, pm_owner_choice
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_estimates import has_pm_ref, pm_rows
 from vera_shared.office.pm_recovery import recover
@@ -375,8 +375,6 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
             prior["stage"] = "review"
         acceptance = prior.get("stage") in (DEPLOYED, "release_check")
         recovered = None if external or self_queue or acceptance else await recover(db, row, label, now)
-        if recovered == event_wait.CHECKED:
-            return True
         review = not self_queue and not acceptance and _expired_block(row, label, prior, now)
         if review:
             due = now + timedelta(minutes=15)
