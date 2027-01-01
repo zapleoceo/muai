@@ -97,11 +97,11 @@ export function financeView(root) {
       ...(s.primary==="history"?firstPage(s,act):s.primary==="calendar"?calendarPage(s,act):s.primary==="sources"?sourcesPage(s,act):[ASKED.includes(s.primary)?questionsView(s,act):queueView(s,act)]),
       h("footer",{class:"fin-footer"},btn("Ручной журнал и исключения",()=>go("legacy"),"ghost"))].filter(Boolean));
   }
-  async function reload(){
+  async function reload({skipCentered=false}={}){
     s.unified=await finance("/overview");
     s.filters.failed=false;
     if(s.tab==="home"&&!s.editing) preserve(page,draw);
-    await s.centered?.reload();
+    if (!skipCentered) await s.centered?.reload();
   }
   function draw(){
     if (s.editing || !s.data) return;

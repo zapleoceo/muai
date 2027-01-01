@@ -7,6 +7,7 @@ from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Query
+from vera_shared.finance import obligations
 
 from dashboard.console.finance import (
     account_identity,
@@ -14,12 +15,14 @@ from dashboard.console.finance import (
     calendar_expected,
     calendar_facts,
     calendar_links,
+    dividend_forecast,
     estimates_store,
     fx_repo,
     irregular,
     ledger,
     overview,
     recurring,
+    scope,
 )
 from dashboard.console.studio_team import finance_read as fr
 
@@ -73,8 +76,10 @@ def _accounts(data: dict, first: str) -> dict[str, dict]:
                                 if day >= first and value is not None and not estimate}
             if (balance := chart.get("latest_confirmed")) is not None:
                 account["latest_confirmed"] = Decimal(balance)
+                account["latest_confirmed_day"] = chart.get("latest_confirmed_day")
             elif account["facts"]:
-                account["latest_confirmed"] = next(reversed(account["facts"].values()))
+                account["latest_confirmed_day"] = next(reversed(account["facts"]))
+                account["latest_confirmed"] = account["facts"][account["latest_confirmed_day"]]
     for (currency, name), matches in by_name.items():
         if len(matches) == 1:
             accounts[matches[0]]["legacy_id"] = _legacy_id(currency, name)
@@ -171,8 +176,16 @@ def build(data: dict, entries: list[dict], today: date, radius: int, *, currency
         {**item, "account_id": f"unassigned:{item['currency']}"} for item in attached
         if not item["account_id"] and (currency == "ALL" or item["currency"] == currency) and _counted(item)]
     series = balance_projection.series(selected, included, dates, radius, rates)
+    partial = balance_projection.partial(selected, [*included, *loose], dates, radius, rates)
+    # Exactly one displayed forecast basis. A complete total wins; the honest partial
+    # projection is used only if the complete forecast cannot be drawn throughout.
+    full_visible = all(point["center"] is not None for point in series["forecast"])
+    part_visible = partial is not None and all(point["center"] is not None for point in partial["forecast"])
+    forecast_scope = "full" if full_visible else "partial" if part_visible else "none"
+    displayed = included if full_visible else (
+        [item for item in [*included, *loose] if rates.get(item["currency"]) is not None] if part_visible else [])
     return {"today": anchor, "radius": radius, "dates": dates, **series,
-            "partial": balance_projection.partial(selected, [*included, *loose], dates, radius, rates),
+            "partial": partial, "forecast_scope": forecast_scope,
             "account_filter": sorted(account_ids),
             "accounts": [{**{k: a[k] for k in ("id", "name", "currency", "source")},
                           "excluded": bool(a.get("excluded"))} for a in roster],
@@ -182,8 +195,11 @@ def build(data: dict, entries: list[dict], today: date, radius: int, *, currency
             "selection_revisions": {code: group.get("rev", 0)
                                     for code, group in data["balances"]["currencies"].items()},
             "coverage": {"selected": len(selected), "anchored": series["actual_coverage"][radius],
-                         "planned": sum(not e["estimate"] for e in included), "estimated": sum(e["estimate"] for e in included),
-                         "unmodelled": len(scoped) - len(included), "unassigned": unavailable,
+                         "planned": sum(not e["estimate"] for e in displayed), "estimated": sum(e["estimate"] for e in displayed),
+                         "incoming": sum(e["direction"] == "in" for e in displayed),
+                         "loose_counted": sum(e["account_id"].startswith("unassigned:") for e in displayed),
+                         "unmodelled": len(scoped) - sum(e["account_id"] in selected_ids for e in displayed),
+                         "unassigned": unavailable,
                          "ambiguous": sum(bool(a.get("ambiguous")) for a in selected),
                          "missing_rates": sorted(code for code in codes if rates[code] is None and code not in approximate_rates),
                          "approximate_rates": approximate_rates, "stale_rates": stale_rates}}
@@ -196,12 +212,19 @@ async def read(radius: int, currency: str, sources: frozenset[str], account_ids:
     months = sorted({f"{day:%Y-%m}" for day in dates})
     paid = await calendar_links.paid_links()
     expected = await expect(data, months, paid)
-    entries = [*expected, *(e for month in months for e in irregular.read(data["items"], expected, month, today, paid=paid))]
+    dividends = dividend_forecast.read(data["items"], expected, months, today)
+    entries = [*expected, *dividends,
+               *(e for month in months for e in irregular.read(data["items"], expected, month, today, paid=paid))]
     codes = {a["currency"] for a in data["account_options"]} | data["balances"]["currencies"].keys()
     saved_rates = data["balances"]["usd"]["rates"]
     rates = {code: saved_rates.get(code) or await fx_repo.lookup(code, "USD") for code in sorted(codes)} if currency == "ALL" else {}
-    return {**build(data, entries, today, radius, currency=currency, sources=sources, account_ids=account_ids,
-                    rate_details=rates), "estimates_saved_on": await estimates_store.saved_on(today)}
+    chart = build(data, entries, today, radius, currency=currency, sources=sources, account_ids=account_ids,
+                  rate_details=rates)
+    # Evidence gaps are global diagnostics, not invented income in a filtered chart.
+    chart["income_evidence"] = {"unverified_dividends": dividend_forecast.unresolved(data["items"]),
+                               "unscheduled_receivables": await obligations.unscheduled_receivables(
+                                   await scope.confirmed_refs()) if await calendar_links.stored() else 0}
+    return {**chart, "estimates_saved_on": await estimates_store.saved_on(today)}
 
 
 async def expect(data: dict, months: list[str], paid: dict[int, recurring.Link]) -> list[dict]:

@@ -171,8 +171,10 @@ export function historyRow(row, actions, state) {
       onclick:()=>{state.open=open?"":key;redraw();}},unclear(row)?"Разобрать":"Объяснить"),
     open?chooser((text,future)=>classify(row,text,future),row):null) : null;
   const twins=twinPanel(row,state,actions);
-  const depositAnswers=row.reimbursement_available ? (CHOICES[row.review] || []).filter(([,mine])=>mine!==true).concat(
+  const ownAnswers=row.reimbursement_available ? (CHOICES[row.review] || []).filter(([,mine])=>mine!==true).concat(
     [["Из своих денег",true,"own_transfer"],["Внешнее возмещение расходов",true,"external_reimbursement"]]) : CHOICES[row.review];
+  const depositAnswers=row.dividend_confirmation_available ? [...(ownAnswers || []),
+    ["Подтвердить назначение: дивиденды для прогноза",true,"dividend"]] : ownAnswers;
   const answers=row.asks==="account" ? ACCOUNT : row.owner_answer ? [["Отменить ответ о счёте",null]] :
     row.origin==="deposit" ? depositAnswers : null;
   const choices=answers ? h("div",{class:"fin-feed-choose"},...answers.map(([text,mine,purpose])=>verdict(text,mine,purpose))) : null;

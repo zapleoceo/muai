@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
+from datetime import date
 from decimal import Decimal
 
 from dashboard.console.finance import calendar_windows
@@ -16,7 +17,7 @@ def _plain(value: Decimal | None) -> str | None:
 
 def band(item: dict) -> tuple[Decimal, Decimal, Decimal] | None:
     amount = item.get("amount")
-    if amount is None or item.get("floating"):
+    if amount is None or item.get("floating") and not item.get("timing_window"):
         return None
     minimum, maximum = item.get("min"), item.get("max")
     if item.get("estimate") and not item.get("owner_estimate") and (minimum is None or maximum is None):
@@ -40,6 +41,9 @@ def _adjust(item: dict, day: str, first: str) -> tuple[Decimal, Decimal, Decimal
     start = max(first, item.get("due_start") or item["day"])
     end = max(first, item.get("due_end") or item["day"])
     mid = min(end, max(start, item["day"]))
+    if item.get("timing_window"):
+        beginning, latest = date.fromisoformat(start), date.fromisoformat(end)
+        mid = (beginning + (latest - beginning) // 2).isoformat()
     if item["direction"] == "out":
         return -(high if day >= start else ZERO), -(center if day >= mid else ZERO), -(low if day >= end else ZERO)
     return low if day >= end else ZERO, center if day >= mid else ZERO, high if day >= start else ZERO
@@ -49,17 +53,22 @@ def _shown(item: dict, day: str) -> dict:
     """Позиция дня; у недельного окна видна только доля этого дня."""
     part = calendar_windows.on([item], day)[0] if item.get("window_start") and item.get("window_end") else item
     return {**{k: part[k] for k in ("title", "kind", "estimate", "direction", "currency", "amount", "min", "max")},
-            "confidence": item.get("confidence")}
+            "confidence": item.get("confidence"),
+            **({"due_start": item["due_start"], "due_end": item["due_end"]} if item.get("timing_window") else {})}
 
 
 def series(selected: list[dict], included: list[dict], dates: list[str], radius: int,
-           rates: dict[str, Decimal | None], flows: Sequence[dict] = ()) -> dict:
+           rates: dict[str, Decimal | None], flows: Sequence[dict] = (),
+           *, anchors: dict[str, Decimal] | None = None) -> dict:
     """`flows` — счета без остатка: их движения меняют общую сумму, сам остаток не выдумывается."""
     anchor = dates[radius]
     observations = [[a["facts"].get(d) for a in selected] for d in dates[:radius + 1]]
     facts = [_plain(_point(values, selected, rates)) for values in observations]
     ahead = [*selected, *flows]
-    actual = {**{a["id"]: a["facts"].get(anchor) for a in selected}, **{a["id"]: ZERO for a in flows}}
+    actual = {**{a["id"]: a["facts"].get(anchor) for a in selected}, **(anchors or {}),
+              **{a["id"]: ZERO for a in flows}}
+    # The projected starting point is separate from the factual daily values above.
+    start_value = _plain(_point([actual[a["id"]] for a in ahead], ahead, rates))
     cumulative: dict[str, list[dict]] = defaultdict(list)
     for item in included:
         if item.get("window_start") and item.get("window_end"):
@@ -87,20 +96,34 @@ def series(selected: list[dict], included: list[dict], dates: list[str], radius:
                        "plan": _plain(_point(plans, ahead, rates)) if planned else None,
                        "items": [_shown(item, day) for item in active[:8]],
                        "item_count": len(active)})
-    return {"actual": facts, "forecast": future,
+    return {"actual": facts, "anchor": start_value, "forecast": future,
             "actual_coverage": [sum(v is not None for v in day) for day in observations]}
 
 
 def partial(selected: list[dict], included: list[dict], dates: list[str], radius: int,
             rates: dict[str, Decimal | None]) -> dict | None:
     anchor = dates[radius]
-    known = [a for a in selected if a["facts"].get(anchor) is not None and rates[a["currency"]] is not None]
-    if not known or len(known) == len(selected):
+    known, carried, anchors = [], {}, {}
+    for account in selected:
+        if rates.get(account["currency"]) is None:
+            continue
+        value = account["facts"].get(anchor)
+        if value is None:
+            as_of = account.get("latest_confirmed_day")
+            value = account.get("latest_confirmed")
+            if not as_of or as_of >= anchor or value is None:
+                continue
+            carried[account["id"]] = as_of
+        known.append(account)
+        anchors[account["id"]] = value
+    if not known or len(known) == len(selected) and not carried:
         return None
-    # Keep the same accounts throughout so accounts appearing and disappearing do not look like cash flows.
-    keys = {a["id"] for a in known}
+    # Historical facts remain exact and the same subset is used throughout. An older
+    # observation only seeds the separate forecast; it is never inserted as today's fact.
+    keys = set(anchors)
     priced = [item for item in included if rates.get(item["currency"]) is not None]
     flows = {item["account_id"]: {"id": item["account_id"], "currency": item["currency"]}
              for item in priced if item["account_id"] not in keys}
-    return {"count": len(known), "without_balance": sum(item["account_id"] in flows for item in priced),
-            **series(known, priced, dates, radius, rates, list(flows.values()))}
+    return {"count": len(known), "carried": len(carried), "oldest_carried": min(carried.values(), default=None),
+            "without_balance": sum(item["account_id"] in flows for item in priced),
+            **series(known, priced, dates, radius, rates, list(flows.values()), anchors=anchors)}

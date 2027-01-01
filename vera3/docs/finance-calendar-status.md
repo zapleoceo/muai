@@ -174,3 +174,40 @@ Every forecast position in `items` carries `estimate`, its amount, range and con
 Each forecast day also has `plan`, the balance with owner plans only; it is `null`
 without plans. An account with a known balance and nothing modelled continues flat, and
 the coverage line says that future spending is not included. An unknown balance stays unknown.
+
+The centered forecast uses a separate **as-of estimate** when today's exact
+balance is unavailable: for each priced account only its last dated, confirmed
+observation can seed the projection. No earlier value is inserted into today's
+factual series; the count and oldest carried date are shown. Unknown balances and
+unusable FX remain outside the anchor. The footer counts the single displayed
+full or partial forecast's priced entries, including unattached entries only when
+the partial projection actually includes them. Account-selection changes refresh
+the top summary as well as the centered chart.
+
+A café dividend estimate requires live, owned, positive payout reference evidence
+with verified full-payee proof or separately confirmed purpose; three adjacent months of proven,
+unpaired payouts give a low-confidence monthly window, range including zero, not
+a cash posting. Any plausible duplicate bank/ledger income or existing dividend
+forecast suppresses the extra estimate. Poster retains a comment digest, not the
+original comment; a generic ownership decision is not payment-purpose evidence.
+The chart shows the number of unresolved payout references and active receivables
+without structured due items. Free-text obligation terms are not interpreted as
+precise dates or amounts. The established schedule/plan-item path remains the
+only basis for actual dated obligation amounts; a missing schedule is visible,
+never invented.
+
+For an explicit owner-confirmed dividend designation use the existing
+`finance/poster/review` decision with `mine: true, purpose: "dividend"` and the
+fresh source fingerprint/turn token returned by its read. It is only accepted on
+a live positive café dividend entry. This separate purpose decision is invalidated
+by any source change; it enables forecast evidence but does not alter the reference
+row's actual income/expense, balances or ledger. The ordinary ownership decision
+does not set it. Existing owner review can undo the designation.
+
+The existing obligation schedule can express a confirmed window without assigning
+a payment date: `period: "once", due_earliest: YYYY-MM-DD, due_latest: YYYY-MM-DD`
+or `period: "monthly", window: "month", start: YYYY-MM` with the confirmed amount
+(and account if known). The generated plan item keeps `due_on` null; the forecast
+has an explicit early/late timing envelope and an estimated center for display only.
+An old floating deadline without a confirmed lower bound and undated text remain
+unpredicted. No existing terms are parsed into a schedule automatically.
