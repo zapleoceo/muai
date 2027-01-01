@@ -187,14 +187,14 @@ async def _validate_candidate(record: ledger.Record, candidate: dict, rows: list
         raise HTTPException(409, "Эта операция уже обработана. Обновите очередь")
     if record.archived:
         return
-    if candidate.get("source") == bybit_pay.CHANNEL:
-        # Funding evidence proves a debit, not a final Pay order. Only explicit
-        # owner review may make a separate journal record, with source facts intact.
-        if (record.day.isoformat() != candidate["day"] or record.currency != candidate["currency"]
-                or record.amount != Decimal(candidate["amount"]) or record.kind not in ("expense", "transfer")
-                or not {"payer", "account_owner"}.issubset(record.model_fields_set)
-                or record.payer != "self" or record.account_owner != "self" or not record.account):
-            raise HTTPException(422, "Сверьте успешный Bybit Pay и подтвердите собственный счёт, дату и сумму списания")
+    # Funding evidence proves a debit, not a final Pay order. Only explicit
+    # owner review may make a separate journal record, with source facts intact.
+    if candidate.get("source") == bybit_pay.CHANNEL and (
+            record.day.isoformat() != candidate["day"] or record.currency != candidate["currency"]
+            or record.amount != Decimal(candidate["amount"]) or record.kind not in ("expense", "transfer")
+            or not {"payer", "account_owner"}.issubset(record.model_fields_set)
+            or record.payer != "self" or record.account_owner != "self" or not record.account):
+        raise HTTPException(422, "Сверьте успешный Bybit Pay и подтвердите собственный счёт, дату и сумму списания")
     if await same_purchase.for_evidence(rows, [candidate]):
         raise HTTPException(409, "Платёж уже учтён. Уведомление добавлено к его доказательствам")
     if candidate["classification"] in ("declined", "hold"):
