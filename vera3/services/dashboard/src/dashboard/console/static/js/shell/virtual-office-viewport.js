@@ -10,12 +10,17 @@ export function officeViewport(map,{changed=()=>{}}={}) {
   const extent=h("div",{class:"vo-extent"},map);
   const root=h("div",{class:"vo-viewport",tabIndex:0,"aria-label":"Полотно Офиса: масштаб и прокрутка"},extent);
   const value=h("output",{"aria-label":"Масштаб полотна"});
-  let zoom=null, fullFit=null, width=0, scale=1, loading=true;
+  let zoom=null, fullFit=null, fitTop=null, width=0, scale=1, loading=true;
   const button=(label,action)=>h("button",{type:"button",class:"plain",onclick:action},label);
   const less=button("−",()=>set(scale/1.25)), more=button("+",()=>set(scale*1.25));
   less.setAttribute("aria-label","Уменьшить полотно");
   more.setAttribute("aria-label","Увеличить полотно");
-  const fit=button("Вписать",()=>{changed();zoom=null;fullFit=true;update();root.scrollTo(0,0);});
+  const fit=button("Вписать",()=>{
+    changed();zoom=null;fullFit=true;
+    root.closest?.(".vo-office")?.scrollIntoView?.({block:"start",behavior:"instant"});
+    fitTop=root.getBoundingClientRect?.().top??null;
+    update();root.scrollTo(0,0);
+  });
   fit.title="Вся схема по ширине и высоте";
   const controls=h("div",{class:"vo-zoom",role:"group","aria-label":"Масштаб полотна"},less,value,more,fit);
   function set(next) {const value=Math.max(MIN,Math.min(MAX,next));if(value!==zoom)changed();zoom=value;update();}
@@ -25,7 +30,8 @@ export function officeViewport(map,{changed=()=>{}}={}) {
     const height=globalThis.visualViewport?.height??globalThis.innerHeight??840;
     const rect=root.getBoundingClientRect?.(), office=root.closest?.(".vo-office")?.getBoundingClientRect();
     const header=rect&&office?Math.max(0,rect.top-office.top):100;
-    return Math.max(240,Math.floor(height-header-112));
+    const visible=fullFit&&fitTop!==null&&fitTop>=0&&fitTop<height?height-fitTop-72:Infinity;
+    return Math.max(240,Math.floor(Math.min(height-header-112,visible)));
   }
   function update() {
     const nextWidth=root.clientWidth;
@@ -57,6 +63,7 @@ export function officeViewport(map,{changed=()=>{}}={}) {
   }
   const observer=new ResizeObserver(update);
   observer.observe(root);observer.observe(map);
-  globalThis.addEventListener?.("resize",update);
-  return {root,controls,update,hold,destroy(){observer.disconnect();globalThis.removeEventListener?.("resize",update);}};
+  const resized=()=>{if(fullFit)fitTop=root.getBoundingClientRect?.().top??null;update();};
+  globalThis.addEventListener?.("resize",resized);
+  return {root,controls,update,hold,destroy(){observer.disconnect();globalThis.removeEventListener?.("resize",resized);}};
 }

@@ -57,7 +57,7 @@ async def test_fit_shows_one_panorama_and_fixed_workplaces(served, chromium, wid
           const rect=viewport.getBoundingClientRect();
           return {active:active.map(n=>n.offsetWidth),compact:compact.map(n=>n.offsetHeight),
             zones:zones.every(n=>contains(bounds,n.getBoundingClientRect())),
-            fits:contains(rect,bounds), firstScreen:bounds.bottom<=innerHeight-10,
+            fits:contains(rect,bounds), firstScreen:bounds.bottom<=innerHeight-10 && bounds.top>=0, sceneRect:[bounds.top,bounds.bottom],
             shape:rail.querySelectorAll('path[data-rail]').length,
             ports:[...new Set([...rail.querySelectorAll('[data-port]')].map(n=>n.dataset.port))].length,
             orthogonal:[...rail.querySelectorAll('path')].every(n=>/^M[\d .-]+(?:L[\d .-]+)+$/.test(n.getAttribute('d'))),

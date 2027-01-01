@@ -40,7 +40,8 @@ const blankDesk = () => h("li", {class:"vo-blank", "aria-hidden":"true"}, h("spa
 /** Только свежий снимок рабочих мест подтверждает сон; отсутствие сигнала его не доказывает. */
 function developmentSeats(people, sessions, on) {
   const states=new Map(sessions.map(session=>[session.id,session]));
-  const groups={awake:{active:[],compact:[]},sleep:{active:[],compact:[]},unknown:{active:[],compact:[]}};
+  const groups={active:[],awake:[],sleep:[],unknown:[]};
+  let activeUnknown=0;
   for(const person of people) {
     const session=states.get(person.id);
     const asleep=session?.live && session.state==="free" && session.sleeping && !person.cards.length && !person.busy;
@@ -50,13 +51,19 @@ function developmentSeats(people, sessions, on) {
     node.setAttribute("data-presence",group);
     const compact=!person.cards.length && !person.busy && person.state!=="work";
     if(compact)node.setAttribute("data-compact","");
-    groups[group][compact?"compact":"active"].push(node);
+    else if(group==="unknown")activeUnknown++;
+    groups[compact?group:"active"].push(node);
   }
-  const labels={awake:"На связи",sleep:"Подтверждённый сон",unknown:"Состояние неизвестно"};
-  return Object.entries(groups).flatMap(([group,{active,compact}])=>{const nodes=[...active,...compact];return nodes.length ? [
-    h("li",{class:"vo-group-title","data-key":"presence-"+group},h("h4",{},labels[group],h("strong",{},nodes.length))),
+  const labels={active:"Рабочие места",awake:"На связи",sleep:"Подтверждённый сон",unknown:"Состояние неизвестно"};
+  // Live work and unsignalled holders share the same compact physical rows.
+  // The count of unsignalled holders stays explicitly labelled, never called awake.
+  const notice=activeUnknown?h("span",{class:"vo-presence-note","data-key":groups.unknown.length?"active-unknown":"presence-unknown"},
+    h("h4",{},"Состояние неизвестно у ",h("strong",{},activeUnknown)," рабочих мест")):null;
+  return Object.entries(groups).flatMap(([group,nodes])=>nodes.length ? [
+    h("li",{class:"vo-group-title","data-key":"presence-"+group},h("h4",{},labels[group],h("strong",{},nodes.length)),
+      group==="active"?notice:null),
     ...nodes,
-  ] : [];});
+  ] : []);
 }
 
 /** @param {{stations:object, people:object[], known:boolean, loading:boolean, empty:string|null}} view @param {{open:Function, openPerson:Function, selected:string|null}} on */
