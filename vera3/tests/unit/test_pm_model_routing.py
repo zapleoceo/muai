@@ -339,12 +339,11 @@ async def test_a_server_executor_without_a_passport_takes_a_card(sqlite_db, monk
 
 
 @pytest.mark.asyncio
-async def test_a_personal_card_keeps_its_own_rule(sqlite_db):
-    """Only Duet and DOT, and the brief does not judge them: the personal circuit is not touched."""
+async def test_model_brief_ranks_the_sessions_of_a_marked_card(sqlite_db):
     await add(sqlite_db, *_card("own", personal=True))
     await add(sqlite_db, listening(_profile("DOT", SOL), utc_naive_now()), here("DOT"))
     await _session(sqlite_db, "Strong", OPUS, quota("Strong", used=0))
-    assert await _refusal(sqlite_db, "own", "DOT", offered=("Strong", "DOT")) == (None, ("DOT",))
+    assert await _refusal(sqlite_db, "own", "DOT", offered=("DOT", "Strong")) == (None, ("Strong", "DOT"))
 
 
 async def _taken(sqlite_db, who, agent="dot"):
@@ -522,7 +521,7 @@ async def test_private_routing_and_pull_are_separate_with_or_without_a_declared_
         task, now = await db.get(Task, ("main", "own")), utc_naive_now()
         assert list(await selection.pm_routes(db, now, "personal", "x", private=True, skip_task="own")) == ["DOT"]
         idents = tuple(who[0].split("~")[0] for who in (other, dot))
-        assert await pm_executor_selection.eligible(db, task, now, idents) == idents[1:]
+        assert await pm_executor_selection.eligible(db, task, now, idents) == (idents[::-1] if model else idents)
     assert await _taken(sqlite_db, other) == "own" and await _taken(sqlite_db, dot) is None
 
 

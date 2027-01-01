@@ -470,25 +470,21 @@ async def test_another_suitable_session_of_the_account_accepts(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_personal_card_stays_with_its_two_recipients(sqlite_db):
+async def test_marked_card_goes_to_named_windows_executor(sqlite_db):
     able = await _member(sqlite_db, "claude", "Fresh", WINDOWS, "claude-code")
     dot = await _member(sqlite_db, "dot", "DOT", LINUX)
     now = await _card(sqlite_db, responsible="Fresh")
     async with sqlite_db() as db:
         row = await db.get(RoomTaskRow, ("main", "work"))
         row.personal = True
-        assert not await fitness.withheld(db, row, dot["instance_id"])
-        assert await pm_executor_selection.eligible(db, row, now, (able["instance_id"], dot["instance_id"])) == (
-            dot["instance_id"],)
-    assert await _step(sqlite_db, now) == ("DOT", "sent")
-    assert await _next(able, "claude", "Fresh") is None
-    held = await _claim(able, "claude", "Fresh")
-    assert held["lease_holder"] == "claude"
-    await tasks.release(room="main", task_id="work", agent="claude", fencing_token=held["fencing_token"],
-                        instance=able["instance"], status="open")
-    assert not await task_queue.next_task(room="main", project=None, account=None, lease_seconds=60, agent="vera",
-                                          session=None, relay=True)
-    assert await _next(dot, "dot", "DOT")
+        ranked = (dot["instance_id"], able["instance_id"])
+        assert await fitness.withheld(db, row, dot["instance_id"])
+        assert await pm_executor_selection.eligible(db, row, now, ranked) == (able["instance_id"],)
+    assert await _step(sqlite_db, now) == ("Fresh", "sent")
+    assert await _asked(sqlite_db) == ["claude"]
+    held = await _next(able, "claude", "Fresh")
+    assert held and held["holder_instance"] == able["instance_id"]
+    assert await _step(sqlite_db, utc_naive_now()) == ("Fresh", "accepted")
 
 
 @pytest.mark.asyncio

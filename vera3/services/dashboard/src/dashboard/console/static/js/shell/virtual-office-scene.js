@@ -1,6 +1,7 @@
 /** Сцена Офиса: 17 зон на одном полотне, стадии по ходу работы и ветви рядом. Только рисунок, данные приходят готовыми. */
 import { h } from "../dom.js";
 import { plural } from "../ui.js";
+import { symbol, gauge } from "./virtual-office-symbols.js";
 import { silhouette } from "../faces.js";
 import { ART, stack } from "./virtual-office-art.js";
 import { cardNumbers, desk, loadDots, stationAvatar, stationName } from "./virtual-office-details.js";
@@ -22,11 +23,12 @@ function trays(counts) {
 function station({id, count, word, state, cards = [], note, counts, model}, {open, openTask, selected, inbox, routes}) {
   const known = count !== null && count !== undefined, loading = state === "loading";
   const sla=id === "dispatch" ? routeSla(inbox?.sla) : null;
-  return h("div", {class:"vo-place", "data-key":id, "data-place":id, "data-zone":OWNERS[id] ? id : null, "data-plain":PLAIN.has(id) ? "" : null},h("button", {type:"button", class:"vo-station", "data-key":id, "data-vo-station":id, "data-seat":id, "data-state":state,
+  return h("div", {class:"vo-place", "data-key":id, "data-place":id, "data-load":count>0?"busy":known?"idle":"unknown", "data-zone":OWNERS[id] ? id : null, "data-plain":PLAIN.has(id) ? "" : null},h("button", {type:"button", class:"vo-station", "data-key":id, "data-vo-station":id, "data-seat":id, "data-state":state,
     "aria-expanded":String(selected === id), "aria-controls":"vo-dept-detail", "aria-label":[stationName(id), known ? count : loading ? "загружается" : "неизвестно", word].filter(v => v !== "").join(", "),
     onclick:event => open(id, event.currentTarget)},
+  symbol(id),
   PLAIN.has(id) ? null : h("span", {class:"vo-furniture"}, ART[id](), stationAvatar(id, {model}), count > 0 ? stack(count) : null),
-  h("span", {class:"vo-plaque"}, h("b", {}, stationName(id)), h("strong", {}, known ? String(count) : loading ? "" : "—")),
+  h("span", {class:"vo-plaque"}, h("b", {}, stationName(id)), gauge(count), h("strong", {}, known ? String(count) : loading ? "" : "—")),
   OWNERS[id] ? h("small", {class:"vo-owner"}, OWNERS[id]) : null,
   // У ветвей карточки держателей: их знаки читались бы как собственное состояние участка.
   h("span", {class:"vo-tasks"}, ...(["watch","hold","ask"].includes(id) ? [] : loadDots(cards))),
@@ -75,11 +77,11 @@ export function sceneView({stations, people, known, loading, empty, inbox, sessi
   const at = ids => ids.filter(id => stations[id]).map(id => station(stations[id], {...on,inbox}));
   // Порядок внутри каждой колонки следует маршруту и остаётся постоянным.
   const hall=h("section", {class:"vo-hall", "data-key":"hall", "data-zone":"dev", "aria-label":"Исполнители", "aria-busy":loading ? "true" : null, "data-people":people.length},
-    h("h3", {}, "Разработка", h("strong", {}, loading ? "" : people.length || known ? String(people.length) : "—"), h("small", {class:"vo-owner"}, OWNERS.dev)),
+    h("h3", {}, symbol("dev"), "Разработка", h("strong", {}, loading ? "" : people.length || known ? String(people.length) : "—"), h("small", {class:"vo-owner"}, OWNERS.dev)),
     loading ? h("ul", {class:"vo-desks"}, ...Array.from({length:4}, blankDesk)) : people.length ? h("ul", {class:"vo-desks"}, ...developmentSeats(people,sessions,on)) : null,
     empty ? h("p", {class:"vo-note"}, empty) : null);
   const service=h("div", {class:"vo-service", "data-key":"service", "data-zone":"special", role:"group", "aria-label":"Службы"},
-    h("h3", {}, "Службы и Студия", h("small", {class:"vo-owner"}, OWNERS.special)), ...at(["finance", "vera"]));
+    h("h3", {}, symbol("special"), "Службы и Студия", h("small", {class:"vo-owner"}, OWNERS.special)), ...at(["finance", "vera"]));
   const column=(name,...children)=>h("section",{class:"vo-column vo-"+name,"data-key":"column-"+name},...children);
   // Independent column heights: a tall room no longer stretches the neighbouring release stages.
   return [

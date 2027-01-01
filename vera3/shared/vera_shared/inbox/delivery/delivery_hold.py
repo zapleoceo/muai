@@ -12,7 +12,6 @@ from vera_shared.inbox import jobs
 from vera_shared.inbox.contracts import Row
 from vera_shared.inbox.delivery import pickup_backoff
 from vera_shared.office import common_pool
-from vera_shared.room import personal
 from vera_shared.room.personal import is_personal
 
 HOLD_CHECK = timedelta(seconds=15)
@@ -27,8 +26,6 @@ async def shared(db: AsyncSession, task: Task) -> Row | None:
 
 async def _withdrawn(db: AsyncSession, task: Task, ticket: Row) -> bool:
     """A corrected project or a device added to the text ends a request that only the old state allowed."""
-    if is_personal(task):
-        return not personal.private_recipient(ticket.get("recipient") or "", task.responsible)
     return bool(ticket.get("pool")) and not await shared(db, task)
 
 

@@ -6,7 +6,6 @@ from datetime import datetime
 from typing import Any
 
 from vera_shared.office import device_route, pm_executor_profiles, pm_model_fit, pm_owner_choice
-from vera_shared.room.personal import is_personal, private_recipient
 
 
 async def admitted(db: Any, task: Any, ranked: Iterable[str], now: datetime) -> tuple[str, ...]:
@@ -27,15 +26,13 @@ async def eligible(db, task, now, ranked):
         return ()
     ranked = await admitted(db, task, ranked, now)
     policy = await pm_owner_choice.policy_for(db, task)
-    private = is_personal(task)
-    if not policy and not private:
+    if not policy:
         return ranked
-    # A personal card keeps its own rule: only Duet and DOT, nothing is judged.
-    manual = (policy or {}).get("manual")
-    bound = (policy or {}).get("executor_instance")
+    manual = policy.get("manual")
+    bound = policy.get("executor_instance")
     epochs: dict[str, int] = {}
     known = await pm_executor_profiles.profiles(db, now, unknown=True, epochs=epochs)
-    if target := pm_owner_choice.selected_target(task, policy or {}):
+    if target := pm_owner_choice.selected_target(task, policy):
         if bound:
             if epochs.get(bound) != policy.get("executor_epoch"):
                 return ()
@@ -44,14 +41,12 @@ async def eligible(db, task, now, ranked):
             ranked = tuple(ident for ident in ranked if known.get(ident, ())[:2] == target)
     # The owner's own choice is not judged. Any other hand-out is ordered by the brief,
     # as in pm_routes.
-    models = () if manual or private else (policy or {}).get("models") or ()
+    models = () if manual else policy.get("models") or ()
     result = []
     for ident in ranked:
         if ident not in known:
             continue
-        principal, label, model = known[ident]
-        if private and not private_recipient(principal, label):
-            continue
+        _, label, model = known[ident]
         rank = pm_model_fit.BEST
         if models:
             verdict = await pm_model_fit.judge(db, ident, model, models, (task.room, task.task_id))

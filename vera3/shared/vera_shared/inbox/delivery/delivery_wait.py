@@ -31,10 +31,10 @@ async def _wait_with_server(db: AsyncSession, item: Item, task: Task, now: datet
               "которые слушают Room с pool=true. Диспетчер повторит подбор.")
     if exhausted:
         reason = pickup_backoff.reason(exhausted)
-    if is_personal(task):
+    if not chosen and is_personal(task):
         prefix = (pickup_backoff.reason(exhausted) + " " if exhausted
                   else "Получатель не подтвердил приём. " if item.body.get("unanswered") else "")
-        if not (chosen and chosen.principal) and await private_wake.grace(db, item, task.room, now):
+        if await private_wake.grace(db, item, task.room, now):
             reason = prefix + private_wake.REASON
         else:
             reason = prefix + await delivery_safety._private_wait(db, now)
