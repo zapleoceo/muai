@@ -12,6 +12,7 @@ from dashboard.console.finance import (
     bybit_guard,
     bybit_ledger,
     bybit_ops,
+    bybit_pay,
     bybit_worker,
     service,
 )
@@ -511,3 +512,83 @@ async def test_only_a_fully_read_endpoint_is_complete(change, state):
     row = {"kv": {"rev": 1}, "ret_msg": None, "ret_code": None, "cursor_ms": NOW - bybit_ledger.OVERLAP,
            "last_attempt_at": datetime.fromtimestamp(NOW / 1000, UTC).replace(tzinfo=None)}
     assert bybit_history.endpoint_state({**row, **change}) == state
+
+
+def pay_purchase(ref="fixture-cursor", **changes):
+    return {"showBusiType": "fundingAccountRecordBybitpay", "showBusiTypeEn": "Bybit Pay",
+            "descriptionEn": "Purchase", "ioDirection": "O", "currcCursor": ref,
+            "currency": "USDT", "txnAmt": "7.125", "createTime": str(NOW // 1000 - 1),
+            "memberId": "fixture-account", **changes}
+
+
+async def test_funding_pay_reads_seconds_and_paginates_over_non_candidates(fake, monkeypatch):
+    monkeypatch.setattr(bybit, "account_scope", lambda: "scope")
+    fake.cursors["funding_pay"] = NOW - bybit_ledger.DAY
+    row = pay_purchase()
+    earn = {**row, "showBusiType": "fundingAccountRecordEarn", "showBusiTypeEn": "Earn",
+            "descriptionEn": "Redemption", "ioDirection": "I", "currcCursor": "earn"}
+    timeout = {**row, "descriptionEn": "Timeout", "currcCursor": "timeout"}
+    refund = {**row, "descriptionEn": "Refund", "ioDirection": "I", "currcCursor": "refund"}
+    def handler(path, params):
+        assert path == "/v5/asset/fundinghistory"
+        if params.get("cursor") == "next":
+            return {"list": [row, row, refund], "nextPageCursor": ""}
+        return {"list": [earn, timeout], "nextPageCursor": "next"}
+
+    reader = FakeReader(handler)
+    result = await bybit_ledger._endpoint(reader, "scope", 7, spec("funding_pay"), NOW)
+    assert result.ok and result.cursor_ms == NOW - bybit_ledger.OVERLAP
+    assert len(reader.calls) == 2 and reader.calls[1][1]["cursor"] == "next"
+    params = reader.calls[0][1]
+    assert params == {"limit": 100, "createTimeFrom": str(NOW // 1000 - 86400), "createTimeTo": str(NOW // 1000)}
+    op, = fake.ops.values()
+    assert op.external_hash.startswith(bybit_pay.PREFIX) and "fixture-cursor" not in op.external_hash
+    assert op.amount == Decimal("-7.125") and op.currency == "USDT" and op.op_type == "transaction_log"
+    assert op.at == datetime.fromtimestamp(NOW // 1000 - 1, UTC)
+    assert "memberId" not in op.raw and "currcCursor" not in op.raw and "status" not in op.raw
+    assert bybit_pay.parse(pay_purchase("other")).external_hash != op.external_hash
+    assert bybit_pay.parse(pay_purchase(txnAmt="-7.125")).amount == op.amount
+    monkeypatch.setattr(bybit, "account_scope", lambda: "new-scope")
+    assert bybit_pay.parse(row).external_hash != op.external_hash
+    # Existing 7-day window bound remains in seconds even across rounding.
+    window = bybit_ledger._open(spec("funding_pay"), NOW - 30 * bybit_ledger.DAY + 999, NOW)
+    args = bybit_ledger._params(spec("funding_pay"), window)
+    assert 0 < int(args["createTimeTo"]) - int(args["createTimeFrom"]) <= 7 * 86400
+
+
+async def test_funding_pay_refusal_or_bad_shape_never_marks_complete(fake, monkeypatch):
+    monkeypatch.setattr(bybit, "account_scope", lambda: "scope")
+    def denied(path, _params):
+        raise bybit.BybitError(path, 10005, "Permission denied")
+    result = await bybit_ledger._guarded(FakeReader(denied), "scope", 7, spec("funding_pay"), NOW)
+    assert not result.ok and result.missing_permission == "Assets: Read"
+    result = await bybit_ledger._guarded(FakeReader(lambda *_: {}), "scope", 7, spec("funding_pay"), NOW)
+    assert not result.ok and not fake.ops and "funding_pay" not in fake.cursors
+    bad = pay_purchase(txnAmt="0.000000001")  # existing numeric scale cannot preserve this exactly
+    result = await bybit_ledger._guarded(FakeReader(lambda *_: {"list": [bad]}), "scope", 7, spec("funding_pay"), NOW)
+    assert not result.ok and not fake.ops and "funding_pay" not in fake.cursors
+
+
+async def test_newest_funding_keeps_paging_past_filtered_physical_rows(fake, monkeypatch):
+    monkeypatch.setenv("FINANCE_BYBIT_BACKFILL_DAYS", "1")
+    monkeypatch.setattr(bybit, "account_scope", lambda: "scope")
+    purchase = pay_purchase()
+    earn = {**purchase, "showBusiType": "fundingAccountRecordEarn", "showBusiTypeEn": "Earn",
+            "descriptionEn": "Redemption", "ioDirection": "I", "currcCursor": "fixture-earn"}
+    reader = FakeReader(lambda path, params: {"list": [purchase]} if params.get("cursor") == "later"
+                        else {"list": [earn], "nextPageCursor": "later"})
+    position = SyncPosition(gap={"code": 1})
+    imported, saved = await bybit_ledger._newest(reader, "scope", 7, spec("funding_pay"), position, NOW)
+    assert imported == 1 and len(fake.ops) == 1 and len(reader.calls) == 2
+    assert reader.calls[1][1]["cursor"] == "later"
+    assert saved.gap is None and saved.cursor_ms == NOW - bybit_ledger.OVERLAP
+
+
+async def test_newest_funding_bad_list_does_not_close_gap(fake, monkeypatch):
+    monkeypatch.setenv("FINANCE_BYBIT_BACKFILL_DAYS", "1")
+    monkeypatch.setattr(bybit, "account_scope", lambda: "scope")
+    position = SyncPosition(gap={"code": 1})
+    for result in ({}, {"list": None}, {"list": {"unexpected": "value"}}):
+        with pytest.raises(ValueError, match="funding history list unavailable"):
+            await bybit_ledger._newest(FakeReader(lambda *_, result=result: result), "scope", 7, spec("funding_pay"), position, NOW)
+    assert not fake.ops and "funding_pay" not in fake.cursors

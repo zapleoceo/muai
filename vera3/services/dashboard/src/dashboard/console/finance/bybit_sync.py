@@ -16,6 +16,7 @@ from dashboard.console.finance import (
     budget_agent,
     bybit,
     bybit_guard,
+    bybit_pay,
     ledger,
     letter_decisions,
     letter_read,
@@ -179,6 +180,8 @@ async def _read_and_save(scope: str, month_key: str, left: int, right: int, roll
 async def proposal(key: str) -> dict | None:
     if key.startswith("evt-"):
         return await letter_read.proposal(key)
+    if key.startswith(bybit_pay.KEY):
+        return await bybit_pay.proposal(key)
     scope = bybit.account_scope()
     if not scope or not key.startswith("bybit-"):
         return None
@@ -217,7 +220,7 @@ async def append_review(page: dict, month: str, rows: list[dict]) -> dict:
     first, last = ledger.period(month)
     cache = await st.find(STORE, f"{scope}/{first:%Y-%m}")
     if not cache:
-        return page
+        return await bybit_pay.append_review(page, month, rows, scope)
     through = min(datetime.combine(last, time(), st.TZ), datetime.now(UTC) - READ_LAG)
     answered = await confirmed(cache["items"].values())
     known = letter_decisions.known_signatures(rows) | {letter_decisions.signature(r) for r in page["items"]}
@@ -234,4 +237,4 @@ async def append_review(page: dict, month: str, rows: list[dict]) -> dict:
     page["channels"].append(CHANNEL)
     page["coverage"].append({"source": CHANNEL, "latest": cache["at"], "partial": not covers(cache, through),
                              "gaps": 0, "missing_amount": 0, "unfinished": 0})
-    return page
+    return await bybit_pay.append_review(page, month, rows, scope)

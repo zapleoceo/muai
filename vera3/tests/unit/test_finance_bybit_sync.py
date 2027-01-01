@@ -2,6 +2,7 @@
 import asyncio
 import re
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ from dashboard.console.finance import (
     bybit,
     bybit_guard,
     bybit_ledger,
+    bybit_pay,
     bybit_sync,
     ledger,
 )
@@ -320,3 +322,51 @@ async def test_explanation_by_a_rule_is_not_the_owners_word(sqlite_db, exchange)
     async with client(console_app()) as c:
         await bybit_sync.sync("2026-01")
         assert all(row == (None, True, True, True) for row in await _card_rows(c))
+
+
+async def test_funding_pay_candidate_uses_existing_owner_review_without_card_posting(sqlite_db, exchange, monkeypatch):
+    await ddl(sqlite_db, (
+        "CREATE TABLE fin_accounts (id INTEGER PRIMARY KEY, provider_ref TEXT)",
+        "CREATE TABLE fin_transactions (id INTEGER PRIMARY KEY, account_id INTEGER, external_hash TEXT,"
+        " op_type TEXT, at TIMESTAMP, day DATE, amount NUMERIC, currency TEXT)",
+    ))
+    await sql(sqlite_db, "INSERT INTO fin_accounts VALUES (1, :ref), (2, :other)",
+              {"ref": "bybit:" + "a"*64, "other": "bybit:" + "b"*64})
+    await sql(sqlite_db, "INSERT INTO fin_transactions VALUES"
+              " (1,1,:proof,'transaction_log','2026-01-01 09:03:00','2026-01-01',-7.125,'USDT'),"
+              " (2,2,:other,'transaction_log','2026-01-01 09:03:00','2026-01-01',-7.125,'USDT'),"
+              " (3,1,:unrelated,'transaction_log','2026-01-01 09:03:00','2026-01-01',7.125,'USDT')",
+              {"proof": bybit_pay.PREFIX + "c"*64, "other": bybit_pay.PREFIX + "d"*64,
+               "unrelated": "bybit-transaction_log:earn"})
+    app = console_app()
+    key = bybit_pay.KEY + "c"*64
+    async with client(app, signed_in=False) as c:
+        assert (await c.get(BASE + "/evidence/" + key)).status_code == 401
+    async with client(app) as c:
+        page = (await c.get(URL)).json()
+        item, = page["items"]
+        assert item["id"] == key and item["source"] == "Bybit Pay"
+        assert item["kind"] == "unknown" and item["classification"] == "unverified"
+        assert item["currency"] == "USDT" and Decimal(item["amount"]) == Decimal("7.125")
+        assert await st.rows(ledger.STORE) == []
+        assert not await st.rows(bybit_sync.STORE)
+        assert (await c.get(BASE + "/evidence/" + key)).status_code == 200
+        assert (await c.get(BASE + "/evidence/" + bybit_pay.KEY + "d"*64)).status_code == 404
+        payload = {"kind": "expense", "amount": "7.125", "title": "Fixture verified",
+                   "day": "2026-01-01", "account": "Bybit", "currency": "USDT", "rev": 0,
+                   "payer": "self", "account_owner": "self"}
+        assert (await c.post(BASE + "/" + key, json={**payload, "currency": "VND"})).status_code == 422
+        assert (await c.post(BASE + "/" + key, json={**payload, "amount": "7.5"})).status_code == 422
+        assert (await c.post(BASE + "/" + key, json={**payload, "payer": "unknown"})).status_code == 422
+        assert await st.rows(ledger.STORE) == []  # mere reading and invalid review change nothing
+        assert (await c.post(BASE + "/" + key, json=payload)).status_code == 200
+        assert not (await c.get(URL)).json()["items"]  # native explicit owner decision only once
+        saved, = await st.rows(ledger.STORE)
+        assert saved["source"] == "Bybit Pay" and saved["proof"] == bybit_pay.PREFIX + "c"*64
+        assert (await c.post(BASE + "/" + key, json=payload)).status_code == 409
+        assert (await c.post(BASE + "/" + key + "/undo", json={"rev": 1})).status_code == 200
+        assert [i["id"] for i in (await c.get(URL)).json()["items"]] == [key]
+        monkeypatch.setattr(bybit, "account_scope", lambda: "d"*64)
+        assert (await c.get(BASE + "/evidence/" + key)).status_code == 404
+        assert not (await c.get(URL)).json()["items"]
+    assert len(await sql(sqlite_db, "SELECT id FROM fin_transactions")) == 3
