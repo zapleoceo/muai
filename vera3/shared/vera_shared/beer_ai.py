@@ -1,14 +1,20 @@
-"""The weekly edition of BEER AI: dates, caption rule and names of its post, the same on both sides of the Hub."""
+"""BEER AI schedule, edition identity and delivery windows shared by both sides of the Hub."""
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from typing import Literal
 from zoneinfo import ZoneInfo
 
+from vera_shared import flags
 from vera_shared.telegram_text import hidden_links, utf16_len
 
 ICT = ZoneInfo("Asia/Ho_Chi_Minh")
-WEEK = timedelta(weeks=1)
+DAY, WEEK = timedelta(days=1), timedelta(weeks=1)
+Cadence = Literal["weekly", "daily"]
+PLAN = "beer-ai-weekly"  # retain the existing plan identity and history
+DAILY_FLAG = "BEER_AI_DAILY_EDITION"
+DAY_SEND_KIND = "editor_day_send"
 POST_KIND = "editor_post"  # the saved post in console_studio_items
 OWNER, CHANNEL = "owner", "@aibeernhatrang"
 CAPTION_LIMIT = 1024  # visible UTF-16 units, Telegram's; the owner set no lower bound
@@ -18,21 +24,47 @@ _CYRILLIC_AI = re.compile(r"\b\u0418\u0418\b")
 _EMPTY_LABELS = {"", "здесь", "тут", "ссылка", "сюда", "подробнее", "here", "click here", "link"}
 
 
-def edition_end(moment: datetime) -> datetime:
-    """The latest Saturday 11:00 ICT at `moment`, the planned time of the edition."""
-    local = moment.astimezone(ICT)
+def cadence() -> Cadence:
+    """Default off preserves the weekly installation until both services and the plan are switched."""
+    return "daily" if flags.on(DAILY_FLAG) else "weekly"
+
+
+def _local(moment: datetime) -> datetime:
+    return moment.replace(tzinfo=moment.tzinfo or UTC).astimezone(ICT)
+
+
+def edition_end(moment: datetime, period: Cadence = "weekly") -> datetime:
+    """Latest planned 11:00 ICT slot, Saturday for the legacy weekly edition."""
+    local = _local(moment)
     end = local.replace(hour=11, minute=0, second=0, microsecond=0)
+    if period == "daily":
+        return end if end <= local else end - DAY
     end -= timedelta(days=(end.weekday() - 5) % 7)
     return end if end <= local else end - WEEK
 
 
-def edition_of(moment: datetime) -> str:
-    return edition_end(moment).date().isoformat()
+def edition_of(moment: datetime, period: Cadence = "weekly") -> str:
+    return edition_end(moment, period).date().isoformat()
 
 
-def in_posting_window(moment: datetime) -> bool:
-    """The Saturday the current edition closes, from 11:00 to midnight ICT: the owner allowed no other time."""
-    return moment.astimezone(ICT).date() == edition_end(moment).date()
+def edition_span(period: Cadence) -> timedelta:
+    return DAY if period == "daily" else WEEK
+
+
+def in_posting_window(moment: datetime, period: Cadence = "weekly") -> bool:
+    """Legacy Saturday 11–24, or the current daily slot's 24 hours."""
+    return period == "daily" or _local(moment).date() == edition_end(moment, period).date()
+
+
+def current_edition(edition: str, stored_period: str, moment: datetime) -> bool:
+    """A cadence switch never revives an old row (legacy rows have weekly cadence)."""
+    now_period = cadence()
+    return stored_period == now_period and edition == edition_of(moment, now_period)
+
+
+def publication_day(moment: datetime) -> str:
+    """Actual civil date in ICT, separate from the edition's planned date."""
+    return _local(moment).date().isoformat()
 
 
 def post_request_id(edition: str, chat_id: int) -> str:

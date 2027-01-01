@@ -16,7 +16,8 @@ from uuid import NAMESPACE_URL, uuid5
 from fastapi import HTTPException
 from PIL import Image, ImageOps
 from pydantic import Field, field_validator
-from vera_shared.beer_ai import edition_of, visible_problem
+from vera_shared.beer_ai import cadence, current_edition, edition_of, visible_problem
+from vera_shared.db import beer_ai_delivery
 from vera_shared.llm.agent_registry import prepare_payload
 from vera_shared.llm.subscription_route import only_these
 from vera_shared.text_limits import MAX_TEXT_CHARS
@@ -34,7 +35,7 @@ TEMPORARY = (401, 403, 408, 429)
 OPEN = ("queued", "sending", "running")
 NO_MODEL = "У Брокера нет доступной подписочной модели с выводом изображений"
 _ORDER = """$imagegen Generate exactly one real PNG image. Use the built-in image generation tool, do not draw it with code or SVG.
-Square 1:1 cover of the weekly BEER AI digest. A reader who sees only this picture must understand what the main news is about.
+Square 1:1 cover of the BEER AI edition. A reader who sees only this picture must understand what the main news is about.
 The main news: {story}
 Show each of these literally, large and in focus, recognizable in a small preview: {anchors}
 Scene: {scene}
@@ -84,15 +85,20 @@ def _view(row: st.Row) -> st.Row:
 async def cover(story: str, anchors: list[str], scene: str, headline: str, scheduled_at: datetime,
                 request_id: str) -> st.Row:
     """Order the cover of the planned edition. A repeat returns its state, a failed one may be ordered anew."""
-    edition = edition_of(scheduled_at)
+    period, now = cadence(), datetime.fromisoformat(st.clock())
+    edition = edition_of(scheduled_at, period)
+    if period == "daily" and (not current_edition(edition, period, now) or await beer_ai_delivery.occupied(edition, now)):
+        return {"edition": edition, "state": "skipped", "reason": "Выпуск просрочен или сегодня уже есть публикация"}
     order = {"story": story, "anchors": anchors, "scene": scene, "headline": headline}
     async with st.atomic():
         row = await st.find(KIND, edition)
+        if row and row.get("cadence", "weekly") != period:
+            return {"edition": edition, "state": "skipped", "reason": "Выпуск прежнего расписания не повторяется"}
         if row is None or row["state"] == "failed":
-            row = await st.put(KIND, edition, {**order, "edition": edition, "state": "queued", "at": st.clock(),
+            row = await st.put(KIND, edition, {**order, "edition": edition, "cadence": period, "state": "queued", "at": st.clock(),
                                                "ticket": request_id, "attempt": 1})
         elif {key: row.get(key) for key in order} != order:
-            raise HTTPException(409, "Для этой недели уже заказана другая обложка")
+            raise HTTPException(409, "Для этого выпуска уже заказана другая обложка")
     return _view(row)
 
 
@@ -191,8 +197,14 @@ async def _collect(row: st.Row) -> None:
 
 
 async def step(row: st.Row) -> None:
-    if row["edition"] != edition_of(datetime.fromisoformat(st.clock())):
-        await _move(row, "failed", error="Неделя выпуска прошла", request=None)
+    period = row.get("cadence", "weekly")
+    if not current_edition(row["edition"], period, datetime.fromisoformat(st.clock())):
+        await _move(row, "failed", error="Сутки выпуска прошли" if period == "daily" else "Неделя выпуска прошла", request=None)
+        return
+    if period == "daily" and row["state"] == "queued" and await beer_ai_delivery.occupied(
+        row["edition"], datetime.fromisoformat(st.clock())
+    ):
+        await _move(row, "skipped", error="Сегодня уже есть публикация", request=None)
         return
     try:
         await (_collect(row) if row["state"] == "running" else _submit(row))

@@ -44,6 +44,8 @@ async def execute_approved(client: TelegramClient, pending_id: str) -> dict[str,
         voided = "revoked" if duet_standing.withdrawn(item) else await pending.final_check(item.id)
         if voided is not None:
             raise _Voided(voided)
+        if not await duet_standing.reserve_daily_send(item):
+            raise _Voided("revoked")
 
     try:
         await telegram.check_account(client)
@@ -64,6 +66,7 @@ async def execute_approved(client: TelegramClient, pending_id: str) -> dict[str,
         await duet_check.journal(card, item, "unknown")
         raise usage.Denied(502, "telegram_unavailable_check_history") from None
     await pending.settle(item.id, "sent", message_id)
+    await duet_standing.confirm_daily_send(item)
     await usage.record_owner_send(item.chat_id, item.id, "sent", message_id)
     await duet_check.journal(card, item, "sent", message_id)
     return {"pending_id": item.id, "status": "sent", "message_id": message_id}

@@ -86,8 +86,8 @@ _TOOLS = {
                            ops.save_document, ops.SaveDocument, write=True),
     "editor.text_photo": Tool("Подготовить выпуск BEER AI", editor_media.queue, EditorialPost, write=True,
                               dated=True),
-    "editor.cover": Tool("Обложка BEER AI на неделю", editor_cover.cover, editor_cover.Order, write=True, dated=True),
-    "editor.public_search": Tool("Новости недели из официальных лент и интерес к ним", public_news.search, dated=True),
+    "editor.cover": Tool("Обложка выпуска BEER AI", editor_cover.cover, editor_cover.Order, write=True, dated=True),
+    "editor.public_search": Tool("Новости окна выпуска BEER AI из проверенных лент и интерес к ним", public_news.search, dated=True),
     "editor.release_notes": Tool("Опубликованные релизы публичного репозитория", public_releases.releases,
                                  public_releases.ReleaseQuery),
 }

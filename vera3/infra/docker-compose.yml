@@ -564,6 +564,7 @@ services:
       DUET_APPROVAL_SECRET: ${DUET_APPROVAL_SECRET:-}
       # Выпуск BEER AI в один канал без кнопки (docs/beer-ai-acceptance.md)
       BEER_AI_CHANNEL_ID: ${BEER_AI_CHANNEL_ID:-}
+      BEER_AI_DAILY_EDITION: ${BEER_AI_DAILY_EDITION:-0}
       BEER_AI_STANDING_POST: ${BEER_AI_STANDING_POST:-0}
       # Прямая отправка Claude Duet (telegram:send.direct): лимит на коннектор.
       TELEGRAM_UPLOAD_STORAGE_MIB: ${TELEGRAM_UPLOAD_STORAGE_MIB:-256}
@@ -815,6 +816,7 @@ services:
       INSTAGRAM_DIRECT: "${INSTAGRAM_DIRECT:-off}"
       # Студия пульта (docs/vera-studio.md): запуск процессов по расписанию; 0 — только вручную
       CONSOLE_STUDIO_SCHEDULER: ${CONSOLE_STUDIO_SCHEDULER:-0}
+      BEER_AI_DAILY_EDITION: ${BEER_AI_DAILY_EDITION:-0}
       # окно «Сайты»: право Account Analytics: Read; пусто = «не подключено»
       CF_ANALYTICS_TOKEN: ${CF_ANALYTICS_TOKEN:-}
       OFFICE_DASHBOARD_FIXED_FILE_PROBE: ${OFFICE_DASHBOARD_FIXED_FILE_PROBE:-0}

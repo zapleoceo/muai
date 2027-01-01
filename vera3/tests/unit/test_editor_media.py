@@ -252,3 +252,30 @@ async def test_late_retry_keeps_the_planned_edition(sqlite_db, monkeypatch) -> N
     with pytest.raises(HTTPException) as error:
         await factories.execute("editor.cover", order, "ticket")
     assert error.value.status_code == 422
+
+
+async def test_daily_edition_through_real_hub_recovers_lost_reply_and_blocks_repeated_text(sqlite_db, monkeypatch):
+    from datetime import timedelta
+
+    async with running(monkeypatch) as hub:
+        monkeypatch.setenv("BEER_AI_DAILY_EDITION", "on")
+        monkeypatch.setenv("BEER_AI_STANDING_POST", "on")
+        cover = await st.require("editor_cover", EDITION)
+        await st.put("editor_cover", EDITION, {**cover, "cadence": "daily"})
+        hub.a.telegram.upload_file = AsyncMock(return_value="file")
+        hub.a.telegram.send_file = AsyncMock(return_value=SimpleNamespace(id=42))
+        assert (await post(CHANNEL))["state"] == "queued"
+        hub.lose = "telegram_send_prepare"
+        for _ in range(5):
+            await editor_media.advance()
+        row = await stored(CHANNEL)
+        assert row["state"] == "sent" and row["receipt"]["message_id"] == 42
+        hub.a.telegram.send_file.assert_awaited_once()
+        assert (await post(CHANNEL))["state"] == "sent"
+        tomorrow = PLANNED + timedelta(days=1)
+        monkeypatch.setattr(st, "clock", lambda: tomorrow.isoformat())
+        monkeypatch.setattr(duet_standing, "_now", lambda: tomorrow)
+        duplicate = await editor_media.queue(CHANNEL, CAPTION, tomorrow, "next")
+        assert duplicate["state"] == "skipped"
+        assert (await editor_media.queue(CHANNEL, CAPTION, PLANNED, "past"))["state"] == "skipped"
+        hub.a.telegram.send_file.assert_awaited_once()
