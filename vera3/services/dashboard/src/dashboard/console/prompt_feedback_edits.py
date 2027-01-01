@@ -15,7 +15,7 @@ from dashboard.console.prompt_feedback_rows import ACCEPTED, _row
 
 _EDITS = {
     "common_rule": "Общие правила Входящих", "project_rule": "Правила проекта",
-    "agent_rule": "Правила агента", "prompt": "Промпт инструмента",
+    "agent_rule": "Правила агента", "chat_rule": "Памятка чата", "prompt": "Промпт инструмента",
     "role_prompt": "Промпт должности", "retry": "Владелец запросил повторный разбор",
     "create_task": "Владелец запросил постановку задачи",
     "nightly_accepted": "Владелец принял ночное предложение",
@@ -44,7 +44,8 @@ async def _notes(db, start, end):
                 row["agents"] = ["sniffer"]
             rows.append(row)
             continue
-        link = "#agents-live" if kind in {"prompt", "role_prompt"} else "#projects" if kind == "project_rule" else "#inbox"
+        link = ("#agents-live" if kind in {"prompt", "role_prompt"}
+                else "#projects" if kind in {"project_rule", "chat_rule"} else "#inbox")
         action = "Возвращена предыдущая версия" if doc["revert"] else "Ручная правка"
         row = _row(key, at, kind, doc["project"], doc["agent"], _EDITS[kind],
                    f"{action} · {_EDITS[kind]} · {doc['topics']}".strip(" ·"), link)
