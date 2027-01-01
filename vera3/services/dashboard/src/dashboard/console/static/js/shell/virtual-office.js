@@ -10,6 +10,7 @@ import { officePeople, roleCalls } from "./virtual-office-people.js";
 import { closedCards, FLOW } from "./virtual-office-flow.js";
 import { flights } from "./virtual-office-flight.js";
 import { workLinks } from "./virtual-office-links.js";
+import { eventScope } from "./virtual-office-scope.js";
 import { officeLanes } from "./virtual-office-lanes.js";
 import { officeDemo } from "./virtual-office-demo.js";
 import { sceneView } from "./virtual-office-scene.js";
@@ -36,7 +37,8 @@ export function virtualOffice(ctx) {
   const panel=cardsPanel({close:()=>select(null),openTask:(room,id)=>ctx.task(room,id),changed:()=>renderPanel(Date.now())});
   const media=matchMedia("(prefers-reduced-motion: reduce)");
   const floor=h("div",{class:"vo-scene",role:"group","aria-label":"Путь работы через Офис"});
-  const air=flights(floor,()=>media.matches), moved=moveTracker(), talked=talkTracker(), links=workLinks(floor), lanes=officeLanes(floor);
+  const lanes=officeLanes(floor), scope=eventScope(floor,lanes,nameOf);
+  const air=flights(floor,()=>media.matches,lanes), moved=moveTracker(), talked=talkTracker(), links=workLinks(floor);
   const closed=closedCards(()=>renderPanel(Date.now()));
   const cells={};
   const shown=()=>reads.shown();
@@ -63,14 +65,14 @@ export function virtualOffice(ctx) {
       "aria-controls":panel.root.id,"aria-expanded":"false",onclick:()=>select(key,el)},strong," ",FLOW[key].label);
     cells[key]={strong,el}; metrics.append(el);
   }
-  const viewport=officeViewport(h("div",{class:"vo-map"},floor,lanes.layer,links.layer,air.layer,studio.layer),{changed:settle});
-  content.append(h("div",{class:"vo-stage"},metrics,viewport.controls,viewport.root,news,legend,status),panel.root);
+  const viewport=officeViewport(h("div",{class:"vo-map"},floor,lanes.layer,links.layer,scope.layer,scope.plot,air.layer,studio.layer),{changed:settle});
+  content.append(h("div",{class:"vo-stage"},h("div",{class:"vo-instruments"},metrics,scope.root,viewport.controls),viewport.root,news,legend,status),panel.root);
   const demo=control("Демо","demo",()=>officeDemo({floor,air,news}));
   root.append(h("header",{class:"vo-head"},h("h2",{},"Виртуальный офис"),h("div",{class:"vo-controls"},events,demo,reread,collapse)),content);
   media.addEventListener("change",()=>{if(media.matches)settle();});
 
   /** Сцену не видно: накопленное за это время потом не проигрывается. */
-  function settle() {s.hallReady=false;moved.reset();talked.reset();air.stop();studio.stop();floor.getAnimations().forEach(a=>a.cancel());}
+  function settle() {scope.clear();s.hallReady=false;moved.reset();talked.reset();air.stop();studio.stop();floor.getAnimations().forEach(a=>a.cancel());}
 
   function draw() {
     const priorHall=floor.querySelector(".vo-hall"), priorCount=s.people.length, priorHeight=priorHall?.offsetHeight;
@@ -110,6 +112,7 @@ export function virtualOffice(ctx) {
     const states=Object.values(s.stations).map(at=>at.state);
     viewport.hold(states.includes("loading"),sources==="fresh"&&sourceState("board",now)==="fresh");
     lanes.draw();
+    scope.update(sourceState("activity",now)==="fresh"?s.events:[],now);
     showLinks();
     air.keep();
     const doubtful=["board","inbox","agents","activity"].filter(k=>!["fresh","loading"].includes(sourceState(k,now))).map(k=>`${k==="activity"?"Передачи":SOURCE[k]}: ${STATUS[sourceState(k,now)]}`);
