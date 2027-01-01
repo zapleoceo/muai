@@ -74,6 +74,10 @@ def _accounts(data: dict, first: str) -> dict[str, dict]:
             account["facts"] = {day: Decimal(value) for day, value, estimate in
                                 zip(days, chart["values"], chart["estimated"], strict=True)
                                 if day >= first and value is not None and not estimate}
+            if "confirmed_as_of" in chart:
+                account["as_of"] = {day: (point["day"], Decimal(point["value"]))
+                                    for day, point in zip(days, chart["confirmed_as_of"], strict=True)
+                                    if point["day"] and point["day"] <= day and point["value"] is not None}
             if (balance := chart.get("latest_confirmed")) is not None:
                 account["latest_confirmed"] = Decimal(balance)
                 account["latest_confirmed_day"] = chart.get("latest_confirmed_day")
@@ -186,6 +190,7 @@ def build(data: dict, entries: list[dict], today: date, radius: int, *, currency
         [item for item in [*included, *loose] if rates.get(item["currency"]) is not None] if part_visible else [])
     return {"today": anchor, "radius": radius, "dates": dates, **series,
             "partial": partial, "forecast_scope": forecast_scope,
+            "history_as_of": balance_projection.history_as_of(selected, dates[:radius + 1], rates),
             "account_filter": sorted(account_ids),
             "accounts": [{**{k: a[k] for k in ("id", "name", "currency", "source")},
                           "excluded": bool(a.get("excluded"))} for a in roster],

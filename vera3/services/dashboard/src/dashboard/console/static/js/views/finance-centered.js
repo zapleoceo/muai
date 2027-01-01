@@ -18,11 +18,11 @@ function eventText(item) {
     (item.basis ? " · "+item.basis : "");
 }
 
-function segments(points, isKnown) {
+function segments(points, isKnown, sameScope = () => true) {
   const result = [];
   points.forEach((point, index) => {
     if (!isKnown(point)) return;
-    if (index === 0 || !isKnown(points[index-1])) result.push([]);
+    if (index === 0 || !isKnown(points[index-1]) || !sameScope(points[index-1], point)) result.push([]);
     result.at(-1).push([index, point]);
   });
   return result;
@@ -35,8 +35,9 @@ function plotted(data, index, move) {
   const series = data.partial ? [[data.partial, " fin-centered-partial"], [data, ""]] : [[data, ""]];
   const shownForecast = variant => !data.forecast_scope ||
     data.forecast_scope === (variant ? "partial" : "full");
-  const amounts = series.flatMap(([s,v]) => [...s.actual, ...(shownForecast(v) ?
-    [s.anchor, ...s.forecast.flatMap(p => [p.low, p.high, p.plan])] : [])])
+  const historical = data.actual.some(v => v == null) ? data.history_as_of || [] : [];
+  const amounts = [...historical.map(p => p.amount), ...series.flatMap(([s,v]) => [...s.actual, ...(shownForecast(v) ?
+    [s.anchor, ...s.forecast.flatMap(p => [p.low, p.high, p.plan])] : [])])]
     .filter(v => v != null).map(Number);
   let low = amounts.length ? Math.min(...amounts) : 0, high = amounts.length ? Math.max(...amounts) : 0;
   if (low === high) { const margin = Math.abs(low)*.1 || 1; low -= margin; high += margin; }
@@ -46,6 +47,11 @@ function plotted(data, index, move) {
   const graph = svg("svg", {viewBox:`0 0 ${W} ${H}`, preserveAspectRatio:"none", "aria-hidden":"true"});
   for (const tick of ticks) graph.append(svg("line", {x1:0,x2:W,y1:y(tick),y2:y(tick),class:tick===0?"zero":"grid"}));
   graph.append(svg("line", {x1:x(radius),x2:x(radius),y1:0,y2:H,class:"fin-centered-today"}));
+  // Separate historic as-of estimate, not a connecting line across a change of coverage.
+  for (const s of segments(historical, p => p.amount != null, (a,b) => a.count === b.count)) {
+    if (s.length === 1) graph.append(svg("circle", {cx:x(s[0][0]),cy:y(s[0][1].amount),r:2.8,class:"fin-centered-history-point"}));
+    else graph.append(svg("path", {d:path(s.map(([i,p]) => [x(i),y(p.amount)])),class:"fin-centered-history"}));
+  }
   for (const [{actual, forecast, anchor:projectedAnchor}, variant] of series) {
     const anchor = projectedAnchor ?? actual.at(-1);
     const predicted = [{center:anchor, low:anchor, high:anchor}, ...forecast];
@@ -169,6 +175,15 @@ export function financeCentered(finance) {
         ? (data.forecast_scope ? data.forecast_scope === "partial" : full.center == null && part?.forecast[forecastIndex].center != null)
         : asOf || data.actual[i] == null && part?.actual[i] != null;
       const p = partial && full ? part.forecast[forecastIndex] : full;
+      const history = i < data.radius && data.actual[i] == null ? data.history_as_of?.[i] : null;
+      if (history?.amount != null) {
+        detail.textContent = day(previousDay)+` · Известная часть · ${history.count} из ${data.coverage.selected} счетов · `+
+          (history.carried ? "Оценка прошлого по данным на тот день · " : "Факт · ")+value(history.amount,unit)+
+          (history.carried ? ` · перенесено остатков: ${history.carried} (старейший от ${shortDay(history.oldest_carried)})` : "");
+        events.replaceChildren(); events.hidden = true;
+        dateControl.setAttribute("aria-valuetext", detail.textContent);
+        return;
+      }
       const amount = asOf ? part.anchor : partial ? part.actual[i] : data.actual[i];
       const now = i === data.radius ? " · сегодня" : "";
       const text = p ? (p.center == null ? "Прогноз недоступен" :
@@ -214,11 +229,13 @@ export function financeCentered(finance) {
       h("div", {class:"fin-centered-key"},h("span",{},"Факт"),
         [data, data.partial].some(s => s?.forecast.some(p => p.plan != null)) ? h("span",{class:"plan"},"Только планы") : null,
         h("span",{class:"forecast"},"Планы и оценки, с диапазоном"),
+        data.actual.some(v => v == null) && data.history_as_of?.some(p => p.amount != null) ?
+          h("span",{class:"history"},"История: известная часть по данным на каждый день") : null,
         data.partial ? h("span",{class:"partial"},`${data.partial.carried ? "Оценка по известным остаткам" : "Известная часть"} · ${data.partial.count} из ${c.selected} счетов`) : null),
       h("p",{class:"fin-note"},coverage+"."),
       h("p",{class:"fin-note"},
         (selected.currency==="ALL" ? "Общий график пересчитан по последним сохранённым курсам. " : "")+
-        "Прогноз учитывает известные планы и оценки. Ориентировочная сумма, заданная вами без диапазона, показана одной линией. Пробелы баланса и курсов оставлены на графике."));
+        "Прогноз учитывает известные планы и оценки. Ориентировочная сумма, заданная вами без диапазона, показана одной линией. Оценка прошлого использует только остатки, известные на выбранную дату; при изменении состава счетов линия прерывается. Пробелы фактов и курсов сохранены."));
     move(index);
   }
 
