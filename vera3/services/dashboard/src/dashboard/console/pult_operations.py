@@ -28,6 +28,8 @@ GET finance/evidence/{key}
 GET finance/feed
 GET finance/feed/state
 GET finance/financier
+GET finance/financier/evidence-reviews
+GET finance/financier/evidence-reviews/{event_id}
 GET finance/financier/question
 GET finance/fx
 GET finance/history
@@ -135,6 +137,7 @@ POST finance/balances/snapshot
 POST finance/bybit/sync
 POST finance/feed/{tx_id}/classify
 POST finance/financier/suggestions/{suggestion_id}/reject
+POST finance/financier/evidence-reviews/{event_id}
 POST finance/history/apply
 POST finance/history/forget/{key}
 POST finance/history/undo
