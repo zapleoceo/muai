@@ -198,7 +198,7 @@ async def record(write: dict[str, Any], refs: set[str]) -> bool:
 RECORD = "record"
 _WHY = {"why": "почему", "confidence": "0..1"}
 TOOLS: tuple[Tool, ...] = (
-    Tool("tx.get", "операция по id (по умолчанию текущая): сумма, валюта, дата, счёт, контрагент",
+    Tool("tx.get", "операция по id (по умолчанию текущая): сумма, валюта, дата, счёт, контрагент и текст банка",
          {"tx_id": "число"}, _tx_get),
     Tool("tx.search", "операции личного контура по сумме, валюте, контрагенту за N дней",
          {"amount": "число", "currency": "код", "counterparty": "подстрока", "days": "число", "limit": "число"},
@@ -226,7 +226,8 @@ TOOLS: tuple[Tool, ...] = (
          {"origin_ref": "ключ против дублей", "direction": "i_owe|owed_to_me",
           "kind": "debt|subscription|salary|project|bill|compensation|other", "title": "строка", "currency": "код",
           "total_amount": "число", "terms": "словами", "schedule": "правило повторения"}, _suggest_obligation),
-    Tool("owner.ask", "вопрос владельцу о текущей операции", {"question": "строка"},
+    Tool("owner.ask", "уточнить недостающий факт, меняющий решение по текущей операции, "
+         "только если его нельзя вывести из данных и доступных источников", {"question": "строка"},
          _owner_ask),
 )
 BY_NAME = {t.name: t for t in TOOLS}
