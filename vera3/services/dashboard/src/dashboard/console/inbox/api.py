@@ -6,6 +6,7 @@ import hashlib
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.inbox.read_policy import NAMES
 from vera_shared.pult_bridge import VIA_MCP
@@ -61,15 +62,13 @@ async def close_without_task(event_id: int) -> dict:
     return await recovery.close_without_task(event_id)
 
 
+class DismissReplyBody(BaseModel):
+    revision: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+
+
 @router.post("/{event_id}/dismiss-reply", dependencies=[Depends(actions.require_same_origin)])
-async def dismiss_reply(event_id: int, body: dict) -> dict:
-    """Explicit input from the authenticated console owner, never from MCP."""
-    if VIA_MCP.get():
-        raise HTTPException(403, "Решение доступно только владельцу в интерфейсе")
-    revision = body.get("revision")
-    if not isinstance(revision, str) or len(revision) != 64 or any(c not in "0123456789abcdef" for c in revision):
-        raise HTTPException(422, "Не указана версия решения")
-    return await reply_resolution.dismiss(event_id, revision)
+async def dismiss_reply(event_id: int, body: DismissReplyBody) -> dict:
+    return await reply_resolution.dismiss(event_id, body.revision)
 
 
 @router.get("")

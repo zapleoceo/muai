@@ -155,6 +155,7 @@ POST inbox/delivery/{task_id}/retry
 POST inbox/owner-actions
 POST inbox/rules/revert
 POST inbox/{event_id}/clarification
+POST inbox/{event_id}/dismiss-reply
 POST inbox/{event_id}/expected
 POST inbox/{event_id}/retry
 POST inbox/{event_id}/task
