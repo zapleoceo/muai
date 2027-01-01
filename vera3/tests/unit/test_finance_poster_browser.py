@@ -45,6 +45,17 @@ async def test_owner_confirms_a_candidate_in_the_console(served, chromium, cafe,
         assert await row.get_attribute("data-direction") == "unknown"
         assert "дивиденд" not in (await row.inner_text()).lower()
         assert (await rows_of(DIVIDEND))["6"]["account_owner"] == "self"
+        assert not (await rows_of(DIVIDEND))["6"]["dividend_forecast_confirmed"]
+        # Ownership alone stays unknown. Purpose is a separate explicit choice.
+        await row.get_by_text("Уточнить назначение выплаты", exact=True).click()
+        confirm = row.get_by_role("button", name="Подтвердить: дивиденды для прогноза", exact=True)
+        await confirm.wait_for()
+        assert await row.get_attribute("data-direction") == "unknown"
+        await confirm.click()
+        await row.get_by_text("Назначение подтверждено для прогноза", exact=False).wait_for()
+        proved = (await rows_of(DIVIDEND))["6"]
+        assert proved["dividend_forecast_confirmed"]
+        assert (proved["poster_direction"], proved["status"]) == ("unknown", "reference")
         # Своя по правилу: вопроса нет, но ошибку можно поправить и вернуть.
         auto = view.locator(f'.fin-entry[data-key="deposit:{DIVIDEND}-4"]')
         assert await auto.get_by_text("Нужно подтвердить", exact=False).count() == 0

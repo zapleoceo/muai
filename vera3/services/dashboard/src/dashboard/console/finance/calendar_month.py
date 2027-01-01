@@ -15,6 +15,7 @@ from dashboard.console.finance import (
     calendar_facts,
     calendar_links,
     calendar_windows,
+    dividend_forecast,
     fx_repo,
     irregular,
     ledger,
@@ -75,6 +76,7 @@ async def read(month: str = "") -> dict:
     months = [month]
     if month == today[:7]:
         months.append(end.isoformat()[:7])
+    expected += dividend_forecast.read(book, expected, months, as_of)
     expected += [e for value in months for e in irregular.read(book, expected, value, as_of, paid=paid)]
     expected.sort(key=lambda e: (e["day"], e["title"]))
     rates = await _rates({r["currency"] for r in [*rows, *expected] if r.get("currency")})

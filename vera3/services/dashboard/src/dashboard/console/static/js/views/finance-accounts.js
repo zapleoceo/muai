@@ -112,8 +112,9 @@ export function accountsPanel(report, ctx) {
       (broken ? " · с ошибкой чтения: " + broken : ""),
       h("div", {class:"fin-tiles"}, ...idle.map(tile))) : null,
     ...(total != null ? ["Все валюты вместе по последнему курсу.", ...totalNotes(usd, days.length - 1, days)] :
-      usd?.gaps?.length ? ["Нет курса: " + usd.gaps.map(g => g.currency).join(", ") + ". Остатки по валютам точные."] :
-        totalNotes(usd, days.length - 1, days)).map(text => note(text)));
+      usd?.gaps?.length ? ["Нет курса: " + usd.gaps.map(g => g.currency).join(", ") + ". Остатки по валютам могут быть оценочными.",
+        ...totalNotes(usd, days.length - 1, days)] : totalNotes(usd, days.length - 1, days)).map(text => note(text)),
+    usd?.missing?.some(a => !a.last_known) ? note("Счета без подтверждённого остатка не вносят сумму в этот приблизительный итог; их фактический остаток неизвестен.") : null);
 
   function row({source, group, account, point}) {
     const key = source.currency + ":" + source.account, open = state.balance === key;

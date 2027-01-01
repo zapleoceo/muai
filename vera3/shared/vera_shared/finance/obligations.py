@@ -182,6 +182,18 @@ async def list_obligations(refs: set[str], direction: str) -> list[dict[str, Any
         return [dict(r) for r in rows.mappings()]
 
 
+async def unscheduled_receivables(refs: set[str]) -> int:
+    """Count active receivables without a structured due item; no amount or date is inferred."""
+    stmt = text(
+        "SELECT count(*) FROM fin_obligations o WHERE o.scope_ref IN :allowed"
+        " AND o.direction = 'owed_to_me' AND o.status = 'active'"
+        " AND NOT EXISTS (SELECT 1 FROM fin_plan_items p WHERE p.obligation_id = o.id"
+        " AND p.status IN :open)"
+    ).bindparams(bindparam("allowed", expanding=True), bindparam("open", expanding=True))
+    async with get_session() as s:
+        return int(await s.scalar(stmt, {"allowed": allowed_scope(refs), "open": list(FEED)}) or 0)
+
+
 async def plan_feed(refs: set[str], start: date, end: date) -> list[dict[str, Any]]:
     """Лента платежей по сроку; плавающие — по крайнему сроку и с пометкой floating."""
     stmt = text(

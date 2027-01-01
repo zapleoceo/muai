@@ -69,6 +69,19 @@ async def owed(start: date, end: date) -> list[dict]:
         schedule = item.get("schedule") or {}
         if isinstance(schedule, str):
             schedule = json.loads(schedule)
+        earliest = None
+        if item["floating"] and item["due_latest"]:
+            latest = str(item["due_latest"])
+            if schedule.get("period") == "once" and schedule.get("due_latest") == latest:
+                earliest = schedule.get("due_earliest")
+            elif (schedule.get("period") == "monthly" and schedule.get("window") == "month"
+                    and schedule.get("day") is None):
+                earliest = latest[:7] + "-01"
+            try:
+                if not earliest or date.fromisoformat(earliest) > date.fromisoformat(latest):
+                    earliest = None
+            except (TypeError, ValueError):
+                earliest = None
         found.append({
             "key": f"owed:{item['id']}", "day": str(day), "title": item["title"], "kind": "Обязательство",
             "direction": "in" if item["direction"] == "owed_to_me" else "out",
@@ -76,6 +89,8 @@ async def owed(start: date, end: date) -> list[dict]:
             "currency": item["currency"], "estimate": bool(item["amount_is_estimate"]), "outside": False, "unconfirmed": False,
             "claim": calendar_links.of_obligation(item, item["obligation_id"]),
             "floating": item["floating"], "account_id": schedule.get("account_id"),
+            **({"due_start": earliest, "due_end": str(item["due_latest"]), "timing_window": True}
+               if earliest else {}),
             "owner_estimate": bool(item["amount_is_estimate"] and schedule.get("estimate") is True
                                    and schedule.get("account_id")),
             "status": OVERDUE if str(day) < today.isoformat() else EXPECTED,

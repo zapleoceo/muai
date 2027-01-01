@@ -171,10 +171,20 @@ export function historyRow(row, actions, state) {
       onclick:()=>{state.open=open?"":key;redraw();}},unclear(row)?"Разобрать":"Объяснить"),
     open?chooser((text,future)=>classify(row,text,future),row):null) : null;
   const twins=twinPanel(row,state,actions);
-  const depositAnswers=row.reimbursement_available ? (CHOICES[row.review] || []).filter(([,mine])=>mine!==true).concat(
+  const ownAnswers=row.reimbursement_available ? (CHOICES[row.review] || []).filter(([,mine])=>mine!==true).concat(
     [["Из своих денег",true,"own_transfer"],["Внешнее возмещение расходов",true,"external_reimbursement"]]) : CHOICES[row.review];
+  const purposeChoice=row.dividend_confirmation_available ? h("details",{class:"fin-purpose-confirm"},
+    h("summary",{},"Уточнить назначение выплаты")) : null;
+  if (purposeChoice) {
+    const body=h("div",{class:"fin-feed-choose"});
+    purposeChoice.append(body);
+    // Ownership is not purpose evidence. Do not label an unresolved payment
+    // as a dividend until the owner intentionally opens the separate choice.
+    purposeChoice.ontoggle=()=>body.replaceChildren(...(purposeChoice.open ?
+      [verdict("Подтвердить: дивиденды для прогноза",true,"dividend")] : []));
+  }
   const answers=row.asks==="account" ? ACCOUNT : row.owner_answer ? [["Отменить ответ о счёте",null]] :
-    row.origin==="deposit" ? depositAnswers : null;
+    row.origin==="deposit" ? ownAnswers : null;
   const choices=answers ? h("div",{class:"fin-feed-choose"},...answers.map(([text,mine,purpose])=>verdict(text,mine,purpose))) : null;
   const form=row.origin==="ledger" ? h("button",{type:"button",class:"ghost",onclick:()=>edit(row)},"Изменить запись") :
     row.origin==="candidate" ? h("button",{type:"button",class:"ghost",onclick:()=>review(row)},"Подтвердить или исправить") : null;
@@ -185,7 +195,7 @@ export function historyRow(row, actions, state) {
     row.evidence?.length>1 && "Подтверждений · "+row.evidence.length].filter(Boolean).map(text=>h("small",{},text));
   const detail=h("div",{class:"fin-detail"},...facts,...txNotes(row,row.explanation),
     missing.length && confirmed(row) ? h("small",{},"Назначение неполное: "+missing.join(", ")) : null,
-    ...waits.filter(([node,shown])=>node&&!shown).map(([node])=>node),autoPanel(row,auto),
+    ...waits.filter(([node,shown])=>node&&!shown).map(([node])=>node),purposeChoice,autoPanel(row,auto),
     ...(row.origin==="ledger"||row.origin==="candidate" ? nested(row,review) : []));
   return [h("div",{class:"fin-entry","data-key":row.id,"data-kind":type,"data-direction":type,"data-tone":tone,
     "data-attention":ask ? "" : null},

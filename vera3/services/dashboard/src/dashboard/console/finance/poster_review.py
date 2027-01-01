@@ -27,8 +27,8 @@ class Decision(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str = Field(max_length=64)
     seen: str = Field(max_length=129)
-    purpose: Literal["own_transfer", "external_reimbursement"] = Field(
-        default="own_transfer", description="own_transfer — свои деньги; external_reimbursement — внешнее возмещение на свой депозит")
+    purpose: Literal["own_transfer", "external_reimbursement", "dividend"] = Field(
+        default="own_transfer", description="own_transfer — свои деньги; external_reimbursement — внешнее возмещение; dividend — подтверждение назначения выплаты только для прогноза")
     mine: bool | None = Field(description="true — операция владельца, false — не его, null — вернуть на проверку")
 
 
@@ -66,6 +66,9 @@ async def decide(scope: str, change: Decision) -> dict:
                 change.mine is not True or row["op"] != TOPUP
                 or row["state"] != CHARGED or Decimal(str(row["amount"])) <= 0):
             raise HTTPException(422, "Внешнее возмещение доступно только для подтверждённого прихода на свой депозит")
+        if change.purpose == "dividend" and (change.mine is not True or row["op"] != DIVIDEND
+                or row["state"] != CHARGED or Decimal(str(row["amount"])) <= 0):
+            raise HTTPException(422, "Назначение дивидендов подтверждается только для своей действующей положительной выплаты")
         decisions = dict(doc.get("decisions", {}))
         old = decisions.pop(name, None)
         repeated = old is None if change.mine is None else old and (old["mine"], old["seen"], old.get("purpose", "own_transfer")) == (change.mine, source, change.purpose)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
+from decimal import Decimal
 from types import SimpleNamespace
 
 import httpx
@@ -70,7 +71,7 @@ async def test_catalog_describes_both_operations(agent):
     assert found["operations"] == [READ, DECIDE]
     body = (await agent.call(DECIDE, name="pult_catalog"))["body"]
     assert set(body["properties"]) == {"id", "seen", "mine", "purpose"}
-    assert body["properties"]["purpose"]["enum"] == ["own_transfer", "external_reimbursement"]
+    assert body["properties"]["purpose"]["enum"] == ["own_transfer", "external_reimbursement", "dividend"]
     assert body["properties"]["purpose"]["default"] == "own_transfer"
 
 
@@ -207,3 +208,40 @@ async def test_decision_of_the_owner_is_told_from_an_agent(sqlite_db, cafe):
     assert (answer["by"], answer["purpose"]) == ("owner", "own_transfer")
     await kit.decide(kit.TOPUP, "3", True)
     assert await saved() == old
+
+
+async def test_dividend_purpose_is_separate_from_ownership_and_does_not_post_income(agent, cafe):
+    ident = f"deposit:{kit.DIVIDEND}-6"
+    before = await ledger_rows()
+    row = (await agent.read(ident))["data"]
+    other = (await agent.read(ID))["data"]
+    # A token belongs to one exact operation, not a batch of owner-owned payouts.
+    assert (await agent.call(DECIDE, body={"id": ident, "seen": other["seen"],
+                                         "mine": True, "purpose": "dividend"}))["status"] == 409
+    owned = (await agent.decide(True, row["seen"], ident))["data"]
+    assert not owned["dividend_forecast_confirmed"]
+    stale = await agent.call(DECIDE, body={"id": ident, "seen": row["seen"], "mine": True, "purpose": "dividend"})
+    assert stale["status"] == 409
+    confirmed = (await agent.call(DECIDE, body={"id": ident, "seen": owned["seen"],
+                                               "mine": True, "purpose": "dividend"}))["data"]
+    assert confirmed["dividend_forecast_confirmed"] and not confirmed["dividend_confirmation_available"]
+    assert confirmed["decision"]["purpose"] == "dividend"
+    assert confirmed["poster_direction"] == owned["poster_direction"] == "unknown"
+    assert confirmed["status"] == owned["status"] == "reference"
+    assert (await agent.read(ident))["data"] == confirmed
+    assert await ledger_rows() == before
+    topup = (await agent.read())["data"]
+    assert (await agent.call(DECIDE, body={"id": ID, "seen": topup["seen"],
+                                         "mine": True, "purpose": "dividend"}))["status"] == 422
+    assert (await agent.call(DECIDE, body={"id": ident, "seen": confirmed["seen"],
+                                         "mine": False, "purpose": "dividend"}))["status"] == 422
+    reopened = (await agent.decide(None, confirmed["seen"], ident))["data"]
+    assert not reopened["dividend_forecast_confirmed"]
+    assert await ledger_rows() == before
+    row = next(value for (scope, op, number), value in cafe.rows.items()
+               if op == kit.DIVIDEND and number == "6")
+    fresh = (await agent.read(ident))["data"]
+    await agent.call(DECIDE, body={"id": ident, "seen": fresh["seen"], "mine": True, "purpose": "dividend"})
+    row["amount"] = Decimal("7")
+    changed = (await agent.read(ident))["data"]
+    assert changed["decision"] is None and not changed["dividend_forecast_confirmed"]

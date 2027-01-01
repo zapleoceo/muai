@@ -2,8 +2,8 @@
 
 Правило (`fin_obligations.schedule`):
 - `{"period": "once", "due_on": "ГГГГ-ММ-ДД", "amount": "…"}` — разовый платёж в дату;
-- `{"period": "once", "due_latest": "ГГГГ-ММ-ДД", "due_text": "…"}` — плавающий срок;
-- `{"period": "monthly", "day": 1..31, "start": "ГГГГ-ММ", "until": "ГГГГ-ММ"?, "amount": "…"}`.
+- `{"period": "once", "due_earliest": "ГГГГ-ММ-ДД", "due_latest": "ГГГГ-ММ-ДД", "due_text": "…"}` — подтверждённое окно (начало необязательно);
+- `{"period": "monthly", "day": 1..31, "start": "ГГГГ-ММ", "until": "ГГГГ-ММ"?, "amount": "…"}`; вместо дня можно задать `"window": "month"`.
 `"estimate": true` — сумма ориентировочная.
 """
 
@@ -85,14 +85,21 @@ def _amount(value: Any) -> Decimal | None:
 
 def _once(schedule: dict[str, Any], amount: Decimal | None, estimate: bool) -> list[Slot]:
     if schedule.get("due_on"):
+        if schedule.get("due_earliest"):
+            raise ValueError("точная дата и окно срока несовместимы")
         return [Slot("once", date.fromisoformat(schedule["due_on"]), None, None, amount, estimate)]
     latest = date.fromisoformat(schedule["due_latest"])
+    if schedule.get("due_earliest") and date.fromisoformat(schedule["due_earliest"]) > latest:
+        raise ValueError("начало окна позже крайнего срока")
     return [Slot("once", None, schedule.get("due_text") or floating_text(latest), latest, amount, estimate)]
 
 
 def _monthly(schedule: dict[str, Any], amount: Decimal | None, estimate: bool, left: Decimal | None,
              today: date, horizon: int, skip: frozenset[str]) -> list[Slot]:
-    day = int(schedule["day"])
+    monthly_window = schedule.get("window") == "month"
+    if monthly_window and schedule.get("day") is not None:
+        raise ValueError("выберите день платежа или окно месяца")
+    day = 31 if monthly_window else int(schedule["day"])
     if not 1 <= day <= 31:
         raise ValueError("день платежа вне 1..31")
     end = add_months(month_key(today), horizon)
@@ -108,7 +115,9 @@ def _monthly(schedule: dict[str, Any], amount: Decimal | None, estimate: bool, l
                 # Последний платёж долга — остаток, а не полная сумма периода.
                 value = left if value is None or value > left else value
                 left -= value
-            slots.append(Slot(key, due_day(key, day), None, None, value, estimate))
+            due = due_day(key, day)
+            slots.append(Slot(key, None, f"в течение {key}", due, value, estimate) if monthly_window
+                         else Slot(key, due, None, None, value, estimate))
         key = add_months(key, 1)
     return slots
 

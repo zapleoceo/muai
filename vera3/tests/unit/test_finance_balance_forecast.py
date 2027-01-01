@@ -10,7 +10,13 @@ from pathlib import Path
 
 import pytest
 from console_kit import client, console_app
-from dashboard.console.finance import balance_forecast, balances, ledger
+from dashboard.console.finance import (
+    balance_forecast,
+    balances,
+    calendar_expected,
+    dividend_forecast,
+    ledger,
+)
 from dashboard.console.finance import overview as finance_overview
 from dashboard.console.finance.account_identity import account_id
 from dashboard.console.studio_team import state as st
@@ -66,7 +72,8 @@ def test_centered_day_uses_confirmed_balance_then_a_range_and_no_unplaced_or_flo
     assert shown(result["forecast"][0]["items"]) == [("План", "Историческая серия", True)]
     assert [p["plan"] for p in result["forecast"]] == ["20", "14"]
     assert result["coverage"] == {"selected": 1, "anchored": 1, "planned": 1, "estimated": 1,
-                                  "unmodelled": 3, "unassigned": 1, "ambiguous": 0, "missing_rates": [],
+                                  "incoming": 0, "loose_counted": 0, "unmodelled": 3, "unassigned": 1,
+                                  "ambiguous": 0, "missing_rates": [],
                                   "approximate_rates": [], "stale_rates": []}
 
 
@@ -89,14 +96,15 @@ def test_partial_balance_keeps_a_fixed_group_and_subtracts_every_known_movement(
     assert [point["center"] for point in result["forecast"]] == [None, None]
     assert [a["id"] for a in result["accounts"]] == ["a", "b"]
     part = result["partial"]
-    assert part["count"] == 1
-    assert part["actual"] == [None, "12", "20"]
-    assert [point["center"] for point in part["forecast"]] == ["20", "-86"]
+    assert part["count"] == 2 and part["carried"] == 1 and part["oldest_carried"] == "2026-12-29"
+    assert part["actual"] == [None, None, None] and part["anchor"] == "70"
+    assert [point["center"] for point in part["forecast"]] == ["70", "-36"]
     assert shown(part["forecast"][-1]["items"]) == [("План", "План A", False), ("План", "План B", False)]
-    assert part["without_balance"] == 1
+    assert part["without_balance"] == 0
+    assert result["forecast_scope"] == "partial" and result["coverage"]["planned"] == 2
 
     selected = chart(data, entries, account_ids=frozenset({"a"}))
-    assert selected["actual"] == part["actual"]
+    assert selected["actual"] == [None, "12", "20"]
     assert [point["center"] for point in selected["forecast"]] == ["20", "14"] and selected["partial"] is None
 
 
@@ -105,11 +113,15 @@ def test_partial_forecast_counts_unidentified_accounts_only_without_filters_and_
                     account("e", "Евро", currency="EUR", values=(None, None, None)))
     entries = [payment("Неизвестный счёт", account_id=None, amount="5"),
                payment("Нет курса", account_id="e", currency="EUR", amount="7")]
-    part = chart(data, entries)["partial"]
+    result = chart(data, entries)
+    part = result["partial"]
     assert part["actual"][-1] == "20" and part["forecast"][-1]["center"] == "15"
     assert part["without_balance"] == 1
-    filtered = chart(data, entries, account_ids=frozenset({"a", "b"}))["partial"]
+    assert result["coverage"]["planned"] == 1 and result["coverage"]["loose_counted"] == 1
+    selected = chart(data, entries, account_ids=frozenset({"a", "b"}))
+    filtered = selected["partial"]
     assert filtered["forecast"][-1]["center"] == "20" and filtered["without_balance"] == 0
+    assert selected["coverage"]["planned"] == selected["coverage"]["loose_counted"] == 0
 
 
 def test_no_balance_or_missing_fx_cannot_turn_into_zero_and_same_name_accounts_are_not_merged():
@@ -124,6 +136,53 @@ def test_no_balance_or_missing_fx_cannot_turn_into_zero_and_same_name_accounts_a
     assert result["partial"] is None
     assert result["forecast"][-1]["center"] is None
     assert chart(overview((c, pc)), currency="EUR")["actual"][-1] == "20"
+
+
+def test_as_of_anchor_is_not_a_current_fact_and_only_priced_displayed_rows_count():
+    data = overview(account("a", "Старый счёт", values=("30", None, None)),
+                    account("b", "Нет остатка", values=(None, None, None)),
+                    account("e", "Нет курса", currency="EUR", values=("10", None, None)))
+    result = chart(data, [payment("Оплата", account_id="b", amount="5"),
+                          payment("Поступление", account_id=None, amount="7", direction="in"),
+                          payment("Нет курса", currency="EUR", account_id="e", amount="100")])
+    assert result["actual"][-1] is None
+    assert result["partial"]["anchor"] == "30" and result["partial"]["actual"][-1] is None
+    assert result["partial"]["count"] == 1 and result["partial"]["carried"] == 1
+    assert result["partial"]["forecast"][-1]["center"] == "32"
+    assert result["coverage"]["planned"] == 2 and result["coverage"]["incoming"] == 1
+    assert result["coverage"]["loose_counted"] == 1 and result["coverage"]["missing_rates"] == ["EUR"]
+    empty = chart(overview(account("a", "Нет остатка", values=(None, None, None))), [payment("План")])
+    assert empty["forecast_scope"] == "none" and empty["coverage"]["planned"] == 0
+
+
+def test_confirmed_reference_dividends_are_low_confidence_not_a_duplicate_or_guessed_payment():
+    def payout(month, amount):
+        return {"origin": "deposit", "kind": "dividend", "poster_direction": "income",
+                "status": "reference", "account_owner": "self", "currency": "USD",
+                "amount": amount, "movement_day": f"2026-{month}-10"}
+    today = date(2027, 1, 1)
+    # Positive evidenced months with gaps: March, July, December, never zero-fill the rest.
+    rows = [payout("03", "20"), payout("07", "30"), payout("12", "40")]
+    estimate, = dividend_forecast.read(rows, [], ["2027-01"], today)
+    assert (estimate["amount"], estimate["min"], estimate["max"]) == ("30", "0", "40")
+    assert estimate["due_start"] == "2027-01-02" and estimate["due_end"] == "2027-01-31"
+    assert estimate["confidence"] == "low" and estimate["account_id"] is None
+    assert estimate["evidence_months"] == 3 and estimate["latest_evidence_month"] == "2026-12"
+    assert "3 из 12" in estimate["basis"] and "не ноль" in estimate["basis"]
+    assert not dividend_forecast.read([*rows, {"origin": "ledger", "kind": "income",
+        "amount": "30", "currency": "USD", "movement_day": "2026-07-11"}], [], ["2027-01"], today)
+    unknown = {**rows[0], "poster_direction": "unknown"}
+    assert not dividend_forecast.read([unknown, *rows[1:]], [], ["2027-01"], today)
+    assert dividend_forecast.unresolved([unknown, *rows[1:]]) == 1
+    assert not dividend_forecast.read([payout("02", "20"), payout("07", "30"), payout("09", "40")],
+                                      [], ["2027-01"], today)  # too old
+    assert not dividend_forecast.read(rows, [{"direction": "in", "title": "Дивиденды",
+        "currency": "USD", "day": "2027-01-03"}], ["2027-01"], today)
+    assert not dividend_forecast.read([*rows, {"origin": "ledger", "kind": "income", "title": "Дивиденды",
+        "amount": "50", "currency": "USD", "movement_day": "2027-01-01"}], [], ["2027-01"], today)
+    assert not dividend_forecast.read([*rows, {**unknown, "movement_day": "2027-01-01"}], [], ["2027-01"], today)
+    # A still-current history month is not a completed sample, even at month end.
+    assert not dividend_forecast.read(rows, [], ["2027-01"], TODAY)
 
 
 def test_idle_zero_is_hidden_and_zero_with_forecast_is_retained():
@@ -219,6 +278,10 @@ async def test_old_confirmed_nonzero_account_stays_visible_as_unavailable_in_sho
     assert {a["name"] for a in result["accounts"]} == {"Старый счёт", "Текущий счёт"}
     assert (result["coverage"]["anchored"], result["coverage"]["selected"]) == (1, 2)
     assert result["actual"][-1] is None and result["forecast"][0]["center"] is None
+    assert result["partial"]["anchor"] == "150" and result["partial"]["carried"] == 1
+    assert result["partial"]["oldest_carried"] == "2026-10-01"
+    assert result["partial"]["actual"][-1] is None
+    assert result["partial"]["forecast"][0]["center"] == "130"
 
 
 @pytest.mark.asyncio
@@ -344,11 +407,12 @@ const {portfolio} = await import(new URL("finance-portfolio.js", process.argv[1]
 const calls=[];
 const state={};
 let usePartial=false;
-const read=async url=>{
+const read=async (url,body)=>{
   calls.push(url);
+  if(url==='/balances/selection') assert.equal(body.month,'2026-12');
   const payload={today:'2026-12-31',radius:1,dates:['2026-12-30','2026-12-31','2027-01-01'],
     actual:['90','100'],actual_coverage:[1,1],forecast:[{low:'92',center:'94',high:'97',plan:'95',items:[{kind:'План',title:'Тест'},{kind:'Нерегулярные расходы',title:'Еда',estimate:true,direction:'out',currency:'USD',amount:'3',min:'2',max:'5',confidence:'medium'}],item_count:2}],
-    accounts:[{id:'a',name:'Счёт A',source:'Журнал',currency:'USD'}],
+    accounts:[{id:'a',name:'Счёт A',source:'Журнал',currency:'USD',excluded:false}],
     coverage:{selected:1,anchored:1,planned:1,estimated:0,unmodelled:0,unassigned:0,missing_rates:[]}};
   if (usePartial) {
     payload.partial={count:1,actual:payload.actual,forecast:payload.forecast};
@@ -389,6 +453,15 @@ const partialDetail=by(n=>n.id==='fin-centered-detail');
 assert.match(partialDetail.textContent,/Известная часть · 1 из 2 счетов.*Прогноз.*94/);
 assert.equal(by(n=>n.attrs['aria-label']==='Позиции прогноза на день').children[0].children[0],'План · Тест');
 assert.equal(calls.length,2);
+let refreshed=0;
+root.onSelection=async()=>{refreshed++;};
+const form=by(n=>n.tag==='form');
+form.querySelectorAll=()=>[];
+globalThis.FormData=class {getAll(){return [];} get(k){return k==="days"?"14":"ALL";}};
+await form.onsubmit({preventDefault(){}});
+assert.equal(refreshed,1);
+assert.equal(calls[2],'/balances/selection');
+assert.equal(calls[3],'/balance/centered?days=14&currency=ALL');
 const fixture=(id, amount)=>({account:id,account_id:id,values:[amount],estimated:[false],anchors:[]});
 const entries=[fixture('idle','0'),fixture('movement','0'),fixture('unknown',null),fixture('debt','-5')];
 const wallet=portfolio({balances:{days:['2026-12-31'],currencies:{USD:{accounts:entries,lines:{accounts:[]}}}}},
@@ -474,6 +547,8 @@ async def test_confirmed_recurring_obligations_route_to_centered_balance_without
             await session.execute(text(
                 "INSERT INTO fin_plan_items VALUES (:id,:id,:direction,'2027-01-01',NULL,NULL,:amount,:estimate,:currency,'planned',NULL)"),
                 {"id": ident, "direction": direction, "amount": amount, "estimate": estimate, "currency": currency})
+        await session.execute(text(
+            "INSERT INTO fin_obligations VALUES (5,'Долг без срока','debt','owed_to_me','USD','active','manual:self','{}')"))
     before = await dump()
     async with client(console_app()) as owner:
         answer = await owner.get("/console/api/finance/balance/centered", params={"days": 7, "currency": "USD"})
@@ -481,6 +556,7 @@ async def test_confirmed_recurring_obligations_route_to_centered_balance_without
     result = answer.json()
     assert result["coverage"]["planned"] == 1 and result["coverage"]["estimated"] == 1
     assert result["coverage"]["unassigned"] == 1
+    assert result["income_evidence"]["unscheduled_receivables"] == 1
     assert Decimal(result["forecast"][0]["center"]) == Decimal(result["actual"][-1]) + 15
     assert {item["title"] for item in result["forecast"][0]["items"]} == {"Хостинг", "Оплата проекта"}
     assert await dump() == before
@@ -504,3 +580,35 @@ async def test_obligation_account_validation_uses_exact_personal_currency(monkey
         with pytest.raises(HTTPException) as denied:
             await obligations_api._check_schedule_account({"account_id": ident}, code)
         assert denied.value.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_typed_receivable_window_preserves_indeterminate_date_and_amount_range(sqlite_db, monkeypatch):
+    from sqlalchemy import text
+    from test_finance_calendar_month import OBLIGATIONS
+
+    monkeypatch.setattr(ledger, "today", lambda: TODAY)
+    monkeypatch.setenv("FINANCE_READ", "kv")
+    structured = {"period": "once", "due_earliest": "2027-01-01",
+                  "due_latest": "2027-01-02", "account_id": "a"}
+    vague = {"period": "once", "due_latest": "2027-01-02"}
+    async with sqlite_db() as session:
+        for ddl in OBLIGATIONS:
+            await session.execute(text(ddl))
+        for ident, schedule in ((1, structured), (2, vague)):
+            await session.execute(text(
+                "INSERT INTO fin_obligations VALUES (:id,'Тестовый долг','debt','owed_to_me','USD','active','manual:self',:schedule)"),
+                {"id": ident, "schedule": json.dumps(schedule)})
+            await session.execute(text(
+                "INSERT INTO fin_plan_items VALUES (:id,:id,'owed_to_me',NULL,'Подтверждённое окно','2027-01-02',30,0,'USD','planned',NULL)"),
+                {"id": ident})
+    before = await dump()
+    entries = await calendar_expected.owed(date(2027, 1, 1), date(2027, 2, 1))
+    assert entries[0]["timing_window"] and entries[0]["due_start"] == "2027-01-01"
+    assert entries[0]["day"] == "2027-01-02" and entries[0]["floating"]
+    assert "timing_window" not in entries[1]
+    result = chart(overview(account("a", "Счёт A")), entries)
+    assert [(p["low"], p["high"]) for p in result["forecast"]] == [("20", "50"), ("50", "50")]
+    assert result["forecast"][0]["items"][0]["due_start"] == "2027-01-01"
+    assert result["coverage"]["planned"] == result["coverage"]["incoming"] == 1
+    assert await dump() == before

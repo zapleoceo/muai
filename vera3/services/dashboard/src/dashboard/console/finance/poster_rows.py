@@ -60,13 +60,18 @@ def item(row: dict, owner: poster_owner.Owner) -> dict:
     cafe = op in (TOPUP, DIVIDEND)
     cash = _cash_order(row)
     title, note = row["description"], _note(op, row, mine, cash)
+    # Purpose is separately confirmed against the exact source fingerprint by
+    # poster_review; it never turns the reference row into a ledger transaction.
+    dividend_confirmed = op == DIVIDEND and live and mine is True and amount > 0 and (
+        row["proof"] == poster_owner.BY_PAYEE or owner.purpose == "dividend")
     direction = "unknown"
     if op == TOPUP and amount < 0:
         title = f"Снятие с депозита, операция № {row['number']}"
     if op == DIVIDEND and row["proof"] != poster_owner.BY_PAYEE:
         title = f"Операция кафе № {row['number']}"
         if mine and live:
-            note = "Назначение выплаты не подтверждено"
+            note = ("Назначение подтверждено для прогноза · справочно, в доходы не входит"
+                    if dividend_confirmed else "Назначение выплаты не подтверждено")
     elif live and mine and amount:
         if op == OP_TYPE:
             direction = "expense"
@@ -86,6 +91,9 @@ def item(row: dict, owner: poster_owner.Owner) -> dict:
             "kind": "refund" if reimbursed else op, "purpose": owner.purpose, "title": title, "note": note, "poster_direction": direction,
             "review": "decided" if reimbursed else _review(row, owner),
             "reimbursement_available": op == TOPUP and live and amount > 0,
+            "dividend_forecast_confirmed": dividend_confirmed,
+            "dividend_confirmation_available": op == DIVIDEND and live and mine is True and amount > 0
+            and not dividend_confirmed,
             "seen": poster_owner.fingerprint(row) if cafe else "",
             "account_source": "Poster", "account_owner": "self" if mine else "unknown", "origin": "deposit",
             "status": "unknown" if unknown else "cancelled" if not (live and mine)
