@@ -26,6 +26,7 @@ from vera_shared.office.auto_release import (
 from vera_shared.office.auto_release.config import Pull, Rule, rule_for
 from vera_shared.office.auto_release.pulls import deployed_pulls, pulls_of, submitted_pull
 from vera_shared.office.auto_release.words import (
+    ASKED,
     NEXT_STEP,
     RETURN,
     continue_after,
@@ -37,6 +38,7 @@ from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.room import qa
 from vera_shared.room.after_release import taken_by_server
 from vera_shared.room.messages import add_message
+from vera_shared.room.owner_block import owner_awaited
 from vera_shared.room.personal import is_personal
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_errors import TaskBusy
@@ -204,13 +206,15 @@ async def releases() -> list[Release]:
 
 
 @asynccontextmanager
-async def held(card: Card) -> AsyncIterator[tuple[AsyncSession, Task]]:
-    """Та же аренда карточки под блокировкой. Пауза, вопрос и передача останавливают выпуск: TaskBusy."""
+async def held(card: Card, *, deployed: bool = False) -> AsyncIterator[tuple[AsyncSession, Task]]:
+    """Та же аренда карточки под блокировкой. Пауза, вопрос и передача останавливают выпуск: TaskBusy.
+    deployed: правка уже на проде, открытый вопрос аренду больше не держит."""
     async with get_session() as s:
         row = await _locked(s, ACCESS_ROOM, card.task_id)
         if row is None or row.fencing_token != card.fence or (row.lease_holder == NAME) is not card.ours:
             raise TaskBusy(f"карточка {card.task_id} изменилась")
-        await qa._guard(s, row)
+        if not (deployed and await qa.held_by_question_only(s, row)):
+            await qa._guard(s, row)
         if await attestation_for(s, row.room, row.task_id):
             raise TaskBusy(f"карточку {card.task_id} закрывает подтверждение владельца")
         yield s, row
@@ -310,18 +314,20 @@ def _names(pulls: Iterable[Pull]) -> str:
 
 
 async def finish(card: Card, *, merge: str, said: str, pull_body: str | None, deploy: int | None = None) -> bool:
-    """Правка вышла: записать её и закрыть карточку, если это последний её PR. False: закрыть пока нельзя, повторит следующий такт."""
+    """Правка вышла: записать её и закрыть карточку, если это последний её PR. False: закрыть пока нельзя, повторит следующий такт.
+    Открытый вопрос остаётся открытым: сервер отпускает карточку в blocked, в очередь её вернёт ответ."""
     try:
-        async with held(card) as (s, row):
+        async with held(card, deployed=True) as (s, row):
             text = f"Слито {merge}, {said}"
             await _journal(s, row, card, DEPLOYED, text, utc_naive_now(), {"merge": merge, "deploy": deploy, "rest": rest_of(pull_body)})
             card_now = (await _taken(s, row.room, Task.task_id == row.task_id))[row.task_id]
             if card_now.pulls:
                 _report(row, f"{text}. Жду {_names(card_now.pulls)}", utc_naive_now())
                 return True
+            asked = (await owner_awaited(s, row)).question
             if card_now.dropped:
                 await _return(s, row, "\n".join((*card_now.reasons(), text)),
-                              prefer_author=card_now.prefers_author())
+                              prefer_author=card_now.prefers_author(), asked=asked)
                 return True
             result, rest = await owner_text(s, row, pull_body, card_now.rests)
             if rest:
@@ -330,7 +336,10 @@ async def finish(card: Card, *, merge: str, said: str, pull_body: str | None, de
                 await record_event(s, room=row.room, task_id=row.task_id, kind="metadata_updated",
                                    agent=NAME, source_kind=SERVICE, fencing_token=row.fencing_token,
                                    data={"action": NEXT_STEP})
-                await release_held(s, row, status="open", note=f"{text}. Продолжить с первого неотмеченного шага.")
+                await release_held(s, row, status="blocked" if asked else "open",
+                                   note=f"{text}. {f'{ASKED}. ' if asked else ''}Продолжить с первого неотмеченного шага.")
+            elif asked:
+                await release_held(s, row, status="blocked", note=f"{text}. {ASKED}.")
             else:
                 await release_held(s, row, status="done", note=text, owner_result=result)
             return True
@@ -378,9 +387,10 @@ async def _tell(s: AsyncSession, row: Task, text: str, mark: str) -> str | None:
     return None
 
 
-async def _return(s: AsyncSession, row: Task, text: str, *, prefer_author: bool) -> None:
+async def _return(s: AsyncSession, row: Task, text: str, *, prefer_author: bool, asked: bool = False) -> None:
     author = await _tell(s, row, text, str(row.fencing_token))
-    await release_held(s, row, status="open", note=text, keep_wait=False)
+    await release_held(s, row, status="blocked" if asked else "open", note=f"{text}\n{ASKED}." if asked else text,
+                       keep_wait=False)
     if author and prefer_author:
         await record_event(s, room=row.room, task_id=row.task_id, kind="metadata_updated", agent=NAME,
                            source_kind=SERVICE, fencing_token=row.fencing_token,
