@@ -10,7 +10,8 @@ import { subscribeShown } from "../visible.js";
 const SEARCH_DELAY_MS = 220;
 
 export function tasksView(root, ctx) {
-  const board = kanbanBoard({firstColumn: ctx.params?.group ?? null, open: ctx.open, loadCompleted});
+  const board = kanbanBoard({open: ctx.open, loadCompleted});
+  if (ctx.params?.group) board.aim(ctx.params.group);
   const search = h("input", {class: "ksearch", type: "search", "aria-label": "Поиск задач",
     placeholder: "Поиск задач", maxLength: 200, autocomplete: "off", oninput: searchChanged});
   const notice = h("span", {role: "status"});
@@ -65,7 +66,7 @@ export function tasksView(root, ctx) {
       archive = {count, canLoad,
         loaded: archiveLoaded, loading: archiveBusy, error: archiveError};
     }
-    if (board.update(groups, archive) && !waiting) {
+    if (board.update(groups, archive, state.at ?? 0) && !waiting) {
       waiting = true;
       whenFree(root, () => { waiting = false; draw(store.get("tasks")); });
     }
