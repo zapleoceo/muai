@@ -107,7 +107,8 @@ export function virtualOffice(ctx) {
       if(height!==priorHeight)hall.animate([{height:priorHeight+"px"},{height:height+"px"}],{duration:320,easing:"ease-out"});
     }
     s.hallReady=sources==="fresh";
-    viewport.update();
+    const states=Object.values(s.stations).map(at=>at.state);
+    viewport.hold(states.includes("loading"),sources==="fresh"&&sourceState("board",now)==="fresh");
     showLinks();
     air.keep();
     const doubtful=["board","inbox","agents","activity"].filter(k=>!["fresh","loading"].includes(sourceState(k,now))).map(k=>`${k==="activity"?"Передачи":SOURCE[k]}: ${STATUS[sourceState(k,now)]}`);

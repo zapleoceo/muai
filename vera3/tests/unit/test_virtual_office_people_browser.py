@@ -453,6 +453,46 @@ async def test_quiet_office_still_shows_who_works_with_whom_and_whose_limit_is_o
         await page.context.close()
 
 
+@pytest.mark.parametrize("width", [375, 768, 1280])
+async def test_blocks_below_stay_in_place_while_the_canvas_fills(served, chromium, width):
+    """Место под полотно занято до ответа источников: при первом входе примерно, дальше по прошлой высоте."""
+    gate = asyncio.Event()
+
+    def held(handler):
+        async def wait(route):
+            await gate.wait()
+            await handler(route)
+        return wait
+
+    page, errors = await _open(chromium, served, width, {
+        "inbox_error": False, "routes": {pattern: held(handler) for pattern, handler in _routes().items()}})
+    office, people = page.locator("#launcher .vo-office"), page.locator("#launcher .vo-hall .vo-person")
+
+    async def below():
+        return await office.evaluate("el => el.nextElementSibling.getBoundingClientRect().top - el.getBoundingClientRect().top")
+
+    async def shift():
+        gate.clear()
+        await expect(office.locator(".vo-blank")).to_have_count(4)
+        before = await below()
+        gate.set()
+        await expect(people).to_have_count(11)
+        await expect(office.locator("[data-state=loading]")).to_have_count(0)
+        await page.wait_for_timeout(500)
+        return abs(await below() - before)
+
+    try:
+        first = await shift()
+        gate.clear()
+        await page.reload()
+        again = await shift()
+        assert first < 400 and again < 40, (first, again)
+        assert not errors
+    finally:
+        gate.set()
+        await page.context.close()
+
+
 async def test_missing_portrait_is_asked_once_and_leaves_a_fallback(served, chromium):
     asked = []
 

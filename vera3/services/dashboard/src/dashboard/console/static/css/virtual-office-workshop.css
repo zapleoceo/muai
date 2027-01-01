@@ -204,3 +204,6 @@
  .vo-office .vo-scene {--vo-corridor:24px; padding:12px;}
  .vo-office .vo-scene > .vo-place {padding-inline:3px;}
 }
+
+/* Высота до прихода данных: её считает virtual-office-viewport.js, после загрузки она снимается. */
+.vo-office .vo-scene {min-height:var(--vo-reserve,0);}

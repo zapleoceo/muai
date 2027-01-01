@@ -214,6 +214,10 @@
 [V7 reference](https://github.com/zapleoceo/muai/tree/design/office-v7-reference-20261231/reference/office-v7).
 Он заменяет геометрию курьера в текущем виджете.
 
+Пока данных нет, `virtual-office-viewport.js` держит место под полотно, чтобы блоки ниже не сдвигались: на этой ширине
+берётся прошлая высота из `localStorage` (`vera-os.office-height`), при первом входе примерная. Сдвиг меряет
+`test_blocks_below_stay_in_place_while_the_canvas_fills`.
+
 ## Прежний макет маршрута
 
 Рабочее полотно из 17 зон описано выше и заменило этот макет. Отдельный
