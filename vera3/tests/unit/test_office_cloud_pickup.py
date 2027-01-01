@@ -14,7 +14,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import cloud_launchers, cloud_pickup
 from vera_shared.office import cloud_pickup_repo as repo
 from vera_shared.office.cloud_launchers import Launcher, Reply
-from vera_shared.office.cloud_marks import launch_late
+from vera_shared.office.cloud_marks import cloud_first, launch_late
 from vera_shared.office.pm_owner_choice import CHOOSING
 from vera_shared.room import task_take, tasks
 from vera_shared.room.lease_instances import register_instance
@@ -257,3 +257,44 @@ async def test_reserved_mark_survives_crash_before_http(sqlite_db, fire):
     assert await repo.reserve("main", "cloud", ["Claude"])
     await cloud_pickup.pickup_pass()
     fire.assert_not_awaited()
+
+
+async def test_cloud_first_fills_its_slots_and_holds_the_cards_from_the_server(sqlite_db, monkeypatch, fire):
+    monkeypatch.setenv("OFFICE_CLOUD_SLOTS", "2")
+    monkeypatch.setattr(repo, "free_brokers", AsyncMock(return_value=["li_server"]))
+    for task_id in ("a", "b", "c"):
+        await ready(sqlite_db, task_id)
+
+    async def server_may_take(task_id, **delta):
+        async with sqlite_db() as s:
+            return not await cloud_first(s, await s.get(Task, ("main", task_id)),
+                                         utc_naive_now() + timedelta(**delta))
+
+    assert not await server_may_take("a")
+    for _ in range(3):
+        await cloud_pickup.pickup_pass()
+    assert [call.args[1] for call in fire.await_args_list] == ["a", "b"]
+    assert not await server_may_take("a", minutes=9)
+    assert await server_may_take("a", minutes=11)
+    assert await server_may_take("c", minutes=1)
+    await claim("a", "claude-cloud")
+    await cloud_pickup.pickup_pass()
+    assert fire.await_count == 2
+
+
+async def test_cloud_first_returns_a_refused_card_and_leaves_complex_ones(sqlite_db, monkeypatch, fire):
+    monkeypatch.setenv("OFFICE_CLOUD_SLOTS", "3")
+    await ready(sqlite_db, "complex")
+    async with sqlite_db() as s:
+        pm = await s.get(Item, ("office_pm", "complex"))
+        pm.body = {**pm.body, "models": ["astra", "opus"]}
+    await cloud_pickup.pickup_pass()
+    fire.assert_not_awaited()
+    fire.return_value = Reply(429)
+    await ready(sqlite_db, "one")
+    await ready(sqlite_db, "two")
+    await cloud_pickup.pickup_pass()
+    await cloud_pickup.pickup_pass()
+    assert fire.await_count == 1
+    async with sqlite_db() as s:
+        assert not await cloud_first(s, await s.get(Task, ("main", "one")), utc_naive_now())
