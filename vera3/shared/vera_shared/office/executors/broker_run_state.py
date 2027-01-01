@@ -182,6 +182,8 @@ class ActiveRun:
             self.provider = PROVIDERS.get(str(event.payload.get("capability")), self.provider)
         if event.type == "office.update":
             self.updates.receive(event.seq, event.payload)
+        elif event.type == "message.delta":
+            self.updates.said(event.seq, event.payload.get("text"))
         elif event.type == "usage":
             self.add_usage(event.seq, event.payload)
         elif event.type == "session.assigned":
