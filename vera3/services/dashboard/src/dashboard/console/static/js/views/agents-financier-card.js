@@ -7,13 +7,13 @@ import { facts } from "./agent-record.js";
 import { queueEditor } from "./agent-management.js";
 import { backlogFacts } from "./agents-screen-data.js";
 
-/** Выводы за последнюю полную неделю. null — данных нет, пустой список — всё в обычных пределах. */
+/** Выводы за последнюю полную неделю. null — данных нет, пустой список — отклонений не найдено. */
 function insights(found) {
   if (found === undefined || found === null) return null;
   return h("div", { "data-key": "financier-insights" }, h("strong", {}, "Выводы за неделю"),
     found.length ? h("ul", {}, ...found.map(item => h("li", {}, item.text,
       item.facts?.length ? h("small", { class: "muted" }, " · " + item.facts.join("; ")) : null)))
-      : h("p", { class: "muted" }, "Траты в обычных пределах, просрочки нет"));
+      : h("p", { class: "muted" }, "Отклонений не найдено. Категории с короткой историей не сравниваются"));
 }
 
 export function financierCard(financier, open, saved, inline = false) {
