@@ -2,7 +2,13 @@
 from __future__ import annotations
 
 import pytest
-from test_console_live_store_browser import chromium, new_page, served  # noqa: F401
+from test_console_live_store_browser import (  # noqa: F401
+    AT,
+    chromium,
+    new_page,
+    served,
+    task,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -108,3 +114,62 @@ async def test_a_section_reads_nothing_unseen_and_returns_with_one_read(served, 
     await page.wait_for_timeout(300)
     assert len(asked) == len(set(asked)), asked
     await context.close()
+
+
+BOARD = """async () => {
+  const at = name => new URL(name, document.querySelector('script[type=module]').src);
+  const {store} = await import(at('store.js'));
+  const {tasksView} = await import(at('views/tasks.js'));
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;inset:0 auto auto 0;width:1000px;height:600px;overflow:auto;z-index:9999';
+  document.body.append(box);
+  const view = tasksView(box, {open: () => {}});
+  await store.refresh('tasks');
+  window.show = on => { box.style.display = on ? '' : 'none'; };
+  window.goTo = group => view.aim({group});
+  window.readBoard = () => store.refresh('tasks');
+  window.scrolled = () => box.scrollTop;
+  window.doneShown = () => {
+    const head = box.querySelector('[data-column=done] .kcol-head').getBoundingClientRect();
+    return head.height > 0 && head.top >= -2 && head.bottom <= 602;
+  };
+}"""
+
+
+@pytest.mark.parametrize("moved", [False, True])
+async def test_board_keeps_the_target_column_until_fresh_cards_arrive(served, chromium, moved):  # noqa: F811
+    """Карточки добавились, пока доска была скрыта: цель остаётся на экране, пока человек не прокрутил сам."""
+    context, page, problems = await new_page(chromium, served, 1280)
+    items = [task(1)]
+
+    async def board(route):
+        await route.fulfill(json={"generated_at": AT, "tab": "active", "counts": {}, "cursor": len(items),
+                                  "items": items, "done_day": {"all": 0}, "completed_count": 0})
+
+    await context.route("**/api/queue/board*", board)
+    try:
+        await page.goto(f"{served}/console/#summary")
+        await page.evaluate(BOARD)
+        await page.evaluate("show(false)")
+        items.extend(task(i) for i in range(2, 50))
+        await page.evaluate("show(true); goTo('done')")
+        await page.wait_for_function("doneShown()")
+        if moved:
+            await page.mouse.move(400, 300)
+            await page.mouse.wheel(0, -2000)
+            await page.wait_for_function("scrolled() === 0")
+        await page.evaluate("readBoard()")
+        await page.wait_for_function("document.querySelectorAll('[data-task=\"T-49\"]').length > 0")
+        await page.wait_for_timeout(200)
+        assert await page.evaluate("doneShown()") is not moved
+        if moved:
+            assert await page.evaluate("scrolled()") == 0
+        else:  # цель достигнута: следующее обновление уже не двигает страницу
+            await page.evaluate("document.querySelector('[data-column=done]').closest('[style]').scrollTop = 0")
+            items.append(task(50))
+            await page.evaluate("readBoard()")
+            await page.wait_for_timeout(200)
+            assert await page.evaluate("scrolled()") == 0
+        assert not problems
+    finally:
+        await context.close()
