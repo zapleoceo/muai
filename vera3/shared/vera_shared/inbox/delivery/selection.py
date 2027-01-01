@@ -104,12 +104,33 @@ async def _active(db, room: str, now: datetime, avoid: Collection[str] = ()) -> 
                          name == "DOT" and principal in avoid):
             active[name.casefold()] = principal
     registrations = {x.executor_id: x for x in await registry_repo.current_executors(db)}
-    listeners = await pm_reach.listeners(db, room, now, await pm_executor_profiles.profiles(db, now), registrations)
+    profiles = await pm_executor_profiles.profiles(db, now)
+    listeners = await pm_reach.listeners(db, room, now, profiles, registrations)
     for session, principal in sorted(listeners, key=listeners.__getitem__):
         name = LABELS.get(session.casefold())
         if name and pool_rules.in_directory(principal, name) and not (name == "DOT" and principal in avoid):
             active[name.casefold()] = principal
     return active
+
+
+async def _without_short(db, active: dict[str, str], now: datetime) -> dict[str, str]:
+    """Names that may get new work. A recent message or a live poll does not outweigh a low quota."""
+    registrations = {x.executor_id: x for x in await registry_repo.current_executors(db)}
+    short = await pm_reach.short_names(db, now, await pm_executor_profiles.profiles(db, now), registrations)
+    return {name: principal for name, principal in active.items() if (name, principal) not in short}
+
+
+async def name_short(db, label: str, now: datetime) -> bool:
+    """Every measured session under this name has less than the threshold left. A coordinator only hands cards out."""
+    if label in pm_reach.COORDINATORS:
+        return False
+    registrations = {x.executor_id: x for x in await registry_repo.current_executors(db)}
+    profiles = await pm_executor_profiles.profiles(db, now, unknown=True)
+    short = await pm_reach.short_names(db, now, profiles, registrations)
+    mine = {(name.casefold(), principal) for principal, name, _ in profiles.values()
+            if name.casefold() == label.casefold()
+            and (label not in pool_rules.DIRECTORY or pool_rules.in_directory(principal, label))}
+    return bool(mine) and mine <= short
 
 
 async def _account(db, room: str, label: str, now: datetime) -> str:
@@ -309,6 +330,8 @@ async def select_executor(project: str, role: str, goal: str, hint: str = "acer"
             known = await declared_models(db, utc_naive_now())
         candidates = [s for s in candidates if s not in exclude and s in known]
     needs = fitness.text_needs(goal, role, project=project) if needs is None else needs
+    async with get_session() as db:
+        active = await _without_short(db, active, utc_naive_now())
     fit: set[tuple[str, str]] = set()
     if needs:
         async with get_session() as db:

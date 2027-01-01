@@ -15,6 +15,7 @@ from vera_shared.office.batch_claims import BATCH
 from vera_shared.office.batch_delivery import BatchDelivery, Fits
 from vera_shared.office.batch_queue import BatchQueue
 from vera_shared.office.batches import Card, batch_mode
+from vera_shared.office.pick import reserve
 from vera_shared.room.claim_gate import answered_questions
 from vera_shared.room.lease_check import LeaseIdentity
 from vera_shared.room.personal import is_personal, private_recipient
@@ -142,6 +143,11 @@ async def picker(s: AsyncSession, *, room: str, agent: str, first: LeaseIdentity
                 s, row, identity.instance_id if identity else None)):
             if visit:
                 visit.reasons.add(f"требования карточек, которых нет в паспорте сессии ({lacking.names})")
+            return None
+        # a relay only passes the card on, the recipient is checked when it accepts
+        if not relay and identity and await reserve.short(s, identity.instance_id, now):
+            if visit:
+                visit.reasons.add("остаток лимита подписки меньше порога")
             return None
         if fits and not fits(Card.of(row)) or not await batches.allows(s, row):
             return None

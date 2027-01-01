@@ -16,6 +16,7 @@ from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.office import common_pool, open_pool, pm_access, pm_presence
+from vera_shared.office.pick import reserve
 from vera_shared.office.pick.rank import limits_exhausted
 from vera_shared.office.registry import registry_repo
 from vera_shared.room.personal import private_recipient
@@ -124,6 +125,7 @@ class Reach:
     listening: dict[tuple[str, str], datetime]
     declined: frozenset[str]
     bearers: frozenset[str]  # see `_bearers`
+    reserve: float  # the threshold of `pick.reserve`: a card is new work
 
     async def way(self, db: AsyncSession, ident: str, *, fixed: Collection[str] = (), manual: bool = False,
                   standby: bool = False) -> Way | None:
@@ -154,7 +156,7 @@ class Reach:
         reg = self.registrations.get(ident)
         if reg and (reg.principal != principal or reg.paused_until and reg.paused_until > self.now
                     or _ready_expired(reg, self.now) and not heard
-                    or limits_exhausted(reg.quota_state, reg.limits or (), self.now.replace(tzinfo=UTC))):
+                    or reserve.below(reg, self.now, self.reserve)):
             return None
         return Way(own, pooled, at)
 
@@ -174,4 +176,20 @@ async def look(db: AsyncSession, room: str, now: datetime, project: str | None, 
     for key, at in listening.items():
         seen[key] = max(at, seen.get(key, at))
     return Reach(now, project, private, pool, profiles, registrations, seen, listening, frozenset(declined),
-                 await _bearers(db, profiles))
+                 await _bearers(db, profiles), (await reserve.current(db)).percent)
+
+
+async def short_names(db: AsyncSession, now: datetime, profiles: dict[str, Profile],
+                      registrations: dict[str, Registration]) -> set[tuple[str, str]]:
+    """(casefolded session name, principal) whose quota forbids new work and no other session under it has enough.
+
+    A record without measurements, for example a bare trace of an entry, does not outweigh a measured low one."""
+    percent = (await reserve.current(db)).percent
+    short, able = set(), set()
+    for ident, (principal, label, _) in profiles.items():
+        reg = registrations.get(ident)
+        if reg and reg.principal == principal and reserve.below(reg, now, percent):
+            short.add((label.casefold(), principal))
+        elif reg and reg.principal == principal and reg.limits:
+            able.add((label.casefold(), principal))
+    return short - able
