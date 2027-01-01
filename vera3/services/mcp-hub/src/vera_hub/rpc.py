@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import urlsplit
 
 from sqlalchemy.exc import SQLAlchemyError
-from vera_shared import outgoing_editor
+from vera_shared import flags, outgoing_editor
 from vera_shared.agent_runtime.sources import clean_purpose
 from vera_shared.hub.names import (
     needs_write,
@@ -21,6 +22,7 @@ from vera_shared.hub.names import (
     tool_allowed,
 )
 
+from vera_hub import task_sessions
 from vera_hub.auth import AgentCtx
 from vera_hub.calls import record_call, record_source
 from vera_hub.catalog import Catalog
@@ -35,6 +37,7 @@ from vera_hub.response_cache import (
     read_only,
     response_cache_on,
 )
+from vera_hub.rpc_messages import error, success
 from vera_hub.upstreams import Registry, Upstream, internal_hosts
 
 SUPPORTED_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
@@ -52,14 +55,6 @@ INSTRUCTIONS = (
 PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS = -32700, -32600, -32601, -32602
 UPSTREAM_FAILED = -32001
 _OPERATION = re.compile(r"[a-z_]{1,32}(\.[a-z_]{1,32})?")
-
-
-def error(rid: Any, code: int, message: str) -> dict[str, Any]:
-    return {"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}}
-
-
-def _ok(rid: Any, result: dict[str, Any]) -> dict[str, Any]:
-    return {"jsonrpc": "2.0", "id": rid, "result": result}
 
 
 def _initialize(params: dict[str, Any]) -> dict[str, Any]:
@@ -93,14 +88,16 @@ class HubRpc:
             return None
         params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
         if method == "initialize":
-            return _ok(rid, _initialize(params))
+            return success(rid, _initialize(params))
         if method == "ping":
-            return _ok(rid, {})
+            return success(rid, {})
+        if method in {"tools/call", "tools/list"} and flags.on("HUB_TASK_SESSIONS"):
+            return await task_sessions.dispatch(agent, rid, method, params, self.catalog, self._call)
         if method == "tools/list":
             started = time.monotonic()
             tools = list(META_TOOLS) if _lazy(agent) else await self.catalog.tools_for(agent.allow, actor=agent.name)
             record_call(agent.name, method, "ok", _ms(started))
-            return _ok(rid, {"tools": tools})
+            return success(rid, {"tools": tools})
         if method == "tools/call":
             if params.get("name") in META_NAMES:
                 return await self._meta(agent, rid, params)
@@ -148,7 +145,7 @@ class HubRpc:
             record_call(agent.name, "tools/call", "denied", _ms(started), tool=TOOLS)
             return error(rid, INVALID_PARAMS, f"unknown connector: {str(args.get('connector'))[:40]}")
         record_call(agent.name, "tools/call", "ok", _ms(started), tool=name)
-        return _ok(rid, result)
+        return success(rid, result)
 
     async def _cached(self, agent: AgentCtx, up: Upstream, tool: str,
                       arguments: dict[str, Any]) -> tuple[Key | None, bool]:
@@ -170,7 +167,8 @@ class HubRpc:
         return key, True
 
     async def _call(self, agent: AgentCtx, rid: Any, params: dict[str, Any], *,
-                    cached: bool = False, purpose: str = "") -> dict[str, Any]:
+                    cached: bool = False, purpose: str = "",
+                    session_granted: Callable[[], Awaitable[bool]] | None = None) -> dict[str, Any]:
         started = time.monotonic()
         name = params.get("name") if isinstance(params.get("name"), str) else ""
         parts = split_tool_name(name)
@@ -199,7 +197,7 @@ class HubRpc:
         if key is not None and (hit := self.cache.get(key)) is not None:
             record_call(agent.name, "tools/call", "cache_hit", _ms(started), **log)
             record_source(agent.name, f"{project}/{slug}", purpose, _ms(started))
-            return _ok(rid, _marked(hit, "hit", started))
+            return success(rid, _marked(hit, "hit", started))
         generation = self.cache.generation(up.id)
         try:
             seat = {}
@@ -207,7 +205,7 @@ class HubRpc:
                 seat["studio_family"] = agent.studio_family
             result = await self.registry.call(up, "tools/call",
                                               {"name": tool, "arguments": arguments}, agent.name,
-                                              authorize=still_granted if needs_write(*parts) else None, **seat)
+                                              authorize=session_granted or (still_granted if needs_write(*parts) else None), **seat)
         except PermissionError:
             record_call(agent.name, "tools/call", "denied", _ms(started), **log)
             return error(rid, INVALID_PARAMS, f"unknown tool: {name[:160]}")
@@ -225,10 +223,10 @@ class HubRpc:
         if not reading:
             self.cache.drop_upstream(up.id)
         if not cached:
-            return _ok(rid, result)
+            return success(rid, result)
         if key is not None:
             self.cache.put(key, up.cache_ttl_s, result, generation)
-        return _ok(rid, _marked(result, "miss", started))
+        return success(rid, _marked(result, "miss", started))
 
 
 def _logged_name(name: str, parts: tuple[str, str, str] | None, arguments: dict[str, Any]) -> str:
