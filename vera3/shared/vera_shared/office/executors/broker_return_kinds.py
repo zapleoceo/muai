@@ -66,7 +66,7 @@ def rework_remarks(kind: str, agent: str | None, text: str | None,
 
 
 def checked_version(data: dict[str, Any], last: Handed | None) -> Handed:
-    """Версия, которую сдали в ОТК: её мог дописать и не серверный исполнитель."""
+    """Версия, которую сдали в выпуск: её мог дописать и не серверный исполнитель."""
     url = f"https://github.com/zapleoceo/{data.get('repo')}/pull/{data.get('pr')}"
     same = last is not None and (last.pr == url or last.sha == data.get("sha"))
     return Handed(last.branch if last and same else None, data.get("sha"), url)
