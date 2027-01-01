@@ -14,7 +14,8 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office import pm_executor_selection, pm_owner_choice
 from vera_shared.office.auto_release import NAME as RELEASE_AGENT
-from vera_shared.office.cloud_marks import CLOUD, cloud_first
+from vera_shared.office.cloud_launchers import CLOUD_AGENTS
+from vera_shared.office.cloud_marks import cloud_first
 from vera_shared.office.dispatch.canary import canary_projects
 from vera_shared.office.dispatch.shadow_repo import START_EPOCH
 from vera_shared.office.executors.broker_marks import open_mark, submitter_of
@@ -63,7 +64,7 @@ async def can_receive_offer(s: AsyncSession, task: RoomTaskRow, now: datetime, a
     if (task.responsible in pm_owner_choice.PENDING_ASSIGNEES
             and pm_owner_choice.awaits_pick(task, await pm_owner_choice.policy_for(s, task))):
         return False
-    if agent not in (CLOUD, "watchdog") and await cloud_first(s, task, now):
+    if agent not in CLOUD_AGENTS and agent != "watchdog" and await cloud_first(s, task, now):
         return False
     return await _still_eligible(s, task, now, agent, broker_offer=True)
 

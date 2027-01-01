@@ -41,6 +41,7 @@ def test_a_recognized_place_wins_over_an_unfamiliar_text():
     ("claude-cloud", None, None, None, "Claude, облако"),
     ("claude-cloud", "claude-cloud-20261230-1842-7f3a9c", None, "vm-7", "Claude, облако"),
     ("claude-cloud", "claude-cloud-20261230-1842-7f3a9c", "Офис", "cloud", "Claude, облако: Офис"),
+    ("codex-cloud", "codex-cloud-20270102-0331-7f3a9c", None, "vm-7", "Codex, облако"),
     ("dot", None, None, None, "Дот"),
     ("dot", "DOT", None, None, "Дот"),
     ("claude-duet", None, None, None, "Дуэт"),
