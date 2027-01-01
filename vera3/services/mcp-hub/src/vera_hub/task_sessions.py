@@ -11,6 +11,7 @@ from cryptography.fernet import InvalidToken
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from vera_shared import flags
+from vera_shared.crypto import is_encrypted
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_hub import HubAgentRow
 from vera_shared.db.models_room import RoomTaskRow
@@ -103,7 +104,7 @@ async def dispatch(account: AgentCtx, rid: Any, method: str, params: dict[str, A
             key = seal(f"hub-task/{account.id}/{digest}/{int(time.time()) + 900}")
             record_call(account.name, method, "ok", 0, tool=name)
             return success(rid, tool_result({"session_key": key}))
-        if not isinstance(key, str) or len(key) > 1024 or not key.startswith("enc1:"):
+        if not isinstance(key, str) or len(key) > 1024 or not is_encrypted(key):
             return denied()
         purpose, account_id, digest, expires = unseal(key).split("/")
         if purpose != "hub-task" or account_id != str(account.id) or int(expires) <= time.time():
