@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import pytest
 from dashboard.console.department import store
@@ -119,3 +120,49 @@ async def test_with_no_switches_set_the_engine_is_the_path(code_db, clock, monke
     assert "daily" in await service.cycle(datetime.now(UTC))
     assert [(row["agent"], row["kind"]) for row in await store.rows()] == [("finance", "transaction")]
 
+
+
+async def test_statement_evidence_records_each_operation_without_changing_the_ledger(code_db, clock):  # noqa: F811
+    """Scripted model replies exercise the operation path; live model acceptance follows release."""
+    cases = [
+        (1, "-13.40", 1, "Monthly account maintenance charge, December", "expense", "Обслуживание счёта"),
+        (2, "-29.60", 2, "Charge for failure to fulfil monetary obligation, December", "expense", "Плата за нарушение обязательства"),
+        (3, "-7.30", 1, "Monthly borrowing cost: interest on outstanding credit", "expense", "Проценты по кредиту"),
+        (4, "2.10", 2, "Savings deposit interest credited for December", "income", "Проценты по вкладу"),
+    ]
+    for ident, amount, account, description, kind, category in cases:
+        await _op(code_db, ident, amount, account=account, name="Example Bank")
+        await sql(code_db, "UPDATE fin_transactions SET description=:d WHERE id=:i", {"d": description, "i": ident})
+        model, calls = _model(_record(kind=kind, category=category), DONE)
+        await _run(CTX, model)
+        assert len(calls) == 2, "назначение вне словаря bank_texts должно попасть к агенту"
+        content = calls[0][-1]["content"]
+        event = json.loads(content[content.index("{"):])
+        tx = event["transaction"]
+        assert (tx["id"], Decimal(str(tx["amount"])), tx["account_id"], tx["description"]) == (ident, Decimal(amount), account, description)
+        assert event["candidate_plan_item"] is None and not event["transaction"]["receipt"]
+        written = await explain_view.explanation_of(ident)
+        assert (written["rule"], written["explanation"], written["linked_tx_id"]) == (f"agent:{kind}", category, None)
+        before = len(calls)
+        await _run(CTX, model)
+        assert len(calls) == before
+    rows = await sql(code_db, "SELECT id, amount, account_id, description FROM fin_transactions ORDER BY id")
+    assert [(r[0], Decimal(str(r[1])), r[2], r[3]) for r in rows] == [
+        (ident, Decimal(amount), account, description) for ident, amount, account, description, _, _ in cases]
+    assert await sql(code_db, "SELECT count(*) FROM fin_explanations") == [(4,)]
+    assert await sql(code_db, "SELECT count(*) FROM fin_tx_links") == [(0,)]
+    assert await sql(code_db, "SELECT count(*) FROM fin_explain_rules") == [(0,)]
+    assert await owner_queue._items(CTX.refs) == []
+    assert await suggestions.open_list() == []
+
+
+async def test_ambiguous_statement_still_allows_the_owner_question(code_db, clock):  # noqa: F811
+    await _op(code_db, 1, "-18", name="Example Bank")
+    await sql(code_db, "UPDATE fin_transactions SET description='Adjustment' WHERE id=1")
+    question = json.dumps({"tool": "owner.ask", "args": {"question": "Каково назначение корректировки?"}})
+    model, calls = _model(question, DONE)
+    await _run(CTX, model)
+    assert len(calls) == 2 and await explain_view.explanation_of(1) is None
+    assert [item["id"] for item in await owner_queue._items(CTX.refs)] == ["tx:1"]
+    await _run(CTX, model)
+    assert len(calls) == 2

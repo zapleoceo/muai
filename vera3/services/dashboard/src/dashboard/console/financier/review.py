@@ -34,6 +34,7 @@ from dashboard.console.financier.gate import (
     Deferred,
     Engine,
     by_group,
+    model_group,
     rules_version,
 )
 from dashboard.console.financier.matching import account_group
@@ -106,7 +107,7 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, engine: Engine | None = None) 
         out["reason"] = out["reason"] or BY_CODE
     elif not out["explained"] and engine is not None:
         decision, similar = await (engine.decide if backlog else by_group)(tx, ctx.refs, found)
-        group = None if found.evidence else account_group(tx)
+        group = model_group(tx, found)
         if decision == MODEL and group in engine.busy:  # разбор группы уже у модели: один на всех похожих
             if not backlog:
                 raise Deferred
