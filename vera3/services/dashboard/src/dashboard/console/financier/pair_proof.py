@@ -80,7 +80,7 @@ def inspect(saved: Row, documents: dict[int, Row], answer: Row, book: list[Row],
                        "receipt_quote", "bank_quote", "card_quote"} or answer["decision"] != "same":
         return "answer_shape"
     a, b, token = answer["receipt_event"], answer["bank_event"], answer["reference"]
-    if (type(a) is not int or type(b) is not int or a != src.event_id(saved["id"]) or a == b
+    if (type(a) is not int or type(b) is not int or src.event_id(saved["id"]) not in (a, b) or a == b
             or a not in documents or b not in documents):
         return "answer_events"
     if (not isinstance(token, str) or not _REFERENCE.fullmatch(token) or not any(c.isdigit() for c in token)
@@ -91,7 +91,8 @@ def inspect(saved: Row, documents: dict[int, Row], answer: Row, book: list[Row],
     if selected is None or src.bank(documents[a], own) is not None:
         return "bank_source"
     bank, descriptor = selected
-    if not src.same_money(saved, bank) or bank["id"] == saved["id"] or bank.get("conflict"):
+    reverse = b == src.event_id(saved["id"])
+    if not src.same_money(saved, bank) or bank.get("conflict"):
         return "bank_money"
     if bank["classification"] == "unverified" and not same_purchase.proven_account(saved, bank):
         return "bank_account"
@@ -116,6 +117,9 @@ def inspect(saved: Row, documents: dict[int, Row], answer: Row, book: list[Row],
     for ident, row in documents.items():
         if ident in (a, b):
             continue
+        if (reverse and src.bank(row, own) is None and _shared_references(descriptor, src.receipt_view(row))
+                and src._receipt_total(row, saved, own)):
+            return "second_receipt_candidate"
         if _token(src.receipt_view(row), token):
             return "reference_in_other_source"
         # A receipt can contain two different payment numbers, each matching a bank notice.
@@ -127,7 +131,18 @@ def inspect(saved: Row, documents: dict[int, Row], answer: Row, book: list[Row],
             and _shared_references(other[1], text) - {(other[0].get("bank_code") or "").casefold()}
         ):
             return "second_bank_candidate"
-    peer = bank["id"]
+    candidate = bank
+    if reverse:
+        if (bank["id"] != saved["id"] or bank["classification"] != "receipt"
+                or saved.get("account_key") != bank["account_key"]
+                or any(src.event_id(row["id"]) == a for row in book)):
+            return "posted_bank"
+        if set(re.findall(_MASKED + r"(\d{4})(?!\d)", text)) != {bank["card"]}:
+            return "receipt_card_not_single"
+        candidate = src._receipt_total(documents[a], saved, own)
+        if candidate is None:
+            return "receipt_total"
+    peer = candidate["id"]
     key = same_purchase.key(saved["id"], peer)
     existing = {r["id"]: r for r in book}
     if peer in existing and not _eligible_saved(existing[peer]):
@@ -137,12 +152,13 @@ def inspect(saved: Row, documents: dict[int, Row], answer: Row, book: list[Row],
            for d in docs):
         return "pair_decided"
     ref = hashlib.sha256(token.casefold().encode()).hexdigest()
-    if any(r.get("merchant_ref") not in (None, "", ref) for r in (saved, bank, existing.get(peer, {}))):
+    if any(r.get("merchant_ref") not in (None, "", ref) for r in (saved, bank, candidate, existing.get(peer, {}))):
         return "other_reference_known"
-    fields = {saved["id"]: {"merchant_ref": ref, "merchant_side": merchant_payment.RECEIPT, "card": bank["card"]},
-              peer: {"merchant_ref": ref, "merchant_side": merchant_payment.BANK, "card": bank["card"]}}
+    receipt_key = peer if reverse else saved["id"]
+    fields = {receipt_key: {"merchant_ref": ref, "merchant_side": merchant_payment.RECEIPT, "card": bank["card"]},
+              bank["id"]: {"merchant_ref": ref, "merchant_side": merchant_payment.BANK, "card": bank["card"]}}
     # Exercise the established exact-matching/ownership gates, including conflicts and unique receipt/bank.
-    incoming = {**bank, **fields[peer]}
+    incoming = {**candidate, **fields[peer]}
     if peer not in existing and same_purchase.attached_evidence(book, [incoming], same_purchase.Known(docs=docs, evidence=fields)) != {peer: saved["id"]}:
         return "evidence_gate"
     if peer in existing:
@@ -153,5 +169,6 @@ def inspect(saved: Row, documents: dict[int, Row], answer: Row, book: list[Row],
             return "pair_gate"
     return {"pair": sorted((saved["id"], peer)), "same": True, "by": BY,
             "basis": "Финансист: точный номер продавца, карта и исходная сумма подтверждены первоисточниками.",
-            "seen": {saved["id"]: same_purchase.facts(saved), peer: same_purchase.facts(existing.get(peer, bank))},
-            "agent_evidence": {"fields": fields, "sources": {str(n): src.mark(row) for n, row in documents.items()}}}
+            "seen": {saved["id"]: same_purchase.facts(saved), peer: same_purchase.facts(existing.get(peer, candidate))},
+            "agent_evidence": {**({"relation": "total", "components": candidate.get("components", []),
+                                 "repeated_totals": candidate.get("repeated_totals", [])} if reverse else {}), "fields": fields, "sources": {str(n): src.mark(row) for n, row in documents.items()}}}

@@ -4,8 +4,8 @@ from __future__ import annotations
 from collections import Counter
 from uuid import uuid4
 
-from dashboard.console.finance import budget_agent
-from dashboard.console.financier import flag, pair_agent
+from dashboard.console.finance import bidv, budget_agent
+from dashboard.console.financier import flag, pair_agent, pair_proof
 from dashboard.console.financier import pair_sources as src
 from dashboard.console.studio_team import state as st
 
@@ -14,10 +14,23 @@ EXACT_PENDING = "finance_exact_pending"
 
 async def discover(month: str, book: list[dict]) -> set[str]:
     remembered = {row["id"] for row in await st.rows(EXACT_PENDING)}
+    own = bidv.owned(book)
     cursor = ""
     while True:
         evidence = await budget_agent.BudgetAgent.review(month, before=cursor, rows=book)
-        for ref in set(evidence.get("merchant_evidence_refs", ())) - remembered:
+        receipt_rows = [item for item in evidence["items"] if item.get("classification") == "receipt"
+                        and item.get("kind") == "expense"]
+        bank_refs = set()
+        for row in book:
+            if (row["id"] in remembered or row.get("account_key") not in own or not pair_proof._eligible_saved(row)
+                    or not any(src.same_money(row, item) for item in receipt_rows)):
+                continue
+            ident = src.event_id(row["id"])
+            sources = await src.sources({ident}, own)
+            found = src.bank(sources[ident], own) if ident in sources else None
+            if found and found[0]["id"] == row["id"]:
+                bank_refs.add(row["id"])
+        for ref in (bank_refs | set(evidence.get("merchant_evidence_refs", ()))) - remembered:
             await st.put(EXACT_PENDING, ref, {})
             remembered.add(ref)
         cursor = evidence.get("next")

@@ -74,14 +74,23 @@ async def load(ref: str, options: list[str]) -> Bundle | None:
     current = src.event_id(ref)
     if current not in documents or set(documents) != ids or len(ids) > src.LIMIT or not src.has_amount(src.receipt_view(documents[current]), saved):
         return None
-    if src.bank(documents[current], own) is not None:
-        return None  # the initial stage handles a posted merchant receipt, with a bank evidence candidate
+    posted_bank = src.bank(documents[current], own)
     views = []
     for n, row in documents.items():
         if n == current:
             continue
         found = src.bank(row, own)
-        if found and src.same_money(saved, found[0]):
+        if posted_bank:
+            bank, descriptor = posted_bank
+            if (found or bank["id"] != ref or bank["classification"] != "receipt"
+                    or saved.get("account_key") != bank["account_key"]
+                    or not src.same_money(saved, bank)
+                    or any(src.event_id(r["id"]) == n for r in book)
+                    or not src._receipt_total(row, saved, own)):
+                continue
+            context = [{"descriptor": descriptor, "card_last4": bank["card"]}]
+            views.append({"receipt_event": n, "receipt_text": src.receipt_context(row, saved, context)})
+        elif found and src.same_money(saved, found[0]):
             item, descriptor = found
             if ((item["classification"] == "unverified" and not same_purchase.proven_account(saved, item))
                     or saved.get("account_key") not in (None, "", item["account_key"])
@@ -184,9 +193,12 @@ async def prepare(row: Row) -> roles.Request | roles.Done:
         return _state_done(data, "Доступные доказательства изменились; нужна повторная сверка.", "sources_changed_before_request")
     saved = now.saved
     event = src.event_id(saved["id"])
-    evidence = {"receipt_event": event, "receipt_text": src.receipt_context(now.documents[event], saved, now.views),
-                "amount": saved["amount"], "currency": saved["currency"], "date": saved["day"],
-                "candidates": now.views}
+    evidence = {"amount": saved["amount"], "currency": saved["currency"], "date": saved["day"], "candidates": now.views}
+    if "receipt_event" in now.views[0]:
+        bank, descriptor = src.bank(now.documents[event], bidv.owned(now.book))
+        evidence.update(bank_event=event, descriptor=descriptor, card_last4=bank["card"])
+    else:
+        evidence.update(receipt_event=event, receipt_text=src.receipt_context(now.documents[event], saved, now.views))
     messages = [{"role": "system", "content": now.rules + "\n" + PROMPT},
                 {"role": "user", "content": masked_json({"tool": "pair.sources", "result": evidence})}]
     if row.get("correction"):  # the last answer was not one JSON object of the protocol
@@ -230,7 +242,12 @@ async def apply(row: Row, answer: roles.Answer) -> roles.Done | roles.Again:
             await _state(data["ref"], data["group"], data["stamp"], "owner", "По паре уже имеется решение.", "pair_decided", retry)
             return
         await st.edit(same_purchase.STORE, key, 0, {**proof, "was": []})
-        await _state(data["ref"], data["group"], data["stamp"], "confirmed", "Связь подтверждена, проводки не менялись.",
+        if proof["agent_evidence"].get("relation") == "total":
+            total = src._receipt_total(fresh.documents[reply["receipt_event"]], fresh.saved, bidv.owned(fresh.book))
+            merchant = total["merchant"]
+            if merchant["category"] and not merchant["mixed"] and not fresh.saved.get("category"):
+                await st.edit(ledger.STORE, data["ref"], fresh.saved["rev"], {**fresh.saved, "category": merchant["category"]})
+        await _state(data["ref"], data["group"], data["stamp"], "confirmed", "Связь подтверждена по первоисточникам.",
                      "confirmed", retry)
 
     return roles.Done("Проверены первоисточники, предложена точная доказательная связь.", effect)
