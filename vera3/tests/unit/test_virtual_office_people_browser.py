@@ -203,6 +203,11 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
         await expect(panel).to_contain_text("сессия не сообщила")
         await expect(panel.locator(".vo-chart")).to_have_count(0)
         await lead.click()
+        await expect(panel.locator(".vo-developer")).to_have_attribute("data-maker", "claude")
+        assert await office.locator(".vo-scene [data-tray]").evaluate_all(
+            "ports => ports.length > 0 && ports.every(p => "
+            "getComputedStyle(p).visibility === 'hidden' && p.offsetWidth > 0)"
+        )
         await expect(panel).to_contain_text("claude-opus-5-6")
         await expect(panel.locator(".vo-chart rect[data-empty=false]")).to_have_count(3)
         await expect(panel.locator(".vo-dept-leases .vo-card")).to_have_count(2)

@@ -13,7 +13,7 @@ globalThis.IntersectionObserver=globalThis.MutationObserver=class { observe() {}
 globalThis.document={documentElement:{dataset:{controls:"installed"}},addEventListener() {},
   createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag)};
 const root="../../services/dashboard/src/dashboard/console/static/js/shell/";
-const {cardNumbers,desk}=await import(root+"virtual-office-details.js");
+const {cardNumbers,desk,personPortrait}=await import(root+"virtual-office-details.js");
 const {sceneView}=await import(root+"virtual-office-scene.js");
 const {flights}=await import(root+"virtual-office-flight.js");
 const {moveTracker,talkTracker}=await import(root+"virtual-office-model.js");
@@ -229,9 +229,14 @@ test("an unknown presence group preserves the last trace instead of replacing pa
 
 test("developer silhouettes use only the reported family and keep model and task actions",()=>{
   for(const [model,maker] of [["gpt-6.3-astra","gpt"],["claude-sonnet-5","claude"],
-    ["gemini-3","gemini"],[null,"none"],["unreported-vendor","none"]]) {
+    ["opencode/kimi","opencode"],["claude","claude"],["gemini-3","gemini"],[null,"none"],["unreported-vendor","none"]]) {
     const node=desk({...person(1),model,state:"work"},{now:Date.now(),nameOf:()=>"",open:()=>{},openTask:()=>{}});
     const face=walk(node).find(n=>n.className==="portrait vo-developer");
+    const panel = personPortrait({...person(1),model,state:"work"}, "panel");
+    assert.equal(panel.attributes["data-maker"],maker);
+    assert.deepEqual(walk(panel).map(n=>n.tag),walk(face).map(n=>n.tag));
+    assert.notEqual(walk(panel).find(n=>n.tag==="clipPath").attributes.id,
+      walk(face).find(n=>n.tag==="clipPath").attributes.id);
     assert.equal(face.attributes["data-maker"],maker);
     assert.equal(face.attributes["aria-hidden"],"true");
     assert.equal(walk(face).filter(n=>n.tag==="img").length,0);

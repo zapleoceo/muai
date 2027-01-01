@@ -1,7 +1,6 @@
 /** Панель под сценой: что выбрано, подробности участка, участника или числа и возврат фокуса. */
 import { officeArrivals } from "./virtual-office-arrivals.js";
-import { avatar } from "../portraits.js";
-import { chart, personFacts, stationAvatar, stationFacts, stationName, wordOf } from "./virtual-office-details.js";
+import { chart, personFacts, personPortrait, stationAvatar, stationFacts, stationName, wordOf } from "./virtual-office-details.js";
 import { pulse as activityOf, linkOf, stateOf } from "./virtual-office-people.js";
 import { FLOW, flowCards, inboxList } from "./virtual-office-flow.js";
 import { PERSON, SOURCE, STATUS, when } from "./virtual-office-state.js";
@@ -85,7 +84,7 @@ export function officePanel(s,{ctx,panel,closed,cells,floor,media}) {
     if(!person){select(null);return;}
     const lost=person.gone&&sources!=="fresh";
     panel.show(s.selected,{
-      title:person.name, portrait:avatar(person.face,person.model), word:wordOf(person,now,nameOf), chart:person.gone?null:chart(person.activity),
+      title:person.name, portrait:personPortrait(person,"panel"), word:wordOf(person,now,nameOf), chart:person.gone?null:chart(person.activity),
       facts:person.gone?[]:personFacts(person,{now,events:s.handed,link:linkOf(person,s.transfers),nameOf}), cards:person.cards,
       empty:lost?"Неизвестно: сведения об участнике сейчас недоступны.":person.gone?"Карточек участник больше не держит.":!safeData("board")?NO_BOARD:"Карточек сейчас нет.",
       source:"Задачи: "+STATUS[sourceState("board",now)]+" · сессии: "+STATUS[sources],
