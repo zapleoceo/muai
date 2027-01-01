@@ -191,7 +191,7 @@ async def test_answer_is_reviewed_once_and_not_equated_with_no_operation(sqlite_
         assert await _review() == ((0, 0), {81})
         expected += 1
         assert await _review() == ((0, 0), {81}) and len(await _handed()) == expected
-        step, = [item for item in await store.rows() if item["id"] not in before_ids]
+        step, = (item for item in await store.rows() if item["id"] not in before_ids)
         request = await engine_role._prepare_event(step, CTX)
         assert isinstance(request, roles.Request) and request.memo["evidence"] == "lookup"
         done = await engine_role._apply_event({**step, "memo": request.memo}, '{"tool":null}', CTX)
