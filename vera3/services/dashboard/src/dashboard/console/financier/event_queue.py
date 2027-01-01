@@ -214,11 +214,11 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool, *,
             actual = actual_projects[row["event_id"]]
             if legacy_evidence.eligible(event, actual):
                 said = answer_fields(question)
-                facts = legacy_evidence.answer_facts(row["event_id"], said.get("owner_answer"), said.get("answer_agent"))
-                if facts:
+                answer_facts = legacy_evidence.answer_facts(row["event_id"], said.get("owner_answer"), said.get("answer_agent"))
+                if answer_facts:
                     if chats is None:
                         chats = await event_repo.work_chats()
-                    if (context := legacy_evidence.current_context(event, actual, chats)) and (matched := legacy_evidence.grounded(facts, context)):
+                    if (context := legacy_evidence.current_context(event, actual, chats)) and (matched := legacy_evidence.grounded(answer_facts, context)):
                         row["legacy_answer_facts"] = matched
                         row["legacy_context"] = context
         if row["terminal_question"] == "answered" and isinstance(question.get("question"), str):

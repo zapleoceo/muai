@@ -329,3 +329,28 @@ async def test_project_route_conflict_and_provenance_are_part_of_the_boundary():
         assert event_queue.answer_route_input(event, {**question, **changed}, "rev", candidates) != key
     assert event_queue.answer_route_input({**event, "account": "different"}, question, "rev", candidates) != key
     assert event_queue.answer_route_input(event, question, "rev", ["personal"]) != key
+
+
+async def test_legacy_answer_facts_leave_page_money_map_intact_for_following_event(sqlite_db, monkeypatch):
+    from vera_shared.office.intake_common import office_room
+
+    monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["telegram","fixture-chat"]]')
+    await _seed(sqlite_db, project="personal")
+    # A newer answered legacy candidate is processed FIRST on the same page as
+    # an older ordinary event. Its per-answer list must not replace the page map.
+    async with sqlite_db() as db:
+        db.add(EventRow(id=82, source="telegram", account="fixture-chat", source_event_id="82", occurred_at=NOW,
+                        project="other", content_text="Successful transfer 250 000 VND; sender TEST RECIPIENT",
+                        triage_status="done", metadata_={"direction": "received"}))
+        await db.flush()
+        db.add(InboxItemRow(source_kind="event", source_ref="82", source="telegram", status="decided",
+                            reaction="to_finance", kv_receipt={"project": "personal"}, summary="fixture"))
+        await repo.upsert(db, QUESTION, "82", {"room": office_room(), "event_id": 82, "status": "answered",
+                            "answer": "Возвращено 250 000 VND", "question": "Что учесть?", "answered_at": NOW.isoformat()})
+    async with sqlite_db() as db:
+        rows = await event_queue.handoffs(db, ids=[81, 82])
+    assert [row["event_id"] for row in rows] == [82, 81]
+    assert rows[0]["money"] == [] and len(rows[0]["legacy_answer_facts"]) == 1
+    assert rows[0]["legacy_answer_facts"][0]["currency"] == "VND"
+    assert rows[1]["money"][0]["amount"] == Decimal(50) and rows[1]["money"][0]["currency"] == "USD"
+    assert not rows[1].get("legacy_answer_facts")
