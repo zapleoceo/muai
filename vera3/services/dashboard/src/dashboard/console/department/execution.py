@@ -26,6 +26,8 @@ def planned(row: st.Row) -> datetime:
 
 async def call(row: st.Row, action: st.Row, ticket: str, grants: st.Row) -> tuple[st.Row, str]:
     """A failed read becomes a result for the agent. A failed write or refused access stops the event."""
+    if row.get("dry_run") and factories.is_write(action["tool"]):
+        return {"result": {"dry_run": True, "executed": False}, "status": "done"}, "пропущено, сухая проба"
     try:
         result = await mcp.call(action["tool"], action["args"], ticket,
                                 document_ids=grants["documents"], allowed=grants["tools"],

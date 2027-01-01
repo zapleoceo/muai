@@ -65,6 +65,7 @@ class Manual(plans.Form):
     prompt: Prompt
     priority: Literal["interactive", "batch"]
     request_id: Title
+    dry_run: bool = False  # проба: чтения и модель настоящие, операции записи не исполняются
 
 
 def _factory(source: str) -> None:
@@ -157,8 +158,13 @@ async def manual(body: Manual) -> st.Row:
     if not agent["active"] or agent["version"] != body.version:
         raise HTTPException(409, "Агент выключен или версия изменилась")
     fixed = {"agent": body.agent, "id": None, "rev": 0, "title": "Поручение владельца", "prompt": body.prompt}
-    return _summary(await routing.accept("owner", "manual", body.request_id,
-                    {"agent": body.agent, "prompt": body.prompt}, fixed=fixed, priority=body.priority))
+    if body.dry_run:
+        fixed["dry_run"] = True
+    row = await routing.accept("owner", "manual", body.request_id,
+                               {"agent": body.agent, "prompt": body.prompt}, fixed=fixed, priority=body.priority)
+    if row.get("dry_run", False) != body.dry_run:
+        raise HTTPException(409, "Этот номер запроса уже использован в другом режиме запуска")
+    return _summary(row)
 
 
 @router.get("/events/{key}")
