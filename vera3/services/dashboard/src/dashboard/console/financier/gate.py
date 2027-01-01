@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from vera_shared.finance.explain_questions import SHOP
 from vera_shared.finance.recipient_name import identifies, numbered
 from vera_shared.inbox.policy import Policy
 from vera_shared.timeutil import utc_naive_now
@@ -38,8 +39,9 @@ def rules_version(policy: Policy) -> str:
 
 
 def model_group(tx: dict[str, Any], found: Any) -> str | None:
-    """Собственный текст назначения требует решения по операции, а не памяти о контрагенте."""
-    return None if found.evidence or str(tx.get("description") or "").strip() else account_group(tx)
+    """Текст назначения вне покупки по карте требует отдельного решения по операции."""
+    individual = tx.get("op_type") != SHOP and bool(str(tx.get("description") or "").strip())
+    return None if found.evidence or individual else account_group(tx)
 
 
 def by_code(tx: dict[str, Any], found: Any, answered: set[str]) -> str | None:

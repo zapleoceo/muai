@@ -29,17 +29,21 @@ pytestmark = pytest.mark.asyncio
 FRESH = NOW.strftime("%Y-%m-%d %H:%M:%S")
 
 
-async def _shop(db, *ids):
+async def _shop(db, *ids, description=None):
     for ident in ids:
         await _add(db, ident, name="Shop One", at=FRESH)
+        if description:
+            await sql(db, "UPDATE fin_transactions SET description=:d WHERE id=:i",
+                      {"d": description, "i": ident})
 
 
-async def test_daily_pass_asks_once_about_similar_operations(queue):  # noqa: F811
-    await _shop(queue, 1, 2, 3)
+@pytest.mark.parametrize("description", [None, "Покупка по карте · Shop One"])
+async def test_daily_pass_asks_once_about_similar_operations(queue, description):  # noqa: F811
+    await _shop(queue, 1, 2, 3, description=description)
     ask, calls = _model(QUESTION, DONE)
     await _daily(CTX, ask)
     assert await _asked() == [1, 2, 3] and len(calls) == 2
-    await _shop(queue, 4)
+    await _shop(queue, 4, description=description)
     await _daily(CTX, ask)
     assert await _asked() == [1, 2, 3, 4] and len(calls) == 2  # новая встала в тот же вопрос без модели
 
