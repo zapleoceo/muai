@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.inbox.read_policy import NAMES, Row, channel
 from vera_shared.inbox.routing import PRIVATE_PROJECT as PRIVATE
-from vera_shared.inbox.runtime_rapid import context
+from vera_shared.inbox.runtime_rapid import context, gmail_copy
 from vera_shared.office import chat_answer
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
@@ -60,13 +60,14 @@ async def open_card(db: AsyncSession, row: Row, result: Row, kind: str, *, urgen
         step += f" {OWNER_REPLIED}"
     if brief and kind not in (ALARM, ALARM_REVIEW):
         step += f" Суть: {brief}"
+    copies = await gmail_copy.refs(db, reply) if reply and row.get("source") == "gmail" else []
     card, created = await task_open.open_in_session(
         db, room=room, task_id=key, agent="office_dashboard",
         title=f"{_TITLES[kind]} · {NAMES[channel(row['source'])]} · №{ident}", project=PRIVATE,
         priority=1 if kind in (ALARM, ALARM_REVIEW) or urgent or result["importance"] >= 70 else 2, auto_pickup=True,
         responsible="DOT" if kind == VERIFY else SERVER_DISPATCHER, next_action=step,
-        refs=[{"kind": "event", "ref": str(ident)},
-              *([{"kind": "event", "ref": str(reply)}] if reply else [])])
+        refs=[{"kind": "event", "ref": str(event)} for event in dict.fromkeys(
+            [ident, *([reply, *copies] if reply else [])])])
     if created:
         await record_event(db, room=room, task_id=key, kind="metadata_updated", agent="office_dashboard",
                            source_kind="service", text=_TITLES[kind], data=facts(kind))
@@ -76,20 +77,24 @@ async def open_card(db: AsyncSession, row: Row, result: Row, kind: str, *, urgen
     elif not any(ref.get("kind") == "event" and ref.get("ref") == str(ident) for ref in card.get("refs") or []):
         raise ValueError("inbox task id conflict")
     if not created and reply:
-        await link_owner_reply(db, room, key, ident, reply)
+        await link_owner_reply(db, room, key, ident, reply, source=row.get("source"))
     if result.get("_owner_question_unavailable"):
         await escalate(db, key)
     return key
 
 
-async def link_owner_reply(db: AsyncSession, room: str, key: str, ident: int, reply: int) -> None:
+async def link_owner_reply(db: AsyncSession, room: str, key: str, ident: int, reply: int,
+                           *, source: str | None = None) -> None:
     """The opener holds the task lock; preserve lifecycle and coordinator instructions."""
     task = await db.get(RoomTaskRow, (room, key), with_for_update=True)
     if task is None:
         raise ValueError("inbox task disappeared")
-    if any(ref.get("kind") == "event" and str(ref.get("ref")) == str(reply) for ref in task.refs or []):
+    present = {str(ref.get("ref")) for ref in task.refs or [] if ref.get("kind") == "event"}
+    copies = await gmail_copy.refs(db, reply) if source == "gmail" else []
+    missing = [event for event in [reply, *copies] if str(event) not in present]
+    if not missing:
         return
-    task.refs = [*(task.refs or []), {"kind": "event", "ref": str(reply)}]
+    task.refs = [*(task.refs or []), *({"kind": "event", "ref": str(event)} for event in missing)]
     await record_event(
         db, room=room, task_id=key, kind="metadata_updated", agent="office_dashboard",
         source_kind="service", text=OWNER_REPLIED,

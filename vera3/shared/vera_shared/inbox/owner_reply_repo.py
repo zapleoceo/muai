@@ -1,6 +1,8 @@
 """Bounded candidates for an owner reply, independent of ingestion order."""
 from __future__ import annotations
 
+from datetime import timedelta
+
 from sqlalchemy import ColumnElement, String, cast, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -34,6 +36,22 @@ async def candidates(db: AsyncSession, incoming: EventRow) -> list[EventRow]:
     rows = await db.scalars(select(EventRow).where(
         _same(parent, meta[own]), EventRow.triage_status == "done", *_after(incoming, chat),
     ).order_by(EventRow.occurred_at.desc(), EventRow.id.desc()).limit(_LIMIT))
+    return list(rows)
+
+
+async def same_mail(db: AsyncSession, item: EventRow, accounts: set[str], *, sent: bool) -> list[EventRow]:
+    """A bounded exact Internet message identity lookup, not a shared cross-mailbox provider thread."""
+    meta = item.metadata_ or {}
+    if item.source != "gmail" or not accounts or not meta.get("message_id") or not meta.get("in_reply_to"):
+        return []
+    rows = await db.scalars(select(EventRow).where(
+        EventRow.source == "gmail", EventRow.account.in_(accounts), EventRow.id != item.id,
+        EventRow.triage_status == "done", _same("message_id", meta["message_id"]),
+        _same("in_reply_to", meta["in_reply_to"]), _same("direction", "sent" if sent else "received"),
+        _same("author_role", "self" if sent else "counterparty"),
+        EventRow.occurred_at >= item.occurred_at - timedelta(days=1),
+        EventRow.occurred_at <= item.occurred_at + timedelta(days=1),
+    ).order_by(EventRow.id).limit(20))
     return list(rows)
 
 
