@@ -15,7 +15,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from vera_shared.db.models_hub import HubAgentRow
-from vera_shared.hub.oauth import agent_by_grant
+from vera_shared.hub.oauth import grant_identity
 from vera_shared.hub.repo_agents import agent_by_token, touch_agent
 from vera_shared.hub.secrets import AGENT_TOKEN_PREFIX, token_hash
 
@@ -31,16 +31,22 @@ class AgentCtx:
     name: str
     allow: tuple[str, ...]
     tools_mode: str = "full"
+    studio_family: str | None = None
 
 
-Lookup = Callable[[str], Awaitable[HubAgentRow | None]]
+Lookup = Callable[[str], Awaitable[HubAgentRow | AgentCtx | None]]
 
 
-async def agent_for_bearer(token: str) -> HubAgentRow | None:
+async def agent_for_bearer(token: str) -> HubAgentRow | AgentCtx | None:
     """Токен хаба `vhub_…` или OAuth-грант Веры на ресурс `/hub/mcp` (Duet, DOT)."""
     if token.startswith(AGENT_TOKEN_PREFIX):
         return await agent_by_token(token)
-    return await agent_by_grant(token)
+    identity = await grant_identity(token)
+    if identity is None:
+        return None
+    row, family = identity
+    return AgentCtx(row.id, row.name, tuple(row.allow or ()), row.tools_mode or "full",
+                    family if row.name in {"dot", "claude-duet"} else None)
 
 
 def cacheable(token: str) -> bool:
@@ -77,8 +83,11 @@ class AgentAuth:
             agent = hit[1]
         else:
             row = await self._lookup(token)
-            agent = AgentCtx(row.id, row.name, tuple(row.allow or ()),
-                             getattr(row, "tools_mode", None) or "full") if row else None
+            if row is None or isinstance(row, AgentCtx):
+                agent = row
+            else:
+                agent = AgentCtx(row.id, row.name, tuple(row.allow or ()),
+                                 getattr(row, "tools_mode", None) or "full")
             if agent is None or cacheable(token):
                 self._remember(key, now, agent)
         last = self._touched.get(agent.id) if agent else None

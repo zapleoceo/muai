@@ -120,17 +120,45 @@ def test_only_the_middleware_value_counts():
     assert attested_session_of(SimpleNamespace(request_context=SimpleNamespace(request=None))) is None
 
 
-async def _through(token: str, agent: str | None, path: str = "/mcp") -> dict:
+async def _through(token: str, agent: str | None, path: str = "/mcp", family: str = "") -> dict:
     seen: dict = {}
 
     async def app(scope, receive, send):
         seen.update(scope)
 
     headers = [(b"authorization", f"Bearer {token}".encode())]
+    if family:
+        headers.append((b"x-vera-studio-family", family.encode()))
     if agent:
         headers.append((HUB_AGENT_HEADER, agent.encode()))
     await BearerAuthMiddleware(app)({"type": "http", "path": path, "headers": headers}, None, None)
     return seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("actor", "session"), [("dot", "DOT"), ("claude-duet", "Duet")])
+async def test_only_the_approved_hub_grant_returns_its_seat(monkeypatch, actor, session):
+    family = "a" * 32
+    monkeypatch.setenv("ROOM_TOKENS", f"hub:{HUB_TOKEN},{actor}:{DEV_TOKEN}")
+    monkeypatch.setenv("HUB_DELEGATE_CLIENTS", "hub")
+    monkeypatch.setenv("ROOM_ROOT_SEAT", f"{actor}:{actor}:{session}@{family}")
+    seated = await _through(HUB_TOKEN, actor, family=family)
+    assert (seated[CLIENT_SCOPE_KEY], seated[ROOT_SEAT_SCOPE_KEY]) == (actor, session)
+    for token, sent in ((DEV_TOKEN, family), (HUB_TOKEN, ""), (HUB_TOKEN, "b" * 32)):
+        ordinary = await _through(token, actor, family=sent)
+        assert ordinary[CLIENT_SCOPE_KEY] == actor and ROOT_SEAT_SCOPE_KEY not in ordinary
+
+
+@pytest.mark.asyncio
+async def test_shared_dot_cannot_call_the_pult_of_a_pinned_connector(monkeypatch):
+    monkeypatch.setenv("ROOM_ROOT_SEAT", "dot:dot:DOT@" + "a" * 32)
+    ctx = _ctx("dot")
+    ctx.request_context.request.scope[REALM_SCOPE_KEY] = VERA_REALM
+    monkeypatch.setattr(pult_tools, "encode_call", lambda *_: pytest.fail("unseated call signed"))
+    with pytest.raises(ToolError, match="Нет доступа"):
+        await pult_tools.pult_catalog(ctx)
+    with pytest.raises(ToolError, match="Нет доступа"):
+        await pult_tools.pult_call(ctx, "GET studio/settings", instance="caller supplied")
 
 
 @pytest.mark.asyncio

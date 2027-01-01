@@ -241,12 +241,13 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
                 elif not _issuable(client.client_id, row.actor, resource):
                     refusal = "invalid_grant"
             if refusal is None:
-                # Revoke the old family, including an access token still in flight.
+                # Rotate both tokens. A Hub seat stays bound to this consent across refreshes.
                 await db.execute(delete(RoomOAuthGrant).where(
                     RoomOAuthGrant.family_id == row.family_id))
                 await db.flush()
+                family = row.family_id if resource == RESOURCES[HUB] else None
                 token = await self._issue(db, client.client_id, row.actor, requested,
-                                          resource, row.source_kind)
+                                          resource, row.source_kind, family_id=family)
         if refusal:
             raise TokenError(refusal)
         await purge_expired_grants()
@@ -305,12 +306,12 @@ class RoomOAuthProvider(RoomOAuthConsentMixin):
                          row.client_id, row.actor)
 
     async def _issue(self, db, client_id: str, actor: str, scopes: list[str],
-                     resource: str | None, source_kind: str) -> OAuthToken:
+                     resource: str | None, source_kind: str, family_id: str | None = None) -> OAuthToken:
         # Callers check `_issuable` first and refuse outside the session block.
         realm = realm_of_resource(resource)
         # Expired rows are purged by the caller after commit (purge_expired_grants).
         access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-        family = uuid.uuid4().hex
+        family = family_id or uuid.uuid4().hex
         for token, kind, ttl in ((access, "access", ACCESS_SECONDS),
                                  (refresh, "refresh", REFRESH_SECONDS)):
             db.add(RoomOAuthGrant(token_hash=grant_hash(token), kind=kind,

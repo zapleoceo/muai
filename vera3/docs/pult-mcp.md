@@ -68,12 +68,7 @@
 
 ## DOT and Duet Studio access
 
-The release prepares separate `dot-keeper` and `duet-keeper` Hub identities for `pult_catalog` and `pult_call`
-(`vera__memory__pult_catalog`, `vera__memory__pult_call`). Each keeper is limited to `vera/room` and `vera/memory`.
-The owner must approve both OAuth grants personally; a deployment alone neither creates those grants nor proves live Studio access.
-The new actor names and seat mappings stay closed until the live inventory in the runbook.
-Use [the two-keeper onboarding and live acceptance runbook](./studio-root-keeper-onboarding.md), and keep the existing
-`dot` and `claude-duet` connections until that acceptance passes. Revoking one keeper does not affect the other.
+DOT и Duet вызывают Пульт через свой обычный Vera Hub. После привязки семейства OAuth Пульт допускает эту учётку только при подтверждённом входе хранителя. Другой грант или прямой токен той же учётки получает отказ и с переданным handle. Для возврата постоянной сессии оператор привязывает одобренное подключение по [инструкции входа и проверки Studio](./studio-root-keeper-onboarding.md).
 
 | Что | Где решается |
 | --- | --- |

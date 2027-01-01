@@ -247,6 +247,7 @@ class Registry:
 
     async def call(self, up: Upstream, method: str, params: dict[str, Any],
                    agent: str = "", timeout_s: float | None = None, *,
+                   studio_family: str | None = None,
                    authorize: Callable[[], Awaitable[bool]] | None = None) -> dict[str, Any]:
         if (reason := up.blocker()) is not None:
             raise UpstreamError("down", f"upstream {reason}")
@@ -260,6 +261,8 @@ class Registry:
                 if authorize is not None and not await authorize():
                     raise PermissionError("Connector access revoked")
                 extra = {AGENT_HEADER: agent} if agent else None
+                if extra and studio_family:
+                    extra["X-Vera-Studio-Family"] = studio_family
                 return await asyncio.wait_for(client.request(method, params, extra),
                                               timeout_s or up.timeout_s)
         except TimeoutError:
