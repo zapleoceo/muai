@@ -11,6 +11,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
+from vera_shared.room import estimate
 
 PREPARATION = "Новые — подготовка"
 MISSING_ESTIMATE = "PM ещё не записал рабочую оценку с обоснованием."
@@ -26,6 +27,17 @@ def shown_estimate(pm: dict[str, Any]) -> dict[str, Any] | None:
     if isinstance(work, dict) and type(work.get("hours")) in (int, float) and isinstance(work.get("reason"), str):
         return {"hours": work["hours"], "reason": redact_view(work["reason"])}
     return None
+
+
+async def take_estimate(db: AsyncSession, row: RoomTaskRow) -> dict[str, Any]:
+    """A card taken without an estimate starts from the forecast of PM. Returns the journal data."""
+    if row.estimate_hours is not None:
+        return {}
+    initial = shown_estimate((await pm_rows(db, [row])).get((row.room, row.task_id), {}))
+    if not initial:
+        return {}
+    data = estimate.record(row, initial["hours"], initial["reason"])
+    return {**data, "estimate_source": "pm"} if data else {}
 
 
 async def pm_rows(db: AsyncSession, rows: Iterable[RoomTaskRow]) -> dict[tuple[str, str], dict[str, Any]]:

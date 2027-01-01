@@ -84,7 +84,7 @@ async def prepare(row: Row, *, automatic: bool = True) -> Row | None:
         row.update(await read_answer(row["id"]))
     choice = await policy.resolve_project(row)
     row["_project_choice"] = choice
-    row["_policy"] = rules = await policy.load_policy(choice.project, "dispatcher")
+    row["_policy"] = rules = await policy.load_policy(choice.project, "dispatcher", event=row)
     meta = row.get("meta") or {}
     if (automatic and rules.allowed and choice.project == "news" and choice.reason == "verified"
             and policy.SOURCE_KIND in choice.evidence and row.get("source") == "telegram"
@@ -121,7 +121,7 @@ async def stamped(row: Row, result: Row) -> Row:
         result.setdefault("policy", row["_policy"].receipt)
     if not result.get("policy"):
         project = result.get("project") or row.get("project")
-        rules = await policy.load_policy(project, "dispatcher")
+        rules = await policy.load_policy(project, "dispatcher", event=row)
         result.update(policy=rules.receipt, project=project)
     return result
 
@@ -135,7 +135,7 @@ async def _facts(db: AsyncSession, row: Row) -> tuple[policy.ProjectChoice, poli
     if not visible(fresh) or linked_history(fresh) or work_source(fresh, set()):
         return None
     choice = await policy.resolve_project(fresh, session=db)
-    return choice, await policy.load_policy(choice.project, "dispatcher", session=db)
+    return choice, await policy.load_policy(choice.project, "dispatcher", session=db, event=fresh)
 
 
 async def changed(db: AsyncSession, row: Row) -> bool:
