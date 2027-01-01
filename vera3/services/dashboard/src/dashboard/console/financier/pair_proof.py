@@ -11,12 +11,13 @@ from dashboard.console.finance import (
     own_accounts,
     same_purchase,
 )
+from dashboard.console.financier import pair_receipt
 from dashboard.console.financier import pair_sources as src
 
 Row = dict[str, Any]
 BY = "agent:financier"
 _REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{5,63}")
-_MASKED = r"(?:[*xX·•][ \t]*){2,}"
+_QUOTES = ("receipt_quote", "bank_quote", "card_quote")
 
 
 def _literal(quote: object, text: str, token: str) -> bool:
@@ -51,8 +52,10 @@ def validate(saved: Row, documents: dict[int, Row], answer: Row, book: list[Row]
     return None if isinstance(found, str) else found
 
 
-def _quotes(answer: Row, text: str, descriptor: str, token: str, card: str) -> str | None:
-    """The first literal claim that the sources do not carry. The code names the check, never the text."""
+def _quotes(answer: Row, text: str, descriptor: str, token: str, card: str, *, named: bool = False) -> str | None:
+    """The first literal claim that the sources do not carry. The code names the check, never the text.
+
+    `named`: the payment network may stand for the mask, «MasterCard 1234»."""
     card_quote = answer["card_quote"]
     if isinstance(card_quote, str):
         card_quote = src.canonical(card_quote)
@@ -67,7 +70,8 @@ def _quotes(answer: Row, text: str, descriptor: str, token: str, card: str) -> s
         return "bank_quote"
     if not _literal(card_quote, text, card):
         return "card_quote"
-    if not re.search(_MASKED + re.escape(card) + r"(?!\d)", card_quote):
+    if (not re.search(pair_receipt.MASKED + re.escape(card) + r"(?!\d)", card_quote)
+            and not (named and card in pair_receipt.cards(card_quote))):
         return "card_mask"
     return None
 
@@ -76,8 +80,7 @@ def inspect(saved: Row, documents: dict[int, Row], answer: Row, book: list[Row],
     """The proof, or the code of the first refused check. A code holds no source text, number or sum."""
     if not _eligible_saved(saved):
         return "saved_ineligible"
-    if set(answer) != {"decision", "receipt_event", "bank_event", "reference",
-                       "receipt_quote", "bank_quote", "card_quote"} or answer["decision"] != "same":
+    if set(answer) - {"total_quote"} != {"decision", "receipt_event", "bank_event", "reference", *_QUOTES} or answer["decision"] != "same":
         return "answer_shape"
     a, b, token = answer["receipt_event"], answer["bank_event"], answer["reference"]
     if (type(a) is not int or type(b) is not int or src.event_id(saved["id"]) not in (a, b) or a == b
@@ -107,7 +110,10 @@ def inspect(saved: Row, documents: dict[int, Row], answer: Row, book: list[Row],
     text = src.receipt_view(documents[a])
     if not src.has_amount(text, saved):
         return "receipt_amount"
-    if refused := _quotes(answer, text, descriptor, token, bank["card"]):
+    if reverse:  # the same one-paragraph surface that the agent was given
+        text, descriptor = src.flat(text), src.flat(descriptor)
+        answer = {k: src.flat(v) if k in (*_QUOTES, "total_quote") and isinstance(v, str) else v for k, v in answer.items()}
+    if refused := _quotes(answer, text, descriptor, token, bank["card"], named=reverse):
         return refused
     # More than one shared reference-shaped token does not establish which is the payment number.
     if _shared_references(descriptor, text) != {token.casefold()}:
@@ -118,7 +124,7 @@ def inspect(saved: Row, documents: dict[int, Row], answer: Row, book: list[Row],
         if ident in (a, b):
             continue
         if (reverse and src.bank(row, own) is None and _shared_references(descriptor, src.receipt_view(row))
-                and src._receipt_total(row, saved, own)):
+                and pair_receipt.total(row, saved, own)):
             return "second_receipt_candidate"
         if _token(src.receipt_view(row), token):
             return "reference_in_other_source"
@@ -137,11 +143,13 @@ def inspect(saved: Row, documents: dict[int, Row], answer: Row, book: list[Row],
                 or saved.get("account_key") != bank["account_key"]
                 or any(src.event_id(row["id"]) == a for row in book)):
             return "posted_bank"
-        if set(re.findall(_MASKED + r"(\d{4})(?!\d)", text)) != {bank["card"]}:
+        if pair_receipt.cards(text) != {bank["card"]}:
             return "receipt_card_not_single"
-        candidate = src._receipt_total(documents[a], saved, own)
-        if candidate is None:
-            return "receipt_total"
+        candidate = pair_receipt.examine(documents[a], saved, own)
+        if isinstance(candidate, str):
+            return candidate
+        if candidate.get("unfolded") and not pair_receipt.total_quoted(answer.get("total_quote"), text, saved):
+            return "total_quote"
     peer = candidate["id"]
     key = same_purchase.key(saved["id"], peer)
     existing = {r["id"]: r for r in book}
