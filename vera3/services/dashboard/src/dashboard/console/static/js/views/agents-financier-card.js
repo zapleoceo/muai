@@ -7,6 +7,15 @@ import { facts } from "./agent-record.js";
 import { queueEditor } from "./agent-management.js";
 import { backlogFacts } from "./agents-screen-data.js";
 
+/** Выводы за последнюю полную неделю. null — данных нет, пустой список — всё в обычных пределах. */
+function insights(found) {
+  if (found === undefined || found === null) return null;
+  return h("div", { "data-key": "financier-insights" }, h("strong", {}, "Выводы за неделю"),
+    found.length ? h("ul", {}, ...found.map(item => h("li", {}, item.text,
+      item.facts?.length ? h("small", { class: "muted" }, " · " + item.facts.join("; ")) : null)))
+      : h("p", { class: "muted" }, "Траты в обычных пределах, просрочки нет"));
+}
+
 export function financierCard(financier, open, saved, inline = false) {
   if (!financier) return h("p", { class: "muted", "data-key": "financier" },
     financier === null ? "Данные Финансиста не загрузились" : "Загружаем данные Финансиста…");
@@ -27,7 +36,7 @@ export function financierCard(financier, open, saved, inline = false) {
       ...backlogFacts(financier.backlog),
       ...(financier.last_daily_at ? [["Последний разбор", when(financier.last_daily_at)]] : []),
       ...(forecast ? [["Сальдо плана на 30 дней", forecastTotal], ["Период", forecast.from + " – " + forecast.through]] : []),
-    ]), !inline && queueEditor("agent.office", saved),
+    ]), insights(financier.nightly?.insights), !inline && queueEditor("agent.office", saved),
     financier.backlog?.events?.waiting_owner > 0
       && h("button", { class: "text", type: "button", onclick: () => open("inbox") }, "Уточнения во Входящих"),
     h("button", { class: "text", type: "button", onclick: () => open("finance") }, "Открыть Финансы"));

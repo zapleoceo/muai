@@ -58,6 +58,15 @@ def _planned(row: dict, entries: list[dict]) -> bool:
     return False
 
 
+def _variable(row: dict, series: dict[str, list[Series]], expected: list[dict], paid: dict[int, Link]) -> bool:
+    """Обычная трата: не регулярный платёж, не план, не перевод и не черновик банка."""
+    return not (row.get("kind") != "expense"
+                or row.get("repeat") == "monthly" or calendar_facts._link(row, paid)
+                or row.get("status") in ("transfer_hint", "own_transfer")
+                or row.get("classification") in ("hold", "declined", "offer", "bill")
+                or _regular(row, series) or _planned(row, expected))
+
+
 def _plain(amount: Decimal, share: Decimal) -> str:
     return format((amount * share).quantize(Decimal("0.01")), "f")
 
@@ -107,11 +116,7 @@ def profiles(book: list[dict], expected: list[dict], today: date, *, paid: dict[
             continue
         place = account, currency
         coverage[place] = min(coverage.get(place, day), day)
-        if (row.get("kind") != "expense"
-                or row.get("repeat") == "monthly" or calendar_facts._link(row, paid)
-                or row.get("status") in ("transfer_hint", "own_transfer")
-                or row.get("classification") in ("hold", "declined", "offer", "bill")
-                or _regular(row, series) or _planned(row, expected)):
+        if not _variable(row, series, expected, paid):
             continue
         if row.get("amount") and Decimal(row["amount"]) > ZERO:
             groups[account, currency, category].append(row)
@@ -140,6 +145,21 @@ def profiles(book: list[dict], expected: list[dict], today: date, *, paid: dict[
                       "low": low, "center": center, "high": high, "confidence": sure, "sample_weeks": weeks,
                       "since": first.isoformat(), "excluded_outliers": len(rows) - len(clean)})
     return found
+
+
+def last_week(book: list[dict], today: date, *, paid: dict[int, Link] | None = None) -> tuple[date, list[tuple[dict, list[dict]]]]:
+    """Последняя полная неделя против обычной. Обычная считается по неделям до неё, сама неделя себя не оправдывает."""
+    paid = paid or {}
+    start = _monday(today) - timedelta(weeks=1)
+    series = _series(book, paid, today)
+    spent: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
+    for row in book:
+        if (start <= date.fromisoformat(row["movement_day"]) < start + timedelta(weeks=1)
+                and calendar_facts.state(row) == calendar_facts.FACT and row.get("amount")
+                and _variable(row, series, [], paid)):
+            spent[_group(row)].append(row)
+    usual = {p["key"]: p for p in profiles(book, [], start, paid=paid)}
+    return start, [(usual.get("irregular:" + ":".join(group), {}), rows) for group, rows in sorted(spent.items())]
 
 
 def read(book: list[dict], expected: list[dict], month: str, today: date, *, paid: dict[int, Link] | None = None) -> list[dict]:
