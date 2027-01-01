@@ -25,6 +25,7 @@ FLAGS = (
     Flag("AVATAR_BACKFILL_ENABLED", "toggle", "on", "Докачка аватаров Telegram", ("ingestor-telegram",)),
     Flag("PULT_LOOPS", "mode", "inproc", "Где идут фоновые циклы Пульта: в процессе экранов или в vera3-pult-worker", ("dashboard",),
          ("inproc", "service")),
+    Flag("INSTAGRAM_DIRECT", "toggle", "off", "Приём личного Instagram Direct в события, раз в 10 минут", ("dashboard",)),
     Flag("CONSOLE_STUDIO_SCHEDULER", "toggle", "off", "Процессы Студии по расписанию", ("dashboard",)),
     Flag("TELEGRAM_REACT_ENABLED", "toggle", "off", "Реакция Веры на входящие Telegram", ("bot-telegram", "ingestor-telegram")),
     Flag("BEER_AI_STANDING_POST", "toggle", "off", "Выпуск BEER AI уходит в канал без кнопки владельца, один раз в неделю",

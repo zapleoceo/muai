@@ -130,7 +130,7 @@ async def test_signal_and_failure_isolation(sqlite_db, monkeypatch):
 
 
 async def test_removed_sources_keep_names_for_history_only():
-    """Приём Instagram и Trello удалён: подключать нечего, а старые события подписаны по-прежнему."""
+    """Приём Trello удалён, Instagram по умолчанию выключен: подключать нечего, а старые события подписаны по-прежнему."""
     for key, title in (("instagram", "Instagram"), ("trello", "Trello")):
         source = resolve_source(key)
         assert key not in BY_KEY and source.connect_url is None

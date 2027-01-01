@@ -6,7 +6,12 @@ from functools import partial
 
 from vera_shared import flags
 
-from dashboard import dependency_ready, threads_worker, watchdog_loop
+from dashboard import (
+    dependency_ready,
+    instagram_worker,
+    threads_worker,
+    watchdog_loop,
+)
 from dashboard.console import (
     office_telemetry,
     pm_server_role,
@@ -50,6 +55,8 @@ def specs(bybit_wake: asyncio.Event) -> list[Spec]:
         Spec("finance-inbox", finance_inbox.loop),
         Spec("studio-worker", scheduler.loop),  # расписания Студии — только с CONSOLE_STUDIO_SCHEDULER=1
     ]
+    if flags.on("INSTAGRAM_DIRECT"):
+        found.append(Spec("instagram-direct", instagram_worker.loop))
     if finance_service.runs_in_console():  # FINANCE_SYNC=service — эти циклы в vera3-finance
         found.append(Spec("finance-bybit", partial(bybit_worker.loop, bybit_wake)))
         if bybit_worker.ledger_enabled():
