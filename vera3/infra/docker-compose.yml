@@ -770,7 +770,7 @@ services:
       VERA_POSTER_DIVIDEND_CATEGORIES: "${VERA_POSTER_DIVIDEND_CATEGORIES:-}"
       VERA_POSTER_PAYEE: "${VERA_POSTER_PAYEE:-}"
       VERA_POSTER_CANDIDATES: "${VERA_POSTER_CANDIDATES:-}"
-      FINANCE_EXPLAIN: "${FINANCE_EXPLAIN:-off}"
+      FINANCE_EXPLAIN: "${FINANCE_EXPLAIN:-on}"
       # Чтение ручных записей Финансов (docs/finance-store.md): kv | shadow | pg_fallback.
       FINANCE_READ: "${FINANCE_READ:-pg_fallback}"
       FINANCE_INBOX: "${FINANCE_INBOX:-on}"
@@ -948,7 +948,7 @@ services:
         condition: service_healthy
     environment:
       <<: [*office-env, *inbox-env, *db-limits, *storage-keys]
-      FINANCE_EXPLAIN: "${FINANCE_EXPLAIN:-off}"
+      FINANCE_EXPLAIN: "${FINANCE_EXPLAIN:-on}"
       # Личные ящики, письма банка из которых попадают в журнал сами (letter_post).
       VERA_FINANCE_SOURCES: "${VERA_FINANCE_SOURCES:-}"
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
