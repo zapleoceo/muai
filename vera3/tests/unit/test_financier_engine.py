@@ -713,3 +713,40 @@ async def test_a_spent_quota_is_not_an_attempt(sqlite_db, monkeypatch, broker):
     row, = await _events()
     assert row["state"] == "done" and len(broker.posts) == 2
     assert (await review_memory.seen("tx:1"))["outcome"] == "done"
+
+
+
+async def test_legacy_closed_answer_reconsidered_once_by_actual_engine(sqlite_db, monkeypatch, broker):
+    from dashboard.console.financier import event_outcome
+    from dashboard.console.inbox import clarifications
+
+    await _seed(sqlite_db, project="personal", money=False)
+    assert await _review() == ((1, 0), set())
+    assert (await clarifications.answer(81, {"answer": "Да, я оплатил тестовую услугу 25 USD"}))["accepted"]
+    original = await _body(sqlite_db, "inbox_clarification")
+    real_settle = event_outcome.settle
+
+    async def old_settle(db, row, policy, reason):
+        return {"decision": "clarify", "reason": reason, "waiting": await event_outcome.ask(db, row, reason)}
+
+    # The old production path first actually consumes the answer, then incorrectly
+    # stores clarify even though the question is already answered.
+    monkeypatch.setattr(event_outcome, "settle", old_settle)
+    broker.replies = ['{"decision":"clarify","reason":"Какая операция подтверждена?"}', INCLUDE]
+    assert await _review() == ((0, 0), {81})
+    await _tick(2)
+    assert (await _body(sqlite_db))["waiting"] is False
+    assert len(broker.posts) == 1
+    monkeypatch.setattr(event_outcome, "settle", real_settle)
+
+    assert await _review() == ((0, 0), {81})
+    assert await _review() == ((0, 0), {81})
+    await _tick(2)
+    assert len(broker.posts) == 2
+    assert "Да, я оплатил тестовую услугу 25 USD" in str(broker.posts[-1])
+    assert (await _body(sqlite_db))["decision"] == "include"
+    assert await _review() == ((0, 0), set())
+    await _tick(2)
+    assert len(broker.posts) == 2
+    assert await _body(sqlite_db, "inbox_clarification") == original
+    assert await sql(sqlite_db, "SELECT count(*) FROM fin_tx_links") == [(0,)]

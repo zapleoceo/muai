@@ -76,7 +76,7 @@ async def _snapshot(db, row, body, chats):
     if (choice.question or choice.project != project
             or (choice.reason != "verified" and "event" not in choice.evidence)):
         return None
-    rules = await policy.load_policy(project, "dispatcher", session=db)
+    rules = await policy.load_policy(project, "dispatcher", session=db, event=row)
     if not rules.allowed:
         return None
     match = {**body, "question": body.get("initial_question") or body["question"]}

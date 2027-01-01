@@ -4,6 +4,7 @@ import { h } from "../dom.js";
 import { showStale } from "../stale.js";
 
 import { projectAction } from "./office-project-actions.js";
+import { projectChats } from "./office-project-chats.js";
 
 const areas = {work:"Работа", personal:"Личное"};
 const option = (value, label) => h("option", {value}, label);
@@ -12,7 +13,7 @@ const text = (rows, value, placeholder) => h("textarea", {value, rows, placehold
 const norm = value => value.toLowerCase().trim();
 
 export function projectsView(root) {
-  let data, current, dirty = false, busy = false, generation = 0, readAt;
+  let data, current, chats, dirty = false, busy = false, generation = 0, readAt;
   const list = h("div", {class:"pr-list"});
   const editor = h("section", {class:"pr-editor", "aria-label":"Настройки проекта"});
   const search = h("input", {type:"search", placeholder:"Найти проект", "aria-label":"Найти проект", oninput:renderList});
@@ -26,7 +27,8 @@ export function projectsView(root) {
   const panel = h("div", {class:"pr-layout"}, index, editor);
 
   function manage(source) {
-    if (busy || dirty) return;
+    if (busy || dirty || (chats?.dirty() && !confirm("Отменить несохранённую памятку чата?"))) return;
+    chats = null;
     ++generation;
     busy = index.inert = true;
     projectAction(editor, data.projects, source, areas, (key, notice) => {
@@ -72,7 +74,7 @@ export function projectsView(root) {
   }
 
   function select(item, requested = item.key) {
-    if (busy || (dirty && !confirm("Отменить несохранённые изменения проекта?"))) return;
+    if (busy || ((dirty || chats?.dirty()) && !confirm("Отменить несохранённые изменения проекта?"))) return;
     current = item;
     dirty = false;
     renderList();
@@ -140,15 +142,16 @@ export function projectsView(root) {
         create.disabled = remove.disabled = dirty;
       }
     };
-    editor.replaceChildren(form);
+    chats = projectChats(item.key);
+    editor.replaceChildren(form, chats.node);
   }
 
   async function refresh(notice) {
-    if (busy || dirty) return;
+    if (busy || dirty || chats?.dirty()) return;
     const ticket = ++generation;
     try {
       const response = await api.officeProjects();
-      if (ticket !== generation || dirty || busy) return;
+      if (ticket !== generation || dirty || busy || chats?.dirty()) return;
       data = response;
       readAt = Date.now();
       const item = data.projects.find(p => p.key === current?.key) || data.projects[0];

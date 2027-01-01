@@ -40,6 +40,22 @@ LABELS = {"include": "Учесть", "exclude": "Исключить", "clarify":
 NO_OPERATION = "no_operation"  # set by event_outcome, never by the model
 
 
+def terminal_question(question: dict, event_id: int) -> str | None:
+    """Only the current event's own completed question is evidence of closure."""
+    if question.get("room") != office_room() or question.get("event_id") != event_id:
+        return None
+    if is_answered(question, event_id):
+        return "answered"
+    if question.get("status") == "resolved":
+        answer = question.get("answer")
+        return "answered" if isinstance(answer, str) and answer.strip() else "resolved"
+    return None
+
+
+def without_financial_evidence(row: dict) -> bool:
+    return not (row.get("tx_id") or row.get("money") or row.get("operation"))
+
+
 def in_queue() -> ColumnElement[bool]:
     """Items of the Financier. One with a project card made by `event_outcome` stays, a statement may come later."""
     carded = select(Doc.id).where(Doc.kind == KIND, Doc.id == Item.source_ref,
@@ -116,8 +132,12 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool, *,
         row["money"] = facts.get(row["event_id"], [])
         key = str(row["event_id"])
         revision = fingerprint(row, answers.get(key))
+        question = questions.get(key, {})
+        # Read-side state only: never persist the question or its answer in the finance review.
+        row["terminal_question"] = terminal_question(question, row["event_id"])
+        if row["terminal_question"] == "answered" and isinstance(question.get("question"), str):
+            row["terminal_prompt"] = redact_view(question["question"])
         if progress_view:
-            question = questions.get(key, {})
             if not question:
                 row["question_scope_reason"] = "missing_question"
             elif question.get("room") != office_room():
@@ -125,9 +145,6 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool, *,
             elif question.get("event_id") != row["event_id"]:
                 row["question_scope_reason"] = "different_event"
             if question.get("room") == office_room() and question.get("event_id") == row["event_id"]:
-                if is_answered(question, row["event_id"]):
-                    # The answer alone invalidates the review revision, even when nothing else changed.
-                    row["before_answer_revision"] = fingerprint(row, None)
                 row["progress_question"] = question
         row["revision"] = revision
         if before.get("card"):
@@ -168,19 +185,20 @@ def _progress_bucket(item: dict, review: dict, visible: dict[str, str]) -> str:
             return "changed"
         return "media_pending" if decision == media_wait.WAITING else "done"
     question = item.get("progress_question", {})
-    if question.get("status") == "open" and not current:
+    if not current:
         return "changed"
+    if item.get("terminal_question"):
+        # A completed inbox question is NOT a completed finance decision. The
+        # cadence settles old no-evidence reviews; genuine unresolved facts stay visible.
+        return ("closed_question_pending" if without_financial_evidence(item)
+                and review.get("closed_question_reviewed") is not True else "question_unavailable")
     prompt = redact_view(str(review.get("reason") or "").strip())
+    status = question.get("status")
     if _mismatch_reason(item, review):
         return "question_mismatch"
-    status = question.get("status")
     if status == "open" and current and visible.get(str(item["event_id"])) == prompt:
         return "waiting_owner"
-    if status == "resolved":
-        return "done" if current else "changed"
-    if before_answer := item.get("before_answer_revision"):
-        return "done" if current or review.get("revision") == before_answer else "changed"
-    return "question_unavailable" if current else "changed"
+    return "question_unavailable"
 
 
 async def progress() -> dict[str, int | dict[str, int]]:

@@ -200,7 +200,8 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
         if project and profile:
             trace.add("project_rules", "ok", project)
         prompt = build_prompt(rules, item, context, project=project, project_rules=profile, owner_answer=owner_answer,
-                              related_example=related_example, answer_agent=answer_agent)
+                              related_example=related_example, answer_agent=answer_agent,
+                              extra_rules=policy.extra if policy else "")
         result = await ports.queue.ask(prompt.messages(), deadline, idem_key)
         if result.usage.get("job_id"):
             usage.append(result.usage)

@@ -259,6 +259,7 @@ def test_release_screen_scope_is_exact_and_unknown_scope_retains_full(monkeypatc
     ("js/views/agent-access.js", "test_console_agent_matrix_browser.py"),
     ("js/views/studio-policies.js", "test_console_studio_policy_browser.py"),
     ("js/views/office-projects.js", "test_office_projects_browser.py"),
+    ("js/views/office-project-chats.js", "test_office_projects_browser.py"),
     ("js/views/office-journal.js", "test_console_office_journal_browser.py"),
     ("js/views/vera-wiki.js", "test_console_wiki_browser.py"),
     ("js/views/vera-people.js", "test_console_people_map_browser.py"),

@@ -92,9 +92,21 @@ async def mail_text(s: AsyncSession, mail: Mail) -> str | None:
     ))
 
 
-async def seen(s: AsyncSession, key: str) -> OfficeMailItemRow | None:
+async def seen(s: AsyncSession, key: str, *, locked: bool = False) -> OfficeMailItemRow | None:
     """Вернуть ранее принятое решение вместе со ссылками, если сигнал уже проверен."""
-    return await s.get(OfficeMailItemRow, key)
+    return await s.get(OfficeMailItemRow, key, with_for_update=locked, populate_existing=locked)
+
+
+async def _repair_green_receipts(s: AsyncSession, key: str, reason: str, tasks: list[str]) -> None:
+    receipts = await s.scalars(select(Item).where(
+        Item.kind == "inbox_receipt", Item.body["ci_key"].as_string() == key).with_for_update())
+    for receipt in receipts:
+        body = receipt.body
+        if (body.get("decision") == "memory" and body.get("ci_decision") == "ignored"
+                and not body.get("task_id") and not body.get("task_ids")):
+            receipt.body = {**body, "ci_reason": reason, "task_ids": tasks,
+                            "task_id": tasks[0] if tasks else None,
+                            "reason": ci_decision.reason_text("ignored", reason)}
 
 
 async def bind_attempt(

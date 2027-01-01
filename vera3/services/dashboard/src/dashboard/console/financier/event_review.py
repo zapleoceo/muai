@@ -25,6 +25,7 @@ from dashboard.console.financier.event_queue import (
     decisions,
     handoffs,
     in_queue,
+    without_financial_evidence,
 )
 from dashboard.console.financier.gate import EVENT, Deferred, Engine
 from dashboard.console.financier.minimal import event_fields, tx_fields
@@ -40,12 +41,22 @@ _PROMPT = f"""Реши, учитывать ли событие в финанса
 и reason (короткая причина или вопрос владельцу на русском, без личных данных и реквизитов)."""
 
 _NO_SUM = "Какую операцию и сумму учитывать по этому событию?"
+_ANSWER_GUIDE = ("Вопрос по этому событию уже завершён. Используй имеющийся ответ как свидетельство с учётом его автора. "
+                 "Отсутствие связанной операции или извлечённой суммы само по себе не означает, что расхода не было. "
+                 "Выбери include или exclude только по достаточным данным. Если их действительно недостаточно, "
+                 "выбери clarify и укажи, какого конкретного нового факта не хватает; не повторяй прежний вопрос.")
 
 
 async def question(row: dict, policy: Policy, ctx: Ctx) -> tuple[str, str] | list[dict[str, str]] | None:
     """Решение по коду, запрос к модели без общей инструкции агента или None, если операция недоступна."""
+    if row.get("terminal_question") == "resolved" and without_financial_evidence(row):
+        # A closed question with no answer/evidence does not require a model turn.
+        return "clarify", _NO_SUM
+    # A completed question with a real answer must not hit the staff-report
+    # shortcut before the answer is considered.
+    said = await read_answer(row["event_id"]) if row.get("terminal_question") == "answered" else None
     operation = row.get("operation")
-    if row.get("business"):
+    if row.get("business") and not (said and said.get("owner_answer")):
         staff, posting = await event_outcome.staff_report(row)
         if staff and posting is None:
             return "clarify", _NO_SUM
@@ -58,7 +69,8 @@ async def question(row: dict, policy: Policy, ctx: Ctx) -> tuple[str, str] | lis
         if not found:
             return None
         tx = tx_fields(found[0], receipt=True)
-    said = await read_answer(row["event_id"])
+    if said is None:
+        said = await read_answer(row["event_id"])
     answer = said.get("owner_answer")
     if not tx and not row["money"] and not answer and not operation:
         return "clarify", _NO_SUM
@@ -71,6 +83,10 @@ async def question(row: dict, policy: Policy, ctx: Ctx) -> tuple[str, str] | lis
             # The same sum near the date. The link is not confirmed.
             payload["possible_transaction"] = tx_fields(found[0], receipt=False)
     note = f"\n{answer_rule.AGENT_NOTE}" if payload.get("agent_answer") else ""
+    if row.get("terminal_question") == "answered":
+        note += f"\n{_ANSWER_GUIDE}"
+        if row.get("terminal_prompt"):
+            payload["previous_question"] = row["terminal_prompt"]
     return [{"role": "system", "content": f"{_PROMPT}{note}\n{policy.prompt}"},
             {"role": "user", "content": masked_json(payload, default=str)}]
 
@@ -87,10 +103,11 @@ def _input(row: dict, policy: Policy) -> str:
     return fingerprint(row["revision"], policy.receipt)
 
 
-async def _decide(row: dict, policy: Policy, ctx: Ctx, engine: Engine) -> tuple[str, str] | None:
+async def _decide(row: dict, policy: Policy, ctx: Ctx, engine: Engine, *, repair: bool = False) -> tuple[str, str] | None:
     asked = await question(row, policy, ctx)
     if isinstance(asked, list):
-        await engine.put(EVENT, f"event:{row['event_id']}:{_input(row, policy)}", {"event_id": row["event_id"]})
+        suffix = ":closed-question-review" if repair else ""
+        await engine.put(EVENT, f"event:{row['event_id']}:{_input(row, policy)}{suffix}", {"event_id": row["event_id"]})
         raise Deferred
     return asked
 
@@ -105,7 +122,7 @@ async def save(row: dict, policy: Policy, previous: dict, result: tuple[str, str
             return False
         if (await repo.get_body(db, KIND, str(ident), lock=True) or {}) != previous:
             return False
-        body = {key: value for key, value in row.items() if key != "money"}
+        body = {key: value for key, value in row.items() if key not in ("money", "terminal_question", "terminal_prompt")}
         body.update(policy=policy.receipt, at=utc_naive_now().isoformat())
         if result:
             decision, reason = result
@@ -113,6 +130,11 @@ async def save(row: dict, policy: Policy, previous: dict, result: tuple[str, str
                         else {"decision": decision, "reason": reason})
         else:
             same = _same(row, policy, previous)
+            if _repair(row, policy, previous):
+                # An enqueue/read failure is not a new finance decision. Retain the
+                # legacy clarification and its repair key across the ordinary backoff.
+                body.update(decision=previous["decision"], reason=previous.get("reason"),
+                            waiting=previous.get("waiting", False))
             body.update(attempts=1 + (previous.get("attempts", 0) if same else 0))
         await repo.upsert(db, KIND, str(ident), body)
     return True
@@ -120,6 +142,13 @@ async def save(row: dict, policy: Policy, previous: dict, result: tuple[str, str
 
 def _same(row: dict, policy: Policy, old: dict) -> bool:
     return old.get("revision") == row["revision"] and old.get("policy") == policy.receipt
+
+
+def _repair(row: dict, policy: Policy, old: dict) -> bool:
+    """Previously reviewed current input, but its completed question never became a finance decision."""
+    return (_same(row, policy, old) and old.get("decision") == "clarify"
+            and old.get("closed_question_reviewed") is not True
+            and bool(row.get("terminal_question")) and without_financial_evidence(row))
 
 
 @dataclass(frozen=True)
@@ -135,8 +164,12 @@ class Handover:
         return _input(self.row, self.policy)
 
     @property
+    def repair(self) -> bool:
+        return _repair(self.row, self.policy, self.previous)
+
+    @property
     def decided(self) -> bool:
-        return bool(_same(self.row, self.policy, self.previous) and self.previous.get("decision"))
+        return bool(_same(self.row, self.policy, self.previous) and self.previous.get("decision") and not self.repair)
 
 
 async def handover(event_id: int) -> Handover | None:
@@ -152,7 +185,7 @@ def _wanted(row: dict, policy: Policy, old: dict) -> bool:
     """Решения ещё нет. После сбоя событие ждёт паузы и берётся снова, предела попыток нет."""
     if not _same(row, policy, old):
         return True
-    if old.get("decision"):
+    if old.get("decision") and not _repair(row, policy, old):
         return False
     return not review_memory.resting(old.get("attempts", 0), datetime.fromisoformat(old["at"]), utc_naive_now())
 
@@ -184,7 +217,13 @@ async def review_events(ctx: Ctx, engine: Engine, limit: int, waiting: set[int])
             if not _wanted(row, policy, old):
                 continue
             try:
-                result = await _decide(row, policy, ctx, engine)
+                repair = _repair(row, policy, old)
+                # A resolved question without an answer/evidence is settled locally.
+                # An actual answer needs one real reconsideration, under a distinct idempotency key.
+                if repair and row.get("terminal_question") == "resolved":
+                    result = "clarify", old.get("reason") or _NO_SUM
+                else:
+                    result = await _decide(row, policy, ctx, engine, repair=repair)
                 if result and await save(row, policy, old, result):
                     handled += 1
             except Deferred:

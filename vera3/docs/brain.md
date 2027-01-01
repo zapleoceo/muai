@@ -99,6 +99,12 @@ number is lost and the retry makes a second job.
 The order does not bring back free-model quota that a mailing has already spent: on 2026-12-24, 374 Jira letters took
 one `chat:fast` call each within 20 minutes, and live messages that arrived afterwards waited for the keys to recover.
 
+### Памятки чатов в первичном разборе
+
+`triage_one()` и `triage_group_batch()` добавляют в конец инструкции памятку чата, из которого пришло сообщение. В пачке
+указаны номера событий каждой памятки. Где она хранится и как правится, описано в `server-dispatcher.md`, «Единая таблица инструкций».
+Для уже ждущего задания Брокера инструкция не пересобирается.
+
 ### Личный контекст разбора в базе (2026-12-25)
 
 Репозиторий открытый, поэтому в коде правил нет имён близких, должности, переезда, доли в бизнесе и рабочих адресов, там общий текст. Значения владельца лежат
