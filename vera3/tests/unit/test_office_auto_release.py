@@ -766,7 +766,7 @@ async def test_handed_in_draft_is_returned_once_and_released_when_ready(sqlite_d
     card = await _card(sqlite_db)
     assert card.status == "open" and card.lease_holder is None and hub.calls == []
     assert card.note.startswith(words.RETURN) and "Ready for review" in card.note
-    (told,) = [m for m in await _messages(sqlite_db) if m.status == "request"]
+    (told,) = (m for m in await _messages(sqlite_db) if m.status == "request")
     assert told.to_agent == "claude" and "в черновик" in told.body
     assert not [m for m in await _messages(sqlite_db) if "Сам не сливай" in m.body]
     assert len(await _events(sqlite_db, "released")) == 1
@@ -973,7 +973,7 @@ async def test_draft_with_an_open_owner_question_waits_for_the_answer(sqlite_db,
     await _submit()
     hub.pr["draft"] = True
     async with sqlite_db() as s:
-        s.add(asked := RoomTaskQuestionRow(room="main", task_id="t1", asked_by="pm", question="Где?", status="open"))
+        s.add(RoomTaskQuestionRow(room="main", task_id="t1", asked_by="pm", question="Где?", status="open"))
         await s.commit()
     await _ticks(hub, 2)
     card = await _card(sqlite_db)
