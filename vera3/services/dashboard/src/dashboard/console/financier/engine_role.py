@@ -156,7 +156,8 @@ def _evidence_decided(now: event_review.Handover, result: tuple[str, str], obser
     async def effect() -> None:
         receipt = {"input": event_evidence.input_key(now.row, now.policy),
                    "status": observation.get("status"), "source": observation.get("source"),
-                   "confirmed": observation.get("confirmed")}
+                   "confirmed": observation.get("confirmed"),
+                   **({"provenance": observation["provenance"]} if observation.get("provenance") else {})}
         await event_review.save(now.row, now.policy, now.previous, result, evidence=receipt)
     return roles.Done(event_review.LABELS[result[0]], effect)
 
@@ -172,6 +173,11 @@ async def _prepare_event(row: Row, ctx: tools.Ctx) -> roles.Request | roles.Done
     now = await event_review.handover(data["event_id"])
     if now is None or now.decided:
         return roles.Done(KNOWN)
+    # A previous-version or ordinary queued event must not spend a second model
+    # turn on the new evidence contract; only its exact new job may do so.
+    if ((now.evidence or data.get("evidence_input") is not None)
+            and (not now.evidence or data.get("evidence_input") != now.input)):
+        return roles.Done("Контракт проверки свидетельства изменился")
     if now.routing:
         prompt = await event_review.project_question(now.row)
         return (_request(row, prompt, {"input": now.input, "project_route": True})

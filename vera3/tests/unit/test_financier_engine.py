@@ -972,6 +972,8 @@ async def test_answered_finance_evidence_navigation_denies_business_and_write(sq
     row = {"event_id": 81, "project": "veranda", "terminal_question": "answered"}
     policy = Policy("veranda", "finance", "fixture", "fixture")
     assert await event_evidence.lookup(row, policy, CTX, {"tool": "obligation.find", "args": {"query": "Fixture"}}) == {"status": "denied"}
+    assert await event_evidence.lookup(row, policy, CTX, {"tool": "tx.search_fact", "args": {"fact": "fixture", "counterparty": "Fixture"}}) == {"status": "denied"}
+    assert await event_evidence.lookup(row, policy, CTX, {"tool": "tx.candidate", "args": {}}) == {"status": "denied"}
     forbidden.assert_not_awaited()
     await _seed(sqlite_db, project="personal", money=False)
     from dashboard.console.inbox import clarifications
@@ -1019,3 +1021,78 @@ async def test_answered_finance_prior_receipt_is_only_a_candidate(sqlite_db, bro
     assert "Private old receipt" not in str(broker.posts) and "Foreign payment" not in str(broker.posts)
     assert await sql(sqlite_db, "SELECT tx_id,event_id FROM fin_tx_links") == [(41, 82)]
     assert await _review() == ((0, 0), set()) and len(broker.posts) == 3
+
+
+async def test_answered_finance_uses_typed_event_money_for_candidate_not_natural_date_invention(sqlite_db, broker):
+    from dashboard.console.financier import event_evidence
+    from dashboard.console.inbox import clarifications
+    from vera_shared.db.models_money import EventMoneyRow
+
+    await _seed(sqlite_db, project="personal", money=False)
+    await sql(sqlite_db, "INSERT INTO fin_accounts VALUES (1, 'Mine', 'USD', 'mono:k1'), (2, 'Foreign', 'USD', 'mono:k2')")
+    await sql(sqlite_db, """INSERT INTO fin_transactions VALUES
+        (41, 1, 'statement', '2026-12-19 10:00:00', '2026-12-19', 25, 'USD', 'Fixture sender', 'Known loan'),
+        (42, 2, 'statement', '2026-12-19 10:00:00', '2026-12-19', 25, 'USD', 'Fixture sender', 'Foreign payment')""")
+    assert await _review() == ((1, 0), set())
+    assert (await clarifications.answer(81, {"answer": "Fixture sender, двадцать пять долларов, девятнадцатого декабря"}))["accepted"]
+    original = await _body(sqlite_db, "inbox_clarification")
+    async with sqlite_db() as db:
+        db.add(EventMoneyRow(event_id=81, amount=25, currency="USD", origin="attachment",
+                             occurred_at=datetime(2026, 12, 19, 10), excerpt="Synthetic private excerpt"))
+    broker.replies = ['{"decision":"clarify","reason":"Проверить основание"}']
+    assert await _review() == ((0, 0), {81})
+    await _tick(2)
+    now = await event_review.handover(81)
+    fact, = event_evidence.facts(now.row)
+    assert fact["event_day"] == "2026-12-19" and fact["origin"] == "attachment"
+    assert not event_evidence.facts({**now.row, "money": [{**now.row["money"][0], "event_id": 82}]})
+    assert not event_evidence.facts({**now.row, "money": [{**now.row["money"][0], "occurred_at": "not typed"}]})
+    assert not event_evidence.facts({**now.row, "money": [{**now.row["money"][0], "amount": "NaN"}]})
+    candidate = await event_evidence.lookup({**now.row, "operation": 41}, now.policy, CTX, {"tool": "tx.candidate", "args": {}})
+    assert candidate["status"] == "candidate" and candidate["confirmed"] is None
+    assert (await event_evidence.lookup({**now.row, "operation": 42}, now.policy, CTX,
+        {"tool": "tx.candidate", "args": {}}))["status"] == "not_found"
+    # Reproduce the actual contradiction: literal ISO isn't present in the answer.
+    assert await event_evidence.lookup(now.row, now.policy, CTX, {"tool": "tx.search", "args": {
+        "counterparty": "Fixture sender", "amount": "25", "currency": "USD", "day": "2026-12-19"}}) == {"status": "invalid"}
+    for args in [
+        {"fact": "not-this-event", "counterparty": "Fixture sender"},
+        {"fact": fact["key"], "counterparty": "Someone else"},
+        {"fact": fact["key"], "counterparty": "Fixture sender", "day": "2026-12-18"},
+        {"fact": fact["key"], "counterparty": "Fixture sender", "amount": "999"},
+        {"fact": fact["key"], "counterparty": "Fixture sender", "currency": "EUR"},
+    ]:
+        assert await event_evidence.lookup(now.row, now.policy, CTX, {"tool": "tx.search_fact", "args": args}) == {"status": "invalid"}
+    # Only the new exact job can run the new contract, never a leftover v1 job.
+    queued = {"data": {"payload": {"event_id": 81, "backlog": False}}}
+    assert isinstance(await engine_role._prepare_event(queued, CTX), roles.Done)
+    broker.replies = [json.dumps({"tool": "tx.search_fact", "args": {"fact": fact["key"], "counterparty": "Fixture sender"}}),
+                      '{"decision":"exclude","reason":"Совпало","evidence":"tx:41"}']
+    assert await _review() == ((0, 0), {81})
+    assert await _review() == ((0, 0), {81})
+    await _tick(6)
+    result = await _body(sqlite_db)
+    receipt = result["evidence_pass"]
+    assert result["decision"] == "clarify" and receipt["status"] == "candidate" and receipt["confirmed"] is None
+    assert receipt["provenance"] == {"source": "event_money", "key": fact["key"], "date_kind": "event_occurrence_day"}
+    assert "Synthetic private excerpt" not in str(broker.posts) and "Foreign payment" not in str(broker.posts)
+    assert await _body(sqlite_db, "inbox_clarification") == original
+    assert await sql(sqlite_db, "SELECT count(*) FROM fin_tx_links") == [(0,)]
+    assert await sql(sqlite_db, "SELECT count(*) FROM fin_transactions") == [(2,)]
+    assert await _review() == ((0, 0), set()) and len(broker.posts) == 3
+
+
+async def test_v2_eligibility_does_not_replay_old_candidate_or_failure_without_source():
+    from dashboard.console.financier import event_evidence
+    from vera_shared.inbox.policy import Policy
+
+    row = {"event_id": 1, "project": "personal", "terminal_question": "answered", "revision": "fixture"}
+    policy = Policy("personal", "finance", "fixture", "fixture")
+    previous = {"decision": "clarify", "closed_question_reviewed": True, "revision": "fixture", "policy": policy.receipt,
+                "evidence_pass": {"input": suggestions.fingerprint("event-evidence-v1", "fixture", policy.receipt), "status": "invalid"}}
+    assert not event_evidence.pending(row, policy, previous)
+    typed = {**row, "money": [{"event_id": 1, "amount": 25, "currency": "USD", "origin": "text", "occurred_at": NOW}]}
+    assert event_evidence.pending(typed, policy, previous)
+    assert not event_evidence.pending(typed, policy, {**previous, "evidence_pass": {**previous["evidence_pass"], "status": "candidate"}})
+    assert not event_evidence.pending(typed, policy, {**previous, "evidence_pass": {"input": event_evidence.input_key(typed, policy), "status": "invalid"}})
+    assert not event_evidence.pending({**typed, "project": "veranda"}, Policy("veranda", "finance", "fixture", "fixture"), previous)

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
 from vera_shared.inbox.clarification import read_answer
@@ -21,12 +21,17 @@ from dashboard.console.financier.suggestions import fingerprint
 from dashboard.console.financier.tools import Ctx
 
 log = logging.getLogger(__name__)
-VERSION = "event-evidence-v1"
+VERSION = "event-evidence-v2"
+_PREVIOUS_VERSION = "event-evidence-v1"
 GUIDE = (
     "Прежде чем снова оставить событие на уточнение, найди имеющееся доказательство. "
     'Выбери один маршрут JSON {"tool":"obligation.find","args":{"query":"слова ответа"}} '
     'или {"tool":"tx.search","args":{"counterparty":"имя из ответа","amount":"сумма","currency":"код","day":"YYYY-MM-DD"}} '
     'или {"tool":"tx.get","args":{}} для уже связанной операции; '
+    'или {"tool":"tx.search_fact","args":{"fact":"ключ из evidence_facts","counterparty":"имя из ответа"}}. '
+    'Для типизированного факта сервер сам подставит дату события, сумму и валюту; дата события не доказывает дату оплаты. '
+    'Если показана possible_transaction, можно выбрать {"tool":"tx.candidate","args":{}}: только кандидат. '
+    'Обычный tx.search допустим лишь при буквальном ISO-дне, сумме и валюте в ответе. '
     'если подходящего маршрута нет, {"tool":null}. Не придумывай реквизиты.'
 )
 FINAL = (
@@ -50,10 +55,16 @@ def allowed(row: dict, policy: Policy) -> bool:
 
 
 def pending(row: dict, policy: Policy, previous: dict) -> bool:
-    return (allowed(row, policy) and previous.get("decision") == "clarify"
+    if not (allowed(row, policy) and previous.get("decision") == "clarify"
             and previous.get("closed_question_reviewed") is True
-            and previous.get("revision") == row["revision"] and previous.get("policy") == policy.receipt
-            and (previous.get("evidence_pass") or {}).get("input") != input_key(row, policy))
+            and previous.get("revision") == row["revision"] and previous.get("policy") == policy.receipt):
+        return False
+    prior = previous.get("evidence_pass") or {}
+    if prior.get("input") == fingerprint(_PREVIOUS_VERSION, row["revision"], policy.receipt):
+        # The new contract adds a source-grounded route, not a blanket repeat of
+        # completed searches. A prior failure is eligible only with new usable navigation.
+        return prior.get("status") in {"invalid", "unavailable"} and bool(facts(row) or row.get("operation"))
+    return prior.get("input") != input_key(row, policy)
 
 
 def _literal(value: object, answer: str, *, minimum: int = 1) -> str | None:
@@ -63,6 +74,47 @@ def _literal(value: object, answer: str, *, minimum: int = 1) -> str | None:
     if redact_view(value) != value or value.casefold() not in answer.casefold():
         return None
     return value
+
+
+def _number(value: object) -> Decimal | None:
+    try:
+        number = Decimal(str(value))
+        return number if number.is_finite() and 0 < number < Decimal("1e20") and number.as_tuple().exponent >= -8 else None
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def facts(row: dict) -> list[dict]:
+    """The existing event_money projection, not a new extraction of dates or amounts from text."""
+    result = []
+    for money in row.get("money", ()):
+        if money.get("event_id") != row["event_id"] or money.get("origin") not in {"text", "attachment", "media"}:
+            continue
+        number, currency = _number(money.get("amount")), money.get("currency")
+        at = money.get("occurred_at")
+        if number is None or not isinstance(currency, str) or not (3 <= len(currency) <= 4 and currency.isascii() and currency.isalpha()):
+            continue
+        if not isinstance(at, (date, datetime)):
+            continue
+        day = at.date() if isinstance(at, datetime) else at
+        key = fingerprint("event_money", row["event_id"], number, currency, money["origin"], at)
+        result.append({"key": key, "source": "event_money", "event_id": row["event_id"],
+                       "origin": money["origin"], "event_day": day.isoformat(),
+                       "amount": str(number), "currency": currency.upper()})
+    return result
+
+
+async def _search(ctx: Ctx, party: str, amount: Decimal, currency: str, day: date, *,
+                  source: str, provenance: dict | None = None) -> dict:
+    found = await deps_ledger.transactions(ctx.refs, amount=amount, currency=currency,
+                                           on_day=day, exact_counterparty=party, limit=2)
+    # Even a unique date/amount/person match does not establish the link.
+    result = _result(source, [tx_fields(item, receipt=False) for item in found])
+    if provenance:
+        result["provenance"] = provenance
+    if len(found) == 1:
+        result["rows"][0]["prior_receipt_exists"] = await deps_ledger.prior_receipt_exists(ctx.refs, found[0]["id"])
+    return result
 
 
 def _result(source: str, rows: list[dict], confirmed: str | None = None) -> dict:
@@ -93,22 +145,28 @@ async def lookup(row: dict, policy: Policy, ctx: Ctx, choice: dict) -> dict:
             found = await deps_ledger.transactions(ctx.refs, tx_id=row["tx_id"], limit=1)
             return _result(route, [tx_fields(item, receipt=True) for item in found],
                            f"tx:{row['tx_id']}" if found else None)
+        if route == "tx.candidate" and not args and row.get("operation") is not None:
+            found = await deps_ledger.transactions(ctx.refs, tx_id=row["operation"], limit=1)
+            return _result(route, [tx_fields(item, receipt=False) for item in found])
+        if route == "tx.search_fact" and set(args) == {"fact", "counterparty"}:
+            party = _literal(args["counterparty"], answer, minimum=5)
+            source = next((m for m in facts(row) if m["key"] == args["fact"]), None)
+            if not party or source is None:
+                return {"status": "invalid"}
+            return await _search(ctx, party, Decimal(source["amount"]), source["currency"],
+                                 date.fromisoformat(source["event_day"]), source=route,
+                                 provenance={"source": source["source"], "key": source["key"],
+                                             "date_kind": "event_occurrence_day"})
         if route == "tx.search" and set(args) == {"counterparty", "amount", "currency", "day"}:
             party = _literal(args["counterparty"], answer, minimum=5)
             amount, currency, day = (_literal(args[key], answer) for key in ("amount", "currency", "day"))
             if (not party or not amount or not currency or not day or not re.fullmatch(r"[A-Za-z]{3,4}", currency)
                     or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day)):
                 return {"status": "invalid"}
-            number = Decimal(amount)
-            if not number.is_finite() or not 0 < number < Decimal("1e20") or number.as_tuple().exponent < -8:
+            number = _number(amount)
+            if number is None:
                 return {"status": "invalid"}
-            found = await deps_ledger.transactions(ctx.refs, amount=number, currency=currency,
-                                                   on_day=date.fromisoformat(day), exact_counterparty=party, limit=2)
-            # Even a unique date/amount/person match does not establish the link.
-            result = _result(route, [tx_fields(item, receipt=False) for item in found])
-            if len(found) == 1:
-                result["rows"][0]["prior_receipt_exists"] = await deps_ledger.prior_receipt_exists(ctx.refs, found[0]["id"])
-            return result
+            return await _search(ctx, party, number, currency, date.fromisoformat(day), source=route)
         return {"status": "unavailable" if route is None else "invalid"}
     except (ValueError, InvalidOperation):
         return {"status": "invalid"}

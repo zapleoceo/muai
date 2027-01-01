@@ -157,6 +157,8 @@ async def question(row: dict, policy: Policy, ctx: Ctx, *, evidence: bool = Fals
         if found:
             # The same sum near the date. The link is not confirmed.
             payload["possible_transaction"] = tx_fields(found[0], receipt=False)
+    if evidence:
+        payload["evidence_facts"] = event_evidence.facts(row)
     note = f"\n{answer_rule.AGENT_NOTE}" if payload.get("agent_answer") else ""
     if row.get("terminal_question") == "answered":
         note += f"\n{_ANSWER_GUIDE}"
@@ -188,8 +190,8 @@ async def _decide(row: dict, policy: Policy, ctx: Ctx, engine: Engine, *, repair
                          {"event_id": row["event_id"]})
         raise Deferred
     if evidence:
-        await engine.put(EVENT, f"event:{row['event_id']}:{_input(row, policy)}:evidence-v1",
-                         {"event_id": row["event_id"]})
+        await engine.put(EVENT, f"event:{row['event_id']}:{event_evidence.input_key(row, policy)}:evidence-v2",
+                         {"event_id": row["event_id"], "evidence_input": event_evidence.input_key(row, policy)})
         raise Deferred
     asked = await question(row, policy, ctx)
     if isinstance(asked, list):
@@ -256,7 +258,7 @@ class Handover:
 
     @property
     def input(self) -> str:
-        return _input(self.row, self.policy)
+        return event_evidence.input_key(self.row, self.policy) if self.evidence else _input(self.row, self.policy)
 
     @property
     def repair(self) -> bool:
