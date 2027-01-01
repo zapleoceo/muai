@@ -350,7 +350,7 @@ async def test_consent_to_a_deletion_is_not_repeated(sqlite_db, engine, reason, 
 
 
 @pytest.mark.parametrize("fields", [
-    {"project": "itstep"}, {"personal": True}, {"auto_pickup": False}, {"priority": 3},
+    {"project": "itstep"}, {"auto_pickup": False}, {"priority": 3},
     {"waiting_decision_owner": "owner"}, {"depends_on": ["absent"]}, {"pending_handoff_to": "dot"},
     {"lease_until": utc_naive_now() + timedelta(hours=2)}])
 async def test_a_protected_or_held_card_is_not_read(sqlite_db, engine, fields):

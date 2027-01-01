@@ -24,7 +24,6 @@ from vera_shared.room.ci_wait import CiVerdict
 from vera_shared.room.claim_wait import claimed, wake_holder
 from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.owner_block import owner_wait
-from vera_shared.room.personal import is_personal
 from vera_shared.room.queue_checks import _deps_done
 from vera_shared.room.release_wait import release_ref
 from vera_shared.room.review_guard import review_condition
@@ -142,8 +141,7 @@ async def _busy_elsewhere(db: AsyncSession, row: Task, now: datetime) -> bool:
 
 def _event_counts(row: Task, label: Attention) -> bool:
     """An event may end the wait before its time. A question is another wait."""
-    return bool(not label.question_with and row.priority < PAUSE_PRIORITY and not is_personal(row)
-                and not is_external(row))
+    return bool(not label.question_with and row.priority < PAUSE_PRIORITY and not is_external(row))
 
 
 async def ready_for_event(db: AsyncSession, row: Task, label: Attention, now: datetime, *,

@@ -28,7 +28,7 @@ from vera_shared.office.technical_question import (
 )
 from vera_shared.redact_view import redact_view
 from vera_shared.room.owner_block import owner_wait
-from vera_shared.room.personal import is_personal, private_recipient
+from vera_shared.room.personal import private_recipient
 from vera_shared.room.questions import question_message_id
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
@@ -71,7 +71,7 @@ async def _facts(db: AsyncSession, question: Question) -> list[Message]:
 
 
 async def _accepted(db: AsyncSession, task: Task, question: Question, facts: list[Message]) -> Message | None:
-    if (is_personal(task) or jira_only(task) or owner_wait(task)
+    if (jira_only(task) or owner_wait(task)
             or not technical_route(question.question) or (await named(db, question)) - {"work"}
             or owner_decides(question.question, task.title, await whole_step(
                 db, task.room, task.task_id, task.next_action))
@@ -95,7 +95,7 @@ async def intake() -> None:
             Question.asked_by == pm_engine.PM).order_by(Question.qid))).all())
         closed = [question.qid for question, task in rows if task.status in FINAL_STATUSES]
         fresh = [(question.qid, facts[-1].id, task.priority) for question, task in rows
-                 if question.qid not in closed and not is_personal(task) and not jira_only(task)
+                 if question.qid not in closed and not jira_only(task)
                  and (facts := await _facts(db, question))]
         accepted = [(question.qid, task.fencing_token, fact.id) for question, task in rows
                     if question.qid not in closed

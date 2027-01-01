@@ -143,9 +143,12 @@ async def test_stale_fencing_does_not_withdraw(sqlite_db):
     assert await _status(qid) == "withdrawn"
 
 
-async def test_added_curator_is_refreshed_from_project_policy(sqlite_db):
+@pytest.mark.parametrize("personal", [False, True])
+async def test_added_curator_is_refreshed_from_project_policy(sqlite_db, personal):
     qid = await _question()
     async with get_session() as db:
+        task = await db.get(Task, ("main", "t"))
+        task.personal = personal
         db.add(Item(kind=personal_keepers.KIND, id=personal_keepers.IDENT,
                     body={"sessions": ["dot-monitor"]}))
     await _receipt(qid, session="dot-monitor")
