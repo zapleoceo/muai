@@ -29,6 +29,8 @@ Row = dict[str, Any]
 MAX_REFUSED = 20
 #: сколько ждать начала выкладки после слияния
 STARTS = timedelta(minutes=20)
+DRAFT = ("переведён в черновик, такой PR не выходит. Переведите его в готовые (Ready for review) "
+         "и сдайте карточку снова.")
 
 
 async def step(gh: GitHub, release: Release) -> None:
@@ -44,8 +46,12 @@ async def step(gh: GitHub, release: Release) -> None:
                 return
             await _landed(gh, release, pull)
             return
-    elif pull["state"] != "open" or pull["draft"]:
-        return  # черновик не сдан, а слитое человеком он и закрывает
+    elif pull["state"] != "open":
+        return  # слитое человеком он и закрывает
+    elif pull["draft"]:
+        for card in release.cards:
+            await cards.refuse(card, DRAFT)
+        return
     if any([await take(card) for card in release.cards if not card.ours]) or not release.ours:
         return  # карточки сменили аренду, продолжит следующий такт
     if pull["base"]["ref"] != rule.branch:
@@ -54,7 +60,7 @@ async def step(gh: GitHub, release: Release) -> None:
     elif pull["state"] != "open":
         await back(release, "закрыт без слияния.")
     elif pull["draft"] and not release.step(CI):
-        await back(release, "переведён в черновик. Сдайте его, когда он будет готов.")
+        await back(release, DRAFT)
     elif pull.get("mergeable") is False:
         await back(release, f"конфликтует с {rule.branch}, влей её и сдай снова", prefer_author=True)
     elif await ci_ready(gh, release, pull, CI) and pull.get("mergeable"):
