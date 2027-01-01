@@ -103,10 +103,10 @@ async def test_named_card_is_seen_only_by_its_session(sqlite_db):
     assert await _next(instance=panel) is None
 
 
-async def test_named_private_card_stays_private(sqlite_db, monkeypatch):
+async def test_named_personal_card_reaches_its_assignee(sqlite_db, monkeypatch):
     monkeypatch.setenv(self_pickup.ENV, "family")
     await add(sqlite_db, _card("p", "family", auto_pickup=False, responsible="Acer_Panel"))
-    assert await _next(instance=await _join("Acer_Panel")) is None
+    assert await _next(instance=await _join("Acer_Panel")) == "p"
 
 
 async def test_expired_lease_frees_the_card_without_messages(sqlite_db):

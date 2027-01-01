@@ -163,7 +163,7 @@ async def test_anything_else_gives_no_run(sqlite_db, pickup, events) -> None:  #
     {"lease_holder": "claude", "lease_until": "later"}, {"waiting_until": "later"},
     {"depends_on": ["missing"]},
 ])
-async def test_rework_lifts_only_the_review_ban(sqlite_db, pickup, held) -> None:  # noqa: F811
+async def test_rework_respects_active_holds_and_allows_personal_cards(sqlite_db, pickup, held) -> None:  # noqa: F811
     from datetime import timedelta
 
     ex, broker = await _submitted_card(sqlite_db)
@@ -174,7 +174,10 @@ async def test_rework_lifts_only_the_review_ban(sqlite_db, pickup, held) -> None
             {key: later if value == "later" else value for key, value in held.items()}))
         await s.commit()
     await ex.tick()
-    assert not broker.submitted
+    if held.get("personal"):
+        assert len(broker.submitted) == 1 and REVIEW in broker.submitted[0].prompt
+    else:
+        assert not broker.submitted
 
 
 async def test_temporary_return_keeps_the_rework_after_a_pause(sqlite_db, pickup) -> None:  # noqa: F811

@@ -41,7 +41,7 @@ def _reg(name, runtime="Room MCP"):
     ("personal", "dot", "Dev_Terra"), ("family", "dot", "Acer_Inbox"),
     ("family", "codex", "Developer"),
 ])
-async def test_shared_grant_never_makes_a_developer_private(sqlite_db, project, principal, name):
+async def test_automatic_private_routing_waits_but_an_ordinary_executor_can_claim(sqlite_db, project, principal, name):
     key = "private-test"
     instance = await register_instance(principal=principal, label=name, session=name,
                                        client_info={"executor_model": SONNET})
@@ -65,9 +65,9 @@ async def test_shared_grant_never_makes_a_developer_private(sqlite_db, project, 
         await db.commit()
     args = {"room": "main", "agent": principal, "session": name, "instance": instance["instance"],
             "lease_seconds": 120}
-    assert not await task_queue.next_task(**args, project=project, account=None)
-    with pytest.raises(tasks.TaskBusy, match="Личный контур"):
-        await tasks.claim(**args, task_id=key)
+    held = await task_queue.next_task(**args, project=project, account=None)
+    assert held["task_id"] == key and held["lease_holder"] == principal
+    assert (await tasks.claim(**args, task_id=key))["lease_holder"] == principal
 
 
 async def test_project_grant_ranks_first_without_waking_old_sessions(sqlite_db, monkeypatch):

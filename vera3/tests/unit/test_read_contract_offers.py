@@ -1,6 +1,6 @@
 """The contract of test_read_contract.py for office_wait and office_accept, through the registered tools.
 
-An offer is opaque, but a lease on a personal card or its id in an answer is already a leak."""
+Offers stay opaque; personal metadata does not block acceptance or replay of a live lease."""
 from __future__ import annotations
 
 import sys
@@ -133,24 +133,28 @@ async def test_a_card_marked_before_the_offer_goes_only_to_those_who_read_it(sql
     assert ok and again == first, again
 
 
-async def test_a_card_marked_after_the_offer_gives_no_lease(sqlite_db):
+async def test_a_card_marked_after_the_offer_can_still_be_accepted(sqlite_db):
     handle = await _setup(sqlite_db)
     assert await live.offer_due(router(), "main", CARD) == 1
     await _mark_personal(sqlite_db)
-    # The mark does not withdraw the offer: it stays until it expires and still names nothing.
     (offer,) = await _offers("claude", handle)
-    _clean_refusal(*await _accept("claude", handle, offer), "offer_lost")
-    await _no_lease(sqlite_db)
+    ok, first = await _accept("claude", handle, offer)
+    assert ok and first["task_id"] == CARD and first["title"] == world.SECRET, first
+    async with sqlite_db() as db:
+        card = await db.get(RoomTaskRow, ("main", CARD))
+        assert card.personal is True and card.lease_holder == "claude"
+        assert card.fencing_token == first["fencing_token"] == 1
 
 
-async def test_a_repeated_accept_tells_nothing_of_a_card_marked_since(sqlite_db):
+async def test_a_repeated_accept_keeps_the_lease_when_the_mark_changes(sqlite_db):
     handle = await _setup(sqlite_db)
     assert await live.offer_due(router(), "main", CARD) == 1
     (offer,) = await _offers("claude", handle)
     ok, first = await _accept("claude", handle, offer)
     assert ok, first
     await _mark_personal(sqlite_db)
-    _clean_refusal(*await _accept("claude", handle, offer), "offer_lost")
+    ok, again = await _accept("claude", handle, offer)
+    assert ok and again == {**first, "title": world.SECRET}, again
 
 
 async def test_a_revoked_or_foreign_instance_accepts_nothing(sqlite_db):

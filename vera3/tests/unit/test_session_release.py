@@ -155,7 +155,7 @@ def test_no_mcp_tool_or_pult_operation_frees_a_name():
 
 
 @pytest.mark.asyncio
-async def test_private_rights_follow_the_new_registration_of_dot(sqlite_db):
+async def test_registration_revokes_the_old_handle_without_a_personal_lease_filter(sqlite_db):
     old = await _dot()
     await session_release.free_session(_ref(old))
     fresh = await _dot()
@@ -171,7 +171,7 @@ async def test_private_rights_follow_the_new_registration_of_dot(sqlite_db):
     async with sqlite_db() as db:
         row = await db.get(RoomTaskRow, ("main", "private"))
         ident = await resolve_instance(db, "codex", other["instance"])
-        assert await pm_lease_refusal.refusal(db, row, utc_naive_now(), "codex", "DOT", ident)
+        assert await pm_lease_refusal.refusal(db, row, utc_naive_now(), "codex", "DOT", ident) is None
 
 
 def test_refusals_tell_a_locked_out_session_to_ask_the_owner():

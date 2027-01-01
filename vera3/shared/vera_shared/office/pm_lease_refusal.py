@@ -14,26 +14,12 @@ from vera_shared.office import (
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room import release_queue
-from vera_shared.room.personal import is_personal, private_recipient
 
 
 def waiting(private: bool = False) -> str:
     need = ("Личные и семейные карточки берут только Дуэт и DOT. Нужна их свободная сессия, которая слушает Room."
             if private else "Нужен свободный зарегистрированный исполнитель.")
     return f"{need} Подбор повторится автоматически."
-
-
-async def private_refusal(db, task, agent, session, identity) -> str | None:
-    """Who may hold a personal card, or be told about it."""
-    if not is_personal(task) or task.room != office_room():
-        return None
-    # The account is shared, so the session name comes from the verified instance, not from the request.
-    inst = await db.get(Instance, identity.instance_id) if identity else None
-    label = ((inst.client_info or {}).get("session") if inst and inst.principal == agent
-             and inst.epoch == identity.epoch and session in (None, (inst.client_info or {}).get("session")) else None)
-    if private_recipient(agent, label):
-        return None
-    return "Личный контур: такие карточки берут только Дуэт и DOT."
 
 
 async def refusal(db, task, now, agent, session, identity, *, chosen: bool = False,
@@ -54,8 +40,6 @@ async def refusal(db, task, now, agent, session, identity, *, chosen: bool = Fal
         return "common_pool_closed: " + common_pool.DEVICE
     if task.room == office_room() and await pm_access.server_barred(db, task.project, agent, ident, now):
         return "project_access_required: серверный исполнитель работает только в проектах, которые ему настроены."
-    if private := await private_refusal(db, task, agent, session, identity):
-        return private
     machine = await device_route.requested_machine(db, task)
     if machine and is_self_pickup(task.project):
         # Nobody hands the card out, so there is no binding. The registered computer decides.

@@ -512,7 +512,7 @@ async def test_return_after_pin_cleanup_uses_the_normal_pickup_gates(sqlite_db, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model", [None, SOL])
-async def test_dot_takes_a_personal_card_with_or_without_a_declared_model(sqlite_db, model):
+async def test_private_routing_and_pull_are_separate_with_or_without_a_declared_model(sqlite_db, model):
     dot = await _live(sqlite_db, "DOT", model)
     other = await _live(sqlite_db, "Strong", None, provider="openai")
     card, brief = _card("own", personal=True)
@@ -523,7 +523,7 @@ async def test_dot_takes_a_personal_card_with_or_without_a_declared_model(sqlite
         assert list(await selection.pm_routes(db, now, "personal", "x", private=True, skip_task="own")) == ["DOT"]
         idents = tuple(who[0].split("~")[0] for who in (other, dot))
         assert await pm_executor_selection.eligible(db, task, now, idents) == idents[1:]
-    assert await _taken(sqlite_db, other) is None and await _taken(sqlite_db, dot) == "own"
+    assert await _taken(sqlite_db, other) == "own" and await _taken(sqlite_db, dot) is None
 
 
 def test_the_reason_names_the_model_and_not_the_session():
