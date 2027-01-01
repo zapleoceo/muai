@@ -29,7 +29,7 @@ pytestmark = pytest.mark.asyncio
 SPEC = {"project": "vera", "slug": "cloudflare", "url": URL, "auth_kind": "oauth"}
 
 
-async def test_meta_ads_oauth_requests_only_read_permissions():
+async def test_meta_ads_oauth_requests_every_known_permission_on_offer():
     resource = "https://mcp.facebook.com/ads"
     issuer = "https://www.facebook.com/ads"
     registration = "https://mcp.facebook.com/.well-known/register/ads"
@@ -45,12 +45,13 @@ async def test_meta_ads_oauth_requests_only_read_permissions():
                     "registration_endpoint": registration, "token_endpoint_auth_methods_supported": ["none"],
                     "code_challenge_methods_supported": ["S256"],
                     "grant_types_supported": ["authorization_code"],
-                    "scopes_supported": ["ads_management", "ads_read", "business_management", "ads_mcp_management"],
+                    "scopes_supported": ["ads_management", "ads_read", "business_management", "ads_mcp_management",
+                                         "unknown_scope"],
                 })
             case url if url == registration:
                 assert request.method == "POST"
                 form = json.loads(request.content)
-                assert form["scope"] == "ads_mcp_management ads_read"
+                assert form["scope"] == "ads_mcp_management ads_read ads_management business_management"
                 assert form["grant_types"] == ["authorization_code"]
                 assert form["response_types"] == ["code"]
                 assert form["token_endpoint_auth_method"] == "none"
@@ -62,7 +63,7 @@ async def test_meta_ads_oauth_requests_only_read_permissions():
         server = await oauth.discover(http, resource)
         client = await oauth.register_client(http, server, "https://vera.example/callback")
     params = httpx.URL(oauth.authorize_url(server, client, "state", "verifier")).params
-    assert params["scope"] == "ads_mcp_management ads_read"
+    assert params["scope"] == "ads_mcp_management ads_read ads_management business_management"
     assert params["resource"] == resource
     assert params["code_challenge_method"] == "S256"
     assert client["method"] == "none" and client["secret"] == ""
@@ -116,8 +117,9 @@ async def _row() -> HubUpstreamRow:
 @pytest.mark.parametrize(("saved_scope", "returned_scope", "allowed"), [
     ("ads_mcp_management ads_read", None, True),
     ("ads_mcp_management ads_read", "ads_read", True),
-    ("ads_mcp_management ads_read", "ads_mcp_management ads_read ads_management", False),
-    ("ads_mcp_management ads_read ads_management", None, False),
+    ("ads_mcp_management ads_read", "ads_mcp_management ads_read ads_management public_profile", True),
+    ("ads_mcp_management ads_read", "ads_mcp_management ads_read unknown_scope", False),
+    ("ads_mcp_management ads_read unknown_scope", None, False),
 ])
 async def test_meta_refresh_declines_extra_scopes_without_replacing_the_grant(fake, saved_scope, returned_scope, allowed):
     url = oauth.META_ADS_URL
@@ -148,8 +150,8 @@ async def test_meta_refresh_declines_extra_scopes_without_replacing_the_grant(fa
 
 
 @pytest.mark.parametrize(("scope", "expired", "allowed"), [
-    ("ads_mcp_management ads_read ads_management", False, False),
-    ("ads_mcp_management ads_read ads_management", True, False),
+    ("ads_mcp_management ads_read unknown_scope", False, False),
+    ("ads_mcp_management ads_read unknown_scope", True, False),
     ("ads_read unknown_scope", False, False),
     (None, False, False),
     ("ads_mcp_management ads_read", False, True),
@@ -171,7 +173,7 @@ async def test_meta_runtime_never_sends_unverified_access(fake, scope, expired, 
     async def respond(request: httpx.Request) -> httpx.Response:
         if str(request.url) == endpoint:
             refresh.append(request)
-            return httpx.Response(200, json=fake.issue() | {"scope": "ads_management"})
+            return httpx.Response(200, json=fake.issue() | {"scope": "unknown_scope"})
         assert str(request.url) == url and request.headers["authorization"] == "Bearer " + grant["access"]
         return await fake.mcp(request)
 
@@ -396,7 +398,7 @@ async def test_registration_refusal_has_safe_stage_and_status(issuer, status, co
 async def test_meta_target_query_still_rejects_an_old_overbroad_grant(fake):
     url = oauth.META_ADS_URL + "?client=synthetic"
     uid = await save_upstream(UpstreamSpec(**(SPEC | {"url": url})))
-    grant = fake.grant(resource=oauth.META_ADS_URL, scope="ads_management",
+    grant = fake.grant(resource=oauth.META_ADS_URL, scope="ads_management unknown_scope",
                        renew_at=int(time.time()) + 3600)
     assert await save_grant(uid, url, grant)
 

@@ -24,7 +24,11 @@ _REGISTRATION_GRANTS = ("authorization_code", "refresh_token")
 _TEMPORARY = {"temporarily_unavailable", "server_error", "slow_down"}
 META_ADS_URL = "https://mcp.facebook.com/ads"
 META_ADS_ISSUER = "https://www.facebook.com/ads"
+#: без них входа нет; остальные права просим, если сервер Meta их объявил
 META_ADS_READ_SCOPES = ("ads_mcp_management", "ads_read")
+META_ADS_SCOPES = (*META_ADS_READ_SCOPES, "ads_management", "business_management", "catalog_management",
+                   "pages_show_list", "pages_manage_ads", "instagram_basic",
+                   "facebook_branded_content_ads_brand", "instagram_branded_content_ads_brand")
 _META_ADS_AUTHORIZE = re.compile(r"https://www\.facebook\.com/v[0-9]+\.[0-9]+/dialog/oauth")
 _META_ADS_TOKEN = re.compile(r"https://graph\.facebook\.com/v[0-9]+\.[0-9]+/oauth/access_token")
 
@@ -130,7 +134,7 @@ async def discover(http: httpx.AsyncClient, url: str, *, meta_public: bool = Fal
     if meta_ads:
         if not set(META_ADS_READ_SCOPES).issubset(scopes):
             raise OAuthError("unsupported")
-        scopes = META_ADS_READ_SCOPES
+        scopes = tuple(scope for scope in META_ADS_SCOPES if scope in scopes)
     return AuthServer(
         issuer=meta["issuer"], authorization_endpoint=_https(meta.get("authorization_endpoint")),
         token_endpoint=_https(meta.get("token_endpoint")),
@@ -156,8 +160,10 @@ def is_meta_ads(url: str) -> bool:
     return url in (META_ADS_URL, META_ADS_URL + "/")
 
 
-def meta_read_scope(scope: object) -> bool:
-    return isinstance(scope, str) and bool(granted := set(scope.split())) and granted.issubset(META_ADS_READ_SCOPES)
+def meta_scope(scope: object) -> bool:
+    """Meta выдала только известные права; public_profile она добавляет к любому входу сама."""
+    return (isinstance(scope, str) and bool(granted := set(scope.split()) - {"public_profile"})
+            and granted.issubset(META_ADS_SCOPES))
 
 
 def meta_public_client(server: AuthServer, app_id: str, redirect_uri: str) -> dict[str, Any]:
@@ -260,7 +266,7 @@ def _granted(body: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     scope = body.get("scope") or old.get("scope", "")
     if is_meta_ads(old["resource"]):
         scope = body.get("scope", old.get("scope"))
-        if not meta_read_scope(scope):
+        if not meta_scope(scope):
             raise OAuthError("scope", stage="token")
     return {**old, "access": body["access_token"],
             "refresh": body.get("refresh_token") or old.get("refresh", ""),
