@@ -39,9 +39,9 @@ from vera_shared.office.technical_question import protected_decision
 from vera_shared.room import messages, owner_actions, questions, task_queue, tasks
 from vera_shared.timeutil import utc_naive_now
 
-LOGIN = ("Иного способа не нужно. Это ответ о способе, не утверждение, что вход уже состоялся. "
+LOGIN = ("Способ уже определён и реализован: отдельный коннектор, владельцу передана ровно кнопка подтверждения. Иного способа не нужно. Это ответ о способе, не утверждение, что вход уже состоялся. "
          "Карточку не выдавать повторно. Ждать реальный факт входа, DOT сообщит.")
-RECEIPT = ("DOT самостоятельно проверяет реальный результат после естественного прохода. Не запускать агента повторно ради "
+RECEIPT = ("Да, это уже входит в прямое поручение и не требует ещё одного ответа. DOT самостоятельно проверяет реальный результат после естественного прохода. Не запускать агента повторно ради "
            "статуса. Карточку не закрывать автоматически до подтверждённого факта.")
 PASS_OR_RUN = ("Выпуск подтверждён, но карточку закрыть нельзя: приватная проверка ещё не дала результата. "
                "Какой способ выбрать: ждать следующего дневного прохода или запускать приватную проверку вне расписания?")
@@ -57,6 +57,12 @@ PICK = {"room": "main", "agent": "codex", "project": None, "lease_seconds": 60, 
     ("Wait for the nightly pass.", False, True),
     ("Ждать не нужно, вход уже есть.", False, False), ("Не ждать.", False, False),
     ("Дождись входа, DOT сообщит.", False, True), ("Подождать до завтра.", False, True),
+    ("Ждать входа. Сводку отправь владельцу.", False, False), ("Жди входа, а отчёт напиши сам.", False, False),
+    ("Карточку не выдавать, назначь Claude.", False, False), ("Ждать поздно: код уже слит.", False, False),
+    ("Ждём от тебя список файлов.", False, False), ("Wait for the page to load.", False, False),
+    ("Ждать входа, собери отчёт.", False, False), ("Ждать входа. Метод А.", False, False),
+    ("Ждать входа бессмысленно.", False, False), ("Ждать больше никого. Доступ выдан.", False, False),
+    ("Wait for login, meanwhile write docs.", False, False), ("Ждать входа, документацию дополни.", False, False),
     ("Ждать не будем, берите вариант Б.", False, False), ("Ждать нет смысла, публикуй.", False, False),
     ("Ждать нельзя.", False, False), ("Теперь ждать не придётся: доступ есть.", False, False),
     ("Дождитесь зелёного CI, слейте PR и закройте карточку.", False, False), ("Wait for CI, merge it.", False, False),
@@ -88,6 +94,11 @@ def test_a_ban_in_the_card_does_not_make_a_choice_the_owners(ban):
     "Пока мы не удалим базу, место не освободится.", "Запрещено удалять базу кроме тестовой: её удалить.",
     "Не выдавать права всем, выдать только подрядчику.", "Варианты: 1) не удалять базу 2) удалить.",
     "Never delete the table unless the owner approves.", "Не предоставлен доступ подрядчику.", "Not granted access to repo.",
+    "Не выдавать права самостоятельно, нужно согласие Димы.", "Не удалять базу самостоятельно. Решает владелец.",
+    "Доступ не выдавать. Выдать его после согласия Димы.", "Do not grant access yourself. The owner does it.",
+    "Не удалять базу (владелец разрешил удалить).", "Не удалять базу прод, стенд удалить.",
+    "Не открывать доступ всему миру, открыть одному IP.", "Запрещено удалять базу в рабочие часы.",
+    "Не удалять базу. Решает владелец.", "Это не повод расширять права. Расширить их после согласия Димы.",
     "Не удалять базу нельзя.", "А. не удалять базу. Б. удалить."])
 def test_a_real_step_in_the_card_still_goes_to_the_owner(step):
     assert owner_decides("Какой вариант выбрать?", "Отчёт", step)
@@ -276,6 +287,18 @@ async def test_a_curator_closes_the_work_choice_with_done(sqlite_db, engine):  #
     assert (await _questions())[0].status == "acked" and row.waiting_reason.startswith(event_wait.MARK)
     await _passes()  # the reply itself is not the news about the event
     assert (await _row()).status == "blocked"
+
+
+@pytest.mark.asyncio
+async def test_a_reply_of_the_curator_finds_the_card_itself(sqlite_db, engine):  # noqa: F811
+    await _answer(await _asked(), LOGIN)
+    request = f"pm-event-{(await _waits())[0].id}"
+    await room_tools.room_post("Вход подтверждён, карточка ещё не закрыта.", ctx("dot"), status="done", in_reply_to=request)
+    await free_ready_cards(utc_naive_now())
+    assert (await _row()).status == "blocked"  # the account of DOT without a verified session
+    await room_tools.room_post("Вход подтверждён, карточка ещё не закрыта.", ctx("claude-duet"), status="done", in_reply_to=request)
+    await free_ready_cards(utc_naive_now())
+    assert (await _row()).status == "open"
 
 
 @pytest.mark.asyncio

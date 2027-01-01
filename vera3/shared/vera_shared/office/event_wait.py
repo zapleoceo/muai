@@ -31,36 +31,48 @@ CHECK_EVERY = timedelta(days=1)
 SILENT = 3
 GIST = 400
 _URL = re.compile(r"https?://\S+")
-_SENTENCE = re.compile(r"[.!?;\n]+")
-_CLAUSE = re.compile(r"[,:]|\s[—–-]\s")
+_CLAUSE = re.compile(r"[.!?;\n,:]+|\s[—–-]\s")
 _VERB = (r"(?:подождать|ждать|жд[её]м|жди(?:те)?|подожди(?:те)?|дождаться|дожд[её]мся|дождись|дождитесь|ожидать|ожидаем|"
-         r"пусть жд[её]т|wait for|keep waiting)")
-_WAIT = re.compile(rf"\W*(?:(?:и|а|просто|пока|теперь|нужно|надо)\s+)*{_VERB}\b(?P<what>.*)", re.I | re.S)
-_NO_HANDOUT = re.compile(r"\bкарточк\w+ (?:\w+ )?не (?:выдавать|раздавать|возвращать в (?:общую )?очередь)\b", re.I)
-#: «Ждать не будем», «ждать нет смысла», a wait inside a program and a check of the executor's own pull request.
-_NOT_EVENT = re.compile(r"\b(?:не|нет|нельзя|незачем|хватит|no|not|ci|pr|секунд\w*|минут\w*|сборк\w*|тест\w*|seconds?|minutes?)\b", re.I)
-#: The answer also names work or a choice. Wide on purpose: any other order means that an executor is needed.
+         r"пусть жд[её]т|wait for|keep waiting for)")
+_EVENT = (r"(?:вход\w*|проход\w*|факт\w*|событи\w*|сообщени\w*|проверк\w*|подтверждени\w*|результат\w*|завтра|"
+          r"login|pass|event|confirmation|result)")
+#: The verb, adjectives, the event and whose it is. «Ждать бессмысленно», «ждём от тебя файлы» are something else.
+_WAIT = re.compile(
+    rf"(?:(?:и|а|просто|пока|теперь|нужно|надо) )*{_VERB} (?:до )?(?:(?:\w+(?:ого|его|ую|юю|ой|ей|ый|ий|ое|ее|ых|их)|the|nightly|daily) ){{0,3}}"
+    rf"{_EVENT}(?: (?:{_EVENT}|dot|дуэта|claude-duet|codex-cloud|владельца|димы|дмитрия|от|в|на|chatgpt|хаб|проде))*", re.I)
+_KEEP = re.compile(r"карточк\w+ (?:пока )?не (?:выдавать|раздавать)(?: (?:повторно|исполнителю|никому))?", re.I)
+_CURATOR = r"(?:dot|дуэт|claude-duet|pm)(?: (?:сам|самостоятельно))?"
+#: What may stand beside the order to wait and gives nobody any work.
+_NEUTRAL = re.compile(
+    rf"да|пока|{_CURATOR} (?:сообщит|напишет|(?:проверит|проверяет|подтвердит)(?: (?:это|вход|событие|результат))?)|"
+    r"карточк\w+ (?:пока )?не закрывать|исполнителю(?: карточки)? (?:вход )?не выполнять|не закрывать", re.I)
+#: Any other order in a long answer means that an executor is needed.
 _WORK = re.compile(
     rf"(?<!не )\b(?!{_VERB}\b)(?:\w{{2,}}(?:ать|ять|ить|еть|уть|ыть|оть|йти|ести)(?:ся)?|\w+(?:йте|ите|ьте)(?:сь)?|\w+[ауя]й|"
-    r"вар[иі]ант\w*|выбира\w+|бер[иу]|возьми|проверь|добавь|исправь|поставь|оставь|убери|замени|выложи|слей|закрой|открой|"
-    r"запусти|спроси|сообщи|выпусти|почини|готовь|потом|затем|после этого|"
-    r"then|merge|continue|deploy|fix|use|add|check|run|close|open|publish|release|make|do|replace|set|send|start)\b", re.I)
-#: On a card whose code is released «не закрывать до подтверждённого факта» leaves nothing to do but wait.
+    r"вар[иі]ант\w*|метод|выбира\w+|бер[иу]|возьми|проверь|добавь|исправь|поставь|оставь|убери|замени|выложи|слей|закрой|открой|"
+    r"запусти|спроси|сообщи|выпусти|почини|готовь|отправь|напиши|назначь|собери|обнови|пришли|поправь|подготовь|потом|затем|"
+    r"после этого|then|meanwhile|merge|continue|deploy|fix|use|add|check|run|close|open|publish|release|make|do|replace|set|send|"
+    r"start|write)\b", re.I)
+#: On a card whose code is released: a curator checks it, and it stays open until the fact.
+_CHECKS = re.compile(rf"\b{_CURATOR} (?:проверяет|проверит|сообщит)\b", re.I)
 _HOLD_OPEN = re.compile(r"\bне закрывать\b[^.!?\n]{0,60}\bдо\b[^.!?\n]{0,40}\b(?:факт|событи|результат|подтвержд|итог)", re.I)
 _REQUEST = "pm-event-"
-_NOT_YET = re.compile(r"\b(?:ещё|еще|пока|so far) не|\bне (?:состоял|наступил|подтвержд)|\bnot yet\b", re.I)
+_NOT_YET = re.compile(r"\b(?:вход|событи|факт|результат|проход|проверк|подтвержден)\w* (?:(?:ещ[её]|пока) )?(?:нет|не)\b|"
+                      r"\bне (?:состоял|наступил|произош|подтвержд[её]н)|\bnot yet\b", re.I)
 
 
 def says_wait(text: str | None, *, released: bool = False) -> bool:
-    """The answer only asks to wait. In doubt it does not: then the card goes to an executor, as before."""
-    text = text or ""
-    if _WORK.search(text):
-        return False
-    clauses = [part for sentence in _SENTENCE.split(text) for part in _CLAUSE.split(sentence)]
-    waits = [found for part in clauses if (found := _WAIT.fullmatch(part))]
-    if any(_NOT_EVENT.search(found["what"]) for found in waits):
-        return False
-    return bool(waits or _NO_HANDOUT.search(text) or released and _HOLD_OPEN.search(text))
+    """The answer only asks to wait. In doubt it does not: then the card goes to an executor, as before.
+
+    Either every clause is a known one, or the answer explains at length but forbids handing the card out (on a released
+    card: closing it before the fact that a curator checks) and names no work."""
+    clauses = [" ".join(part.split()) for part in _CLAUSE.split(text or "") if part.strip()]
+    waits = any(_WAIT.fullmatch(part) for part in clauses)
+    if waits and all(any(known.fullmatch(part) for known in (_WAIT, _KEEP, _NEUTRAL)) for part in clauses):
+        return True
+    explicit = (waits and any(_KEEP.fullmatch(part) for part in clauses)
+                or released and _HOLD_OPEN.search(text or "") and _CHECKS.search(text or ""))
+    return bool(explicit) and not _WORK.search(text or "")
 
 
 def is_request(message_id: str | None) -> bool:

@@ -118,6 +118,8 @@ async def room_post(
         sender = await caller_session(me, instance)
     settle, qid = None, pm_engine.question_of(reply_id)
     card = await agent_answer.card_of(_room(room), qid) if qid else None
+    if event_wait.is_request(reply_id):  # a curator may leave the card out, as in a reply about a question
+        card = (await messages.find_message(_room(room), reply_id) or {}).get("task_id")
     curator = private_recipient(me, sender)
     seat = {"session": sender or "", "instance": (instance or "").partition(SEPARATOR)[0]}
 
