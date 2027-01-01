@@ -14,7 +14,7 @@ from vera_shared import flags
 from vera_shared.finance import bybit_history, repo
 from vera_shared.finance.repo import SyncPosition, SyncResult
 
-from dashboard.console.finance import bybit, bybit_guard, bybit_ops
+from dashboard.console.finance import bybit, bybit_guard, bybit_ops, bybit_pay
 from dashboard.console.finance.bybit_ops import Parser
 
 log = logging.getLogger(__name__)
@@ -43,6 +43,7 @@ class Endpoint:
     paging: str = "cursor"
     params: dict[str, int | str] = field(default_factory=dict)
     filters: tuple[str, ...] = ()  # coin parameters: the only way to cut a list without dates into short ones
+    seconds: bool = False  # Funding history uses Unix seconds, not V5 millisecond windows
 
 
 ENDPOINTS = (
@@ -57,6 +58,8 @@ ENDPOINTS = (
              "Assets: Read", span=29 * DAY, params={"withdrawType": 2}),
     Endpoint("transfer", "/v5/asset/transfer/query-inter-transfer-list", "list", bybit_ops.transfer,
              "Assets: Read"),
+    Endpoint("funding_pay", "/v5/asset/fundinghistory", "list", bybit_pay.parse,
+             "Assets: Read", limit=100, seconds=True),
     Endpoint("convert", "/v5/asset/exchange/query-convert-history", "list", bybit_ops.convert,
              "Assets: Read", span=None, limit=100, paging="index"),
     Endpoint("exchange", "/v5/asset/exchange/order-record", "orderBody", bybit_ops.convert,
@@ -78,7 +81,10 @@ async def _request(reader: object, scope: str, spec: Endpoint, params: dict[str,
 def _params(spec: Endpoint, window: dict[str, Any]) -> dict[str, int | str]:
     params: dict[str, int | str] = {**spec.params, "limit": spec.limit}
     if spec.span is not None:
-        params.update(startTime=window["start"], endTime=window["end"])
+        if spec.seconds:
+            params.update(createTimeFrom=str(window["start"] // 1000), createTimeTo=str(window["end"] // 1000))
+        else:
+            params.update(startTime=window["start"], endTime=window["end"])
     if window["token"]:
         params["index" if spec.paging == "index" else "cursor"] = window["token"]
     if part := window.get("filter"):
@@ -89,7 +95,7 @@ def _params(spec: Endpoint, window: dict[str, Any]) -> dict[str, int | str]:
 def _next_token(spec: Endpoint, window: dict[str, Any], data: dict, rows: int) -> int | str | None:
     if spec.paging == "index":
         return window["token"] + 1 if rows >= spec.limit else None
-    return str(data.get("nextPageCursor") or "") or None if rows else None
+    return (str(data.get("nextPageCursor") or "") or None) if rows or spec.seconds else None
 
 
 def _open(spec: Endpoint, cursor: int | None, now_ms: int) -> dict[str, Any]:
@@ -144,6 +150,8 @@ async def _pages(reader: object, scope: str, account: int, spec: Endpoint,
         window = position.resume or {}
         try:
             data = await _request(reader, scope, spec, _params(spec, window))
+            if spec.seconds and not isinstance(data.get(spec.list_key), list):
+                raise ValueError("funding history list unavailable")
             rows = data.get(spec.list_key) or []
             token = _next_token(spec, window, data, len(rows))
             if token and token == window["token"]:
@@ -156,7 +164,7 @@ async def _pages(reader: object, scope: str, account: int, spec: Endpoint,
             if window["token"] not in ("", 1):
                 await _save(scope, spec, _refused(spec, position, window, exc.code))
             raise
-        imported += await repo.upsert_operations(account, [spec.parse(row) for row in rows])
+        imported += await repo.upsert_operations(account, [op for row in rows if (op := spec.parse(row)) is not None])
         if token is None:
             return imported, await _save(scope, spec, _closed(spec, position, window))
         position = await _save(scope, spec, replace(position, resume={**window, "token": token}))
@@ -170,10 +178,11 @@ async def _newest(reader: object, scope: str, account: int, spec: Endpoint, posi
     imported, window = 0, _open(spec, None, now_ms)
     for _ in range(MAX_PAGES):
         data = await _request(reader, scope, spec, _params(spec, window))
-        ops = [spec.parse(row) for row in data.get(spec.list_key) or []]
+        rows = data.get(spec.list_key) or []
+        ops = [op for row in rows if (op := spec.parse(row)) is not None]
         news = len(ops) - await bybit_history.stored([op.external_hash for op in ops])
         imported += await repo.upsert_operations(account, ops)
-        token = _next_token(spec, window, data, len(ops))
+        token = _next_token(spec, window, data, len(rows))
         if token is None:  # the whole list in one go: the end is seen, the gap is closed
             return imported, await _save(scope, spec, _closed(spec, position, window))
         if not news or token == window["token"]:

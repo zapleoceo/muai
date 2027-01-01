@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request
@@ -14,6 +15,7 @@ from dashboard.console.finance import (
     balances,
     budget_agent,
     bybit_ledger,
+    bybit_pay,
     bybit_setup,
     bybit_sync,
     calendar_api,
@@ -50,7 +52,7 @@ router.include_router(accounts_api.router)
 router.include_router(obligations_api.router)
 router.include_router(financier_api.router)
 Month = Annotated[str, Query(pattern=r"^(?:[0-9]{4}-[0-9]{2})?$")]
-Key = Annotated[str, Path(pattern=r"^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|bybit-[0-9a-f]{32}|evt-[1-9][0-9]{0,17}-[0-9]{1,9})$")]
+Key = Annotated[str, Path(pattern=r"^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|bybit-[0-9a-f]{32}|pay-[0-9a-f]{64}|evt-[1-9][0-9]{0,17}-[0-9]{1,9})$")]
 
 
 @router.get("")
@@ -185,6 +187,14 @@ async def _validate_candidate(record: ledger.Record, candidate: dict, rows: list
         raise HTTPException(409, "Эта операция уже обработана. Обновите очередь")
     if record.archived:
         return
+    if candidate.get("source") == bybit_pay.CHANNEL:
+        # Funding evidence proves a debit, not a final Pay order. Only explicit
+        # owner review may make a separate journal record, with source facts intact.
+        if (record.day.isoformat() != candidate["day"] or record.currency != candidate["currency"]
+                or record.amount != Decimal(candidate["amount"]) or record.kind not in ("expense", "transfer")
+                or not {"payer", "account_owner"}.issubset(record.model_fields_set)
+                or record.payer != "self" or record.account_owner != "self" or not record.account):
+            raise HTTPException(422, "Сверьте успешный Bybit Pay и подтвердите собственный счёт, дату и сумму списания")
     if await same_purchase.for_evidence(rows, [candidate]):
         raise HTTPException(409, "Платёж уже учтён. Уведомление добавлено к его доказательствам")
     if candidate["classification"] in ("declined", "hold"):
@@ -200,7 +210,7 @@ async def save(key: Key, record: ledger.Record) -> dict:
         if (old["rev"] if old else 0) != record.rev:
             raise HTTPException(409, "Запись изменилась. Обновите страницу")
         original = old or {}
-        proposal = key.startswith(("evt-", "bybit-"))
+        proposal = key.startswith(("evt-", "bybit-", bybit_pay.KEY))
         if proposal and (not old or old.get("reopened")):
             candidate = await bybit_sync.proposal(key)
             if not candidate:

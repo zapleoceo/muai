@@ -9,7 +9,7 @@ from vera_shared.finance.repo import Operation
 
 from dashboard.console.studio_team import state as st
 
-Parser = Callable[[dict], Operation]
+Parser = Callable[[dict], Operation | None]
 
 
 def _moment(value: object) -> datetime:
