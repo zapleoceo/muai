@@ -195,10 +195,10 @@ async def test_meta_app_id_reconnect_skips_registration_and_fences_previous_call
             "token_endpoint": "https://graph.facebook.com/v27.0/oauth/access_token",
             "grant_types_supported": ["authorization_code"],
             "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"],
-            "scopes_supported": [*oauth.META_ADS_READ_SCOPES, "ads_management"],
+            "scopes_supported": [*oauth.META_ADS_SCOPES, "unknown_scope"],
             "code_challenge_methods_supported": ["S256"]}
     fake.issuer = oauth.META_ADS_ISSUER
-    fake.granted = " ".join(oauth.META_ADS_READ_SCOPES)
+    fake.granted = " ".join(oauth.META_ADS_SCOPES)
 
     async def respond(request):
         if request.url.path == "/.well-known/oauth-protected-resource/ads":
@@ -229,7 +229,7 @@ async def test_meta_app_id_reconnect_skips_registration_and_fences_previous_call
         assert (await owner.post(START, json={"id": 1})).status_code == 422  # no app ID and no DCR
         first = await owner.post(START, json={"id": 1, "meta_app_id": "12345"})
         asked = httpx.URL(first.json()["url"]).params
-        assert asked["client_id"] == "12345" and asked["scope"].split() == list(oauth.META_ADS_READ_SCOPES)
+        assert asked["client_id"] == "12345" and asked["scope"].split() == list(oauth.META_ADS_SCOPES)
         assert asked["redirect_uri"] == "https://my.example/api/vera/hub/oauth/callback"
 
         rerun = await _begin(owner)
@@ -244,14 +244,14 @@ async def test_meta_app_id_reconnect_skips_registration_and_fences_previous_call
             saved = await _secret()
             grant = open_grant(saved)
             assert grant["client"]["id"] == "67890"
-            assert grant["scope"].split() == list(oauth.META_ADS_READ_SCOPES)
+            assert grant["scope"].split() == list(oauth.META_ADS_SCOPES)
         finally:
             finish_first.set()
             old = await stalled
         assert old.status_code == 409 and await _secret() == saved
         assert httpx.URL(await _begin(owner)).params["client_id"] == "67890"
 
-        fake.granted += " ads_management"
+        fake.granted += " unknown_scope"
         too_broad = await owner.get(BACK, params=fake.approve(await _begin(owner)))
         assert too_broad.status_code == 422 and await _secret() == saved
 

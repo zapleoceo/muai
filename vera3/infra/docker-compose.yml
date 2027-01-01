@@ -60,6 +60,8 @@ x-office-env: &office-env
   OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
   # projects whose executors take cards themselves; an empty value returns the old hand-out
   OFFICE_SELF_PICKUP: ${OFFICE_SELF_PICKUP-muai,academy}
+  # cards the cloud takes first at the same time (docs/office-cloud-pickup.md); 0 keeps the server first
+  OFFICE_CLOUD_SLOTS: "${OFFICE_CLOUD_SLOTS:-0}"
   OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
   OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
   # related ready cards are offered together (docs/office-batches.md): off | shadow | on
