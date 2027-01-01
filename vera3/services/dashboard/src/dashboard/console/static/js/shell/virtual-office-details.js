@@ -81,11 +81,17 @@ const underFace = (person, word) => h("span", {class:"vo-under"},
   h("span", {class:"vo-tasks"}, ...loadDots(person.cards)));
 
 /** Матрица обозначает семейство модели, а не отдельную сессию или выдуманное присутствие. */
-function developerFace(model, id, active) {
-  const maker=familyOf(model)?.maker ?? "none";
+export function personPortrait(person, surface) {
+  const model = person.model?.trim() ?? "";
+  const family = familyOf(model)?.maker;
+  const openCode = /\b(?:open[- ]?code|kimi)\b/i.test(model) ||
+    /\bopen[- ]?code\b/i.test(person.runtime ?? "") || /\bopen[- ]?code\b/i.test(person.actor?.agent ?? "");
+  const maker = !model || /^unknown$/i.test(model) ? "none" :
+    family ?? (/claude/i.test(model) ? "claude" : openCode ? "opencode" : "other");
+  const id = surface + ":" + person.id;
   const shape="M24 3a9 9 0 1 1 0 18 9 9 0 1 1 0-18Z M15 24Q24 20 33 24L39 45 33 48 30 36 30 57 34 79 26 79 24 61 22 79 14 79 18 57 18 36 15 48 9 45Z";
   const clip="vo-matrix-"+Array.from(id).reduce((n,c)=>(Math.imul(n,31)+c.codePointAt(0))>>>0,0).toString(36);
-  const glyphs=maker==="none"||!active?[]:Array.from({length:8},(_,x)=>Array.from({length:15},(_,y)=>
+  const glyphs=maker==="none"?[]:Array.from({length:8},(_,x)=>Array.from({length:15},(_,y)=>
     svg("text",{x:3+x*6,y:5+y*6,class:"vo-matrix-dot","data-stream":x%3},(x+y)%3===0?"1":"0"))).flat();
   return h("span",{class:"portrait vo-developer","data-maker":maker,"aria-hidden":"true"},
     svg("svg",{viewBox:"0 0 48 82",class:"vo-figure"},svg("path",{d:shape,class:"vo-figure-base"}),
@@ -99,8 +105,8 @@ export function desk(person, {open, openTask, routes, selected, now, nameOf}) {
   return h("li", {"data-key":person.id, "data-seat":seatOf(person.actor), "data-has-cards":person.cards.length?"":null},
   h("span",{class:"vo-current"},h("span",{class:"vo-current-state",title:joined(wordOf(person, now, nameOf),...person.problems)},wordOf(person, now, nameOf)),cardNumbers(person.cards,openTask,routes,"desk")), h("button", {type:"button", class:"vo-person", "data-vo-person":person.id,
     "data-state":person.state, title:joined(person.name,wordOf(person,now,nameOf),plate), "aria-expanded":String(selected), onclick:open},
-  h("span", {class:"vo-person-face"}, (person.face ? avatar(person.face, person.model) : developerFace(person.model,person.id,person.cards.length||person.busy||person.state==="work")), h("span",{class:"vo-plate",title:person.model??plate},plate), underFace(person, wordOf(person, now, nameOf))),
-  h("span", {class:"vo-person-text"}, h("b", {}, person.name), h("span", {class:"vo-person-doing"}, doingOf(person, now, nameOf))),
+  h("span", {class:"vo-person-face"}, personPortrait(person,"desk"), underFace(person, wordOf(person, now, nameOf))),
+  h("span", {class:"vo-person-text"}, h("b", {}, person.name), h("span",{class:"vo-plate",title:person.model??plate},plate), h("span", {class:"vo-person-doing"}, doingOf(person, now, nameOf))),
   h("span", {class:"vo-table", "aria-hidden":"true"}, laptop(), person.cards.length ? stack(person.cards.length) : null)));
 }
 
