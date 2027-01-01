@@ -5,7 +5,11 @@ import pytest
 from dashboard.pm_self_pickup import free_ready_cards
 from sqlalchemy import select
 from vera_shared.db.models_office_registry import OfficeExecutorRow
-from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.db.models_room import (
+    RoomTaskEventRow,
+    RoomTaskQuestionRow,
+    RoomTaskRow,
+)
 from vera_shared.room import task_queue, task_wait, tasks
 from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.lease_instances import register_instance
@@ -169,3 +173,26 @@ async def test_proven_legacy_parked_quota_can_be_requeued(sqlite_db, resumed):
             assert row.fencing_token > held["fencing_token"]
         with pytest.raises(StaleLease):
             await task_wait.wait(**held, until_seconds=600, reason="genuine dependency")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", [
+    "Ожидается подтверждение серверного маршрута Claude Cloud",
+    "executor_quota: запуск Kimi после подтверждения запаса подписки",
+    "Ожидается подтверждение нативного маршрута Codex Cloud",
+])
+async def test_manual_model_wait_survives_release_and_deadline(sqlite_db, reason):
+    held = await _open(auto_pickup=False)
+    await task_wait.wait(**held, until_seconds=60, reason=reason)
+    released = await tasks.release(**held, status="blocked")
+    assert released["lease_holder"] is None
+    assert released["waiting_reason"] == reason
+    assert released["waiting_until"]
+    for hours in (0, 1, 2):
+        assert not await free_ready_cards(utc_naive_now() + timedelta(hours=hours))
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, KEY)
+        assert row.status == "blocked" and not row.auto_pickup
+        assert row.waiting_reason == reason and row.waiting_decision_owner is None
+        assert not await db.scalar(select(RoomTaskQuestionRow.qid).where(
+            RoomTaskQuestionRow.room == KEY[0], RoomTaskQuestionRow.task_id == KEY[1]))

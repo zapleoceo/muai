@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dashboard.console.finance import agent_pair_evidence, bidv, same_purchase
+from dashboard.console.financier import pair_receipt
 from dashboard.console.financier import pair_sources as src
 
 
@@ -25,7 +26,7 @@ async def read(book: list[dict], docs: list[dict]) -> list[tuple[dict, dict, dic
         bank = src.bank(sources[ident], own) if ident in sources else None
         candidate = bank[0] if bank else None
         if ident in sources and doc["agent_evidence"].get("relation") == "total":
-            candidate = src._receipt_total(sources[ident], rows[kept], own)
+            candidate = pair_receipt.total(sources[ident], rows[kept], own)
         if candidate is None or candidate["id"] != peer:
             continue
         fields = await agent_pair_evidence.fields([doc], book, [candidate])

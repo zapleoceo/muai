@@ -111,7 +111,7 @@ DOT запускает `python scripts/financier_exact_retry.py` из `vera3` в
 | Шаг | Что произошло |
 |---|---|
 | `not_scheduled`, `retry_not_scheduled` | дневной проход ещё не брал покупку или её адресный повтор |
-| `sources_unavailable` | разрешённый набор источников не собрался |
+| `sources_unavailable:<причина>` | разрешённый набор источников не собрался, модель не вызывалась |
 | `agent_pending` | событие у Финансиста |
 | `finished_earlier` | событие с тем же отпечатком уже закончилось |
 | `sources_changed_before_request`, `sources_changed_after_answer`, `sources_changed_before_write` | источники изменились до запроса, после ответа или перед записью |
@@ -122,7 +122,15 @@ DOT запускает `python scripts/financier_exact_retry.py` из `vera3` в
 | `confirmed` | связь записана |
 | `untraced_<решение>` | сверка завершилась до появления следа |
 
-`<проверка>` называет первое несовпадение: форма ответа (`answer_shape`, `answer_events`, `reference_shape`), банковский источник, сумма, счёт или карта (`bank_source`, `bank_money`, `bank_account`, `bank_card`), сумма в чеке (`receipt_amount`), номер и цитаты (`reference_absent_in_bank`, `reference_absent_in_receipt`, `receipt_quote`, `bank_quote`, `card_quote`, `card_mask`), единственность (`reference_not_single`, `reference_is_bank_code`, `reference_in_other_source`, `second_bank_candidate`), прежние решения и итоговые проверки учёта (`saved_ineligible`, `peer_ineligible`, `pair_decided`, `other_reference_known`, `evidence_gate`, `peer_changed`, `pair_gate`).
+`<причина>` называет первый отказ до модели: `policy`, `saved_ineligible` (проводка не подходит), `too_many_candidates`,
+`own_source:<код>` и `candidate_source:<коды>` (источник закрыт: `not_permitted`, `sender`, `scope`, `issuer`, `empty`,
+`too_long`, `login_code`, `sensitive`, `other_payer`, `other_project`), `own_amount`, `posted_bank` (проводка не совпала
+с банковским письмом), `no_candidates:<коды>`. Коды чека: `receipt_no_amounts`, `receipt_other_payer`, `receipt_subject`
+(возврат, отказ, выписка), `receipt_declined`, `receipt_hold`, `receipt_offer`, `receipt_quoted`, `receipt_currency`,
+`receipt_other_total`, `receipt_breakdown` (части не складываются в итог), `receipt_amount_unproven`, `bank_notice`,
+`already_posted`, `bank_account`. Несколько кодов стоят через `+`. Прежний след без причины дополняет ближайший дневной проход.
+
+`<проверка>` называет первое несовпадение: форма ответа (`answer_shape`, `answer_events`, `reference_shape`), банковский источник, сумма, счёт или карта (`bank_source`, `bank_money`, `bank_account`, `bank_card`), сумма в чеке (`receipt_amount`), номер и цитаты (`reference_absent_in_bank`, `reference_absent_in_receipt`, `receipt_quote`, `bank_quote`, `card_quote`, `card_mask`), единственность (`reference_not_single`, `reference_is_bank_code`, `reference_in_other_source`, `second_bank_candidate`, `second_receipt_candidate`, `receipt_card_not_single`), итог чека (`total_quote` и коды чека выше), прежние решения и итоговые проверки учёта (`saved_ineligible`, `peer_ineligible`, `pair_decided`, `other_reference_known`, `evidence_gate`, `peer_changed`, `pair_gate`).
 
 Действующий проверенный proof исключает повторную постановку. Журнал и список
 пар показывают банковское свидетельство как связь с проведённым расходом, без добавления строки в журнал
@@ -151,9 +159,17 @@ DOT запускает `python scripts/financier_exact_retry.py` из `vera3` в
 адаптеру, который подтверждает денежные факты и принадлежность счёта. Новые форматы без известной суммы,
 доказанного счёта, маски и точного уникального идентификатора автоматически не связываются.
 
+Если проведён сам банковский расход, кандидатами становятся чеки продавцов (`pair_receipt`). Формат и язык чека код не
+отсеивает: письмо может быть одним абзацем без строк. Агент получает каждую сумму чека с её подписью, участки вокруг
+карты и общего номера, пробелы и переносы сведены к одному пробелу. Он сам отличает итог оплаты от товаров,
+промежуточного итога, доставки, комиссии и скидки и цитирует его в `total_quote`: цитата буквальная, с подписью и без
+других сумм. Карта может быть названа маской или платёжной системой с четырьмя цифрами, в чеке она одна и совпадает с
+картой банка. Плательщик в чеке может быть не назван, чужой закрывает чек. Номер, сумма, валюта, дата и единственность
+проверяются как выше. Остальные суммы чека записываются в связь как его части: они не проводятся и не стоят в очереди.
+
 Для prompt, проверки цитат и повторного чтения действующего доказательства используется одно производное
-представление источника: после очистки секретов U+00A0 и U+202F заменяются обычным пробелом. Остальные
-пробелы и символы не схлопываются, цитата по-прежнему должна быть точной подстрокой, а маска карты и владелец
+представление источника: после очистки секретов U+00A0 и U+202F заменяются обычным пробелом. Кроме
+чеков к проведённому банковскому расходу, остальные пробелы и символы не схлопываются, цитата по-прежнему должна быть точной подстрокой, а маска карты и владелец
 проверяются как раньше. В исходных событиях и provenance-хешах остаётся первоначальный текст; нормализация
 не создаёт нового совпадения reference и не меняет набор кандидатов или разрешения на чтение.
 
