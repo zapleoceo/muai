@@ -14,13 +14,14 @@ pytestmark = pytest.mark.asyncio
 
 
 @pytest.mark.parametrize(("width", "height"), [(375, 840), (768, 840), (1280, 840), (1363, 936), (1440, 840)])
-async def test_fit_shows_one_panorama_and_fixed_workplaces(served, chromium, width, height):
+async def test_fit_shows_one_panorama_and_responsive_workplaces(served, chromium, width, height):
     routes = _routes()
     base = routes["**/console/api/queue/board"]
 
     async def board(route):
         async def answer(json):
             lead = next(item for item in json["items"] if item["task_id"] == "T-1")
+            lead.update(held_since="2027-01-02T09:05:00Z", forecast_at="2027-01-03T18:45:00Z")
             extra = []
             for number in range(80, 87):
                 key = f"D-{number}"
@@ -55,7 +56,16 @@ async def test_fit_shows_one_panorama_and_fixed_workplaces(served, chromium, wid
               b.top>=a.top-1 && b.bottom<=a.bottom+1;
           const rail=scene.parentElement.querySelector('.vo-lanes');
           const rect=viewport.getBoundingClientRect();
-          return {active:active.map(n=>n.offsetWidth),compact:compact.map(n=>n.offsetHeight),
+          return {active:active.length,
+            filled:active.every(n=>{
+              const row=active.filter(other=>other.getBoundingClientRect().top===n.getBoundingClientRect().top);
+              return Math.abs(Math.max(...row.map(other=>other.getBoundingClientRect().right))
+                - n.parentElement.getBoundingClientRect().right)<=1;
+            }),
+            timestamps:[...scene.querySelectorAll('.vo-desks time')].map(t=>{
+              const range=document.createRange(); range.selectNodeContents(t);
+              return range.getClientRects().length===1 && t.parentElement.scrollWidth<=t.parentElement.clientWidth+1;
+            }),compact:compact.map(n=>n.offsetHeight),
             zones:zones.every(n=>contains(bounds,n.getBoundingClientRect())),
             fits:contains(rect,bounds), firstScreen:bounds.bottom<=innerHeight-10 && bounds.top>=0, sceneRect:[bounds.top,bounds.bottom],
             shape:rail.querySelectorAll('path[data-rail]').length,
@@ -70,7 +80,8 @@ async def test_fit_shows_one_panorama_and_fixed_workplaces(served, chromium, wid
         }""")
         assert stats["zones"] and stats["fits"], stats
         assert stats["ports"] == 17 and stats["shape"] >= 1 and stats["orthogonal"], stats
-        assert stats["active"] and all(n == 216 for n in stats["active"]), stats
+        assert stats["active"] and stats["filled"], stats
+        assert stats["timestamps"] and all(stats["timestamps"]), stats
         assert stats["compact"] and max(stats["compact"]) <= 40, stats
         busy = max(stats["rows"], key=lambda row: row["cards"])
         assert busy["cards"] >= 7 and busy["height"] > min(row["height"] for row in stats["rows"]), stats
