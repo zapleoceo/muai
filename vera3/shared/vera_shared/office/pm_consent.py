@@ -95,7 +95,7 @@ _OPEN_STEP = re.compile(
     r"расшир(?:ить|ь|ьте|им|ит)|удал(?:ить|и|ите|им|ит|ять)|сотр\w+|стереть|очистить|grant|revoke|delete|remove|drop|wipe)\b")
 #: A plain ban is dropped only when the card does not mention the owner or the end of the ban at all.
 _OWNER = re.compile(r"владел|\bдим(?:а|ы|е|у|ой)\b|дмитри|\bowner|\bdima\b|\bdmitr")
-_LIFTED = re.compile(r"\b(?:снес|снёс|снос|удален|очист|обнул|отмен|снят|устарел|дать\b|дай|lifted|cancel)")
+_LIFTED = re.compile(r"\b(?:снес|снёс|снос|удален|очист|обнул|отмен|снят|устарел|соглас|одобр|дать\b|дай|consent|approv|lifted|cancel)")
 _PARTS = re.compile(r"([,;:!?—–]+ ?|\.(?: |$))")
 _SENTENCE = re.compile(r"(?<=[.!?;]) ")
 #: The same, but «А. выдать права, Б. нет?» stays whole: a letter with a dot numbers a choice.
