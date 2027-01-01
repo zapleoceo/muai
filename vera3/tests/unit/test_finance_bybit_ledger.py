@@ -556,6 +556,47 @@ async def test_funding_pay_reads_seconds_and_paginates_over_non_candidates(fake,
     assert 0 < int(args["createTimeTo"]) - int(args["createTimeFrom"]) <= 7 * 86400
 
 
+async def test_funding_pay_first_pass_reads_the_recent_window_then_catches_up(fake, monkeypatch):
+    monkeypatch.setattr(bybit, "account_scope", lambda: "scope")
+    monkeypatch.setattr(bybit_ledger, "MAX_WINDOWS", 1)
+    reader = FakeReader(lambda path, params: {"list": [pay_purchase()]})
+    result = await bybit_ledger._endpoint(reader, "scope", 7, spec("funding_pay"), NOW)
+    starts = [int(p["createTimeFrom"]) for _, p in reader.calls]
+    week = 7 * 86400
+    assert starts[0] == NOW // 1000 - week + 1  # newest window first
+    assert starts[1] == NOW // 1000 - 365 * 86400  # then the old history on the same cursor
+    assert result.ok and len(fake.ops) == 1 and fake.cursors["funding_pay"] > NOW - 366 * bybit_ledger.DAY
+    reader.calls.clear()
+    await bybit_ledger._endpoint(reader, "scope", 7, spec("funding_pay"), NOW)
+    assert int(reader.calls[0][1]["createTimeFrom"]) > starts[1]  # a cursor exists: no recent pre-read
+
+
+async def test_only_funding_pay_is_read_when_the_ledger_is_off(fake, monkeypatch):
+    reader = FakeReader(lambda path, params: {"list": [], "rows": [], "orderBody": []})
+
+    class Context:
+        async def __aenter__(self):
+            return reader
+
+        async def __aexit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(bybit_ledger.bybit, "account_scope", lambda: "scope")
+    monkeypatch.setattr(bybit_ledger.bybit, "reader", Context)
+    monkeypatch.setattr(bybit_worker.bybit_setup, "active", nullcontext)
+    monkeypatch.setenv("FINANCE_SYNC", "inproc")
+    monkeypatch.setenv("FINANCE_BYBIT_LEDGER", "off")
+    await bybit_worker.ledger_tick()
+    assert {path for path, _ in reader.calls} == {"/v5/asset/fundinghistory"}
+    assert [key for key, _ in fake.records] == ["funding_pay"]
+    reader.calls.clear()
+    fake.records.clear()
+    monkeypatch.setenv("FINANCE_BYBIT_LEDGER", "on")  # the ledger covers funding_pay in the same single pass
+    await bybit_worker.ledger_tick()
+    assert {key for key, _ in fake.records} == {s.key for s in bybit_ledger.ENDPOINTS}
+    assert [key for key, _ in fake.records].count("funding_pay") == 1
+
+
 async def test_funding_pay_refusal_or_bad_shape_never_marks_complete(fake, monkeypatch):
     monkeypatch.setattr(bybit, "account_scope", lambda: "scope")
     def denied(path, _params):

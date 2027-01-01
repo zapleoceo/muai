@@ -236,6 +236,15 @@ FinanceSource F4, понимание транзакций F5) читают та�
 docker exec vera3-postgres psql -X -U vera -d vera -c "SELECT endpoint, to_timestamp(cursor_ms/1000), last_ok_at, ret_code, missing_permission, imported FROM fin_sync_state WHERE source='bybit' ORDER BY endpoint"
 ```
 
+**Bybit Pay отдельно.** Флаг `FINANCE_BYBIT_FUNDING_PAY=on|off`, по умолчанию `on`: при `FINANCE_BYBIT_LEDGER=off`
+та же задача `ledger_loop()` читает только `funding_pay` (`/v5/asset/fundinghistory`, право Assets: Read, новых прав нет);
+остальные десять ручек не читаются. Блокировка ключа, курсор `fin_sync_state`, дедупликация и проверка источника те же.
+Первый проход без курсора сначала читает свежее окно (7 дней), не сдвигая курсор, затем тот же курсор идёт по истории
+от `FINANCE_BYBIT_BACKFILL_DAYS` окнами по 7 дней и `MAX_WINDOWS` за проход. Повтор строк дублей не даёт. При
+`FINANCE_BYBIT_LEDGER=on` задача одна и читает все ручки, `funding_pay` один раз за проход. Явный `off` у обоих флагов
+задачу не запускает. В режиме `FINANCE_SYNC=service` vera3-finance читает все ручки, как прежде. Проверка после выкладки:
+запрос к `fin_sync_state` выше, строка `funding_pay` должна получить `last_ok_at` и `cursor_ms`.
+
 Пополнения и выводы — проводки: они появятся в ленте, а операции за последние двое суток ещё и во Входящих и
 у Финансиста. Откат — `off` и пересоздание пульта: чтение прекращается, загруженные строки остаются.
 

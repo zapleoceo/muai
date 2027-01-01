@@ -105,6 +105,7 @@
 | `FINANCE_INBOX` | toggle | `on` | on, off | постоянный | dashboard | Операции попадают во Входящие. |
 | `FINANCE_EXPLAIN` | toggle | `off` | on, off | постоянный | dashboard, finance | Объяснения операций. |
 | `FINANCE_BYBIT_LEDGER` | toggle | `off` | on, off | постоянный | dashboard | История биржи Bybit в цикле Пульта. |
+| `FINANCE_BYBIT_FUNDING_PAY` | toggle | `on` | on, off | постоянный | dashboard | Bybit Pay: только funding_pay в цикле Пульта. |
 | `FINANCE_BYBIT_BACKFILL_DAYS` | number | `365` | число | постоянный | dashboard, finance | Глубина истории Bybit, дней. |
 | `FINANCE_OBLIGATIONS_IMPORT` | mode | `dry-run` | dry-run, apply | 2027-03-31 | dashboard | Разовый перенос обязательств. |
 | `VERA_FINANCE_CALENDAR_NIGHTLY` | toggle | `off` (compose: `1`) | on, off | постоянный | dashboard | Ночной пересчёт финансового календаря. |
