@@ -195,7 +195,7 @@ async def _prepare_event(row: Row, ctx: tools.Ctx) -> roles.Request | roles.Done
     return _request(row, asked, {"input": now.input})
 
 
-async def _apply_event(row: Row, text: str, ctx: tools.Ctx) -> roles.Done | roles.Again:
+async def _apply_event(row: Row, text: str, ctx: tools.Ctx | None = None) -> roles.Done | roles.Again:
     now = await event_review.handover(row["data"]["payload"]["event_id"])
     if now is None or now.decided or now.input != row["memo"]["input"]:
         return roles.Done("Событие изменилось, проход поставит его заново")
@@ -208,7 +208,10 @@ async def _apply_event(row: Row, text: str, ctx: tools.Ctx) -> roles.Done | role
     stage = row["memo"].get("evidence")
     if stage and not now.evidence:
         return roles.Done("Свидетельства уже проверены")
+    if stage and ctx is None:
+        ctx = await service.context(datetime.now(UTC))
     if stage == "lookup":
+        assert ctx is not None
         choice = agent.parse(text)
         observation = await event_evidence.lookup(now.row, now.policy, ctx, choice or {})
         if observation["status"] in {"unavailable", "denied", "invalid", "not_found"}:
@@ -216,6 +219,7 @@ async def _apply_event(row: Row, text: str, ctx: tools.Ctx) -> roles.Done | role
         return roles.Again("Проверить найденное свидетельство",
                            memo={"input": now.input, "evidence": "final", "observation": tools.plain(observation)})
     if stage == "final":
+        assert ctx is not None
         observation = row["memo"]["observation"]
         try:
             decision, reason = event_review.verdict(text)
