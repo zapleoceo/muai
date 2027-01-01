@@ -94,9 +94,11 @@ async def test_a_long_reason_still_opens_the_improvement(sqlite_db, events, size
     assert "решает владелец" in card.next_action
 
 
-async def test_a_cancelled_improvement_is_read_again(sqlite_db, events):
+@pytest.mark.parametrize("personal", [False, True])
+async def test_a_cancelled_improvement_is_read_again(sqlite_db, events, personal):
     lack = await _open(events)
     first = await _event(events)
+    await _set({"personal": personal})
     cancelled = "Подтверждение не требуется для внутреннего отчёта"
     await task_cancel.cancel(room="main", task_id=lack, agent="pm", fencing_token=0, reason=cancelled)
     async with get_session() as db:
@@ -119,7 +121,7 @@ async def test_a_cancelled_improvement_is_read_again(sqlite_db, events):
         assert len(list(await db.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "blocked")))) == count
 
 
-@pytest.mark.parametrize("hold", [{"priority": 3}, {"waiting_decision_owner": "owner"}, {"personal": True}])
+@pytest.mark.parametrize("hold", [{"priority": 3}, {"waiting_decision_owner": "owner"}])
 async def test_a_held_card_keeps_its_cancelled_improvement_until_the_hold_ends(sqlite_db, events, hold):
     lack = await _open(events)
     before = {name: getattr(await _row(), name) for name in hold}

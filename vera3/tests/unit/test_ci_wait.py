@@ -44,10 +44,11 @@ async def returns(key: str = CARD) -> list[tuple[str, dict]]:
         return [(e.text, e.data) for e in found if e.data["action"] == "pm_requeue"]
 
 
-@pytest.mark.parametrize("project", ["muai", "Vera"])
-async def test_green_check_returns_the_card_once(sqlite_db, github, project):
+@pytest.mark.parametrize("project,personal", [("muai", False), ("Vera", False), ("muai", True)])
+async def test_green_check_returns_the_card_once(sqlite_db, github, project, personal):
     await held(CARD, project)
     assert (await ci_wait())["wait_ci"] == {**CI, "head_sha": SHA}
+    await change(CARD, personal=personal)
     github.runs = [ci_run({}, status="in_progress")]
     assert await passes() == [] and (await card()).waiting_until
     github.runs = [ci_run()]
@@ -234,7 +235,7 @@ async def test_live_lease_is_neither_asked_about_nor_lost(sqlite_db, github):
     assert (await card()).lease_holder == "claude"
 
 
-@pytest.mark.parametrize("case", ["owner_pause", "priority", "question", "review", "dependency", "personal",
+@pytest.mark.parametrize("case", ["owner_pause", "priority", "question", "review", "dependency",
                                   "work", "other_lease", "replaced"])
 async def test_a_card_held_by_something_else_stays_and_costs_no_requests(sqlite_db, github, case):
     await held(CARD)
@@ -250,7 +251,7 @@ async def test_a_card_held_by_something_else_stays_and_costs_no_requests(sqlite_
     if case == "replaced":
         await wait("жду тесты PR")
     await change(CARD, **{"priority": {"priority": 3},
-                          "dependency": {"depends_on": [DEP]}, "personal": {"personal": True},
+                          "dependency": {"depends_on": [DEP]},
                           "work": {"project": "itstep"}, "other_lease": {"fencing_token": 2}}.get(case, {}))
     github.runs, github.calls = [ci_run()], []
     assert await passes() == [] and not github.calls
