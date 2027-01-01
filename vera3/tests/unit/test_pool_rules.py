@@ -22,7 +22,6 @@ from vera_shared.office import common_pool
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room import task_queue, task_update, tasks
 from vera_shared.room.source_kind import AGENT, writing_as
-from vera_shared.room.task_errors import TaskBusy
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -82,19 +81,18 @@ async def test_unanswered_offers_do_not_limit_the_account(sqlite_db):
 
 
 @pytest.mark.parametrize("via", ["claim", "next"])
-async def test_card_that_turns_out_personal_closes_the_offer_before_the_lease(sqlite_db, via):
+async def test_card_that_turns_out_personal_keeps_its_lease(sqlite_db, via):
     joined = await _join(sqlite_db, "claude", "Fresh")
     assert await _offer(sqlite_db) == ("Fresh", "sent")
     async with sqlite_db() as db:
         (await db.get(RoomTaskRow, ("main", "work"))).project = "personal"
     if via == "claim":
-        with pytest.raises(TaskBusy, match="Личный контур"):
-            await _claim(joined)
+        held = await _claim(joined)
     else:
-        assert not await task_queue.next_task(room="main", agent="claude", project=None, session="Fresh",
-                                              account=None, instance=joined["instance"], lease_seconds=120)
-    # The request itself is withdrawn before its deadline.
-    assert await _step(sqlite_db, utc_naive_now() + timedelta(seconds=5)) == (SERVER_DISPATCHER, "waiting_executor")
+        held = await task_queue.next_task(room="main", agent="claude", project=None, session="Fresh",
+                                          account=None, instance=joined["instance"], lease_seconds=120)
+    assert held["lease_holder"] == "claude"
+    assert await _step(sqlite_db, utc_naive_now() + timedelta(seconds=5)) == ("Fresh", "accepted")
 
 
 @pytest.mark.parametrize("name", ["claude", "codex"])

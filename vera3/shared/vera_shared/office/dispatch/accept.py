@@ -104,9 +104,6 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
         if executor is None:
             raise HelloRequired
         if offer.state == "accepted":
-            # The answer carries the card: its mark may be newer than the lease.
-            if reason := await pm_lease_refusal.private_refusal(s, task, principal, None, ident):
-                raise OfferLost(reason)
             return _replay(offer, offer_epoch, task, ident, now)
         await _check_offer(s, offer, offer_epoch, task, now)
         await _check_eligible(s, task, executor, principal, ident, now,

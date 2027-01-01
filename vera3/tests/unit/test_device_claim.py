@@ -101,14 +101,12 @@ async def test_requested_machine_stays_strict(sqlite_db, monkeypatch, computer, 
     assert await _next(other, "codex", "Other") is None
 
 
-async def test_private_project_stays_with_duet_and_dot(sqlite_db, monkeypatch):
+async def test_private_project_allows_an_explicit_claim(sqlite_db, monkeypatch):
     fresh = await _join(sqlite_db, "claude", "Fresh")
     await _passport(sqlite_db, fresh, "Acer")
     dot = await _join(sqlite_db, "dot", "DOT")
     key = await _intake(sqlite_db, monkeypatch, BODY)
     async with sqlite_db() as db:
         (await db.get(RoomTaskRow, ("main", key))).project = "personal"
-    with pytest.raises(TaskBusy, match="Личный контур"):
-        await _claim(fresh, key)
-    assert await _next(fresh, "claude", "Fresh") is None
-    assert (await _claim(dot, key, "dot", "DOT"))["lease_holder"] == "dot"
+    assert (await _claim(fresh, key))["lease_holder"] == "claude"
+    assert await _next(dot, "dot", "DOT") is None

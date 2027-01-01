@@ -20,10 +20,9 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import personal_keepers, personal_wait
 from vera_shared.owner_mail import box
 from vera_shared.pult_bridge import VIA_MCP
-from vera_shared.room import personal, privacy
+from vera_shared.room import personal, privacy, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.lease_names import NAME_FREED, RegistrationConflict
-from vera_shared.room.task_errors import TaskBusy
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -55,8 +54,10 @@ async def _silent(sqlite_db, issued: dict, ago: timedelta) -> None:
 async def test_a_session_from_the_list_takes_and_reads_a_personal_card(sqlite_db):
     main = await _join(sqlite_db, "dot", "dot-main")
     await _card(sqlite_db)
-    with pytest.raises(TaskBusy, match="Личный контур"):
-        await _claim(main, KEY, agent="dot", session="dot-main")
+    held = await _claim(main, KEY, agent="dot", session="dot-main")
+    assert held["lease_holder"] == "dot"
+    await tasks.release(room="main", task_id=KEY, agent="dot", fencing_token=held["fencing_token"],
+                        instance=main["instance"], status="open")
     assert not (await collect_caller("dot", main["instance"])).personal
     await personal_keepers.save_sessions(["dot-main"])
     assert (await collect_caller("dot", main["instance"])).personal

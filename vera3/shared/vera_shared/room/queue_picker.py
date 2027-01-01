@@ -17,7 +17,6 @@ from vera_shared.office.batch_queue import BatchQueue
 from vera_shared.office.batches import Card, batch_mode
 from vera_shared.room.claim_gate import answered_questions
 from vera_shared.room.lease_check import LeaseIdentity
-from vera_shared.room.personal import is_personal, private_recipient
 from vera_shared.room.queue_addressing import _addressed_elsewhere, _named_for, _own_label
 from vera_shared.room.queue_checks import _still_eligible
 from vera_shared.room.queue_filters import (
@@ -132,9 +131,7 @@ async def picker(s: AsyncSession, *, room: str, agent: str, first: LeaseIdentity
             if visit:
                 visit.reasons.add("адресные назначения")
             return None
-        if (named and is_personal(row)
-                and not private_recipient(agent, label)
-                or await pm_lease_refusal.refusal(s, row, now, agent, session, identity)):
+        if await pm_lease_refusal.refusal(s, row, now, agent, session, identity):
             if visit:
                 visit.reasons.add("требования к сессии и доступу")
             return None

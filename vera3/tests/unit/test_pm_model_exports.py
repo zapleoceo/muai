@@ -19,7 +19,7 @@ def test_pm_model_entry_points_keep_their_owners() -> None:
         pm_executor_selection: {"admitted", "eligible"},
         pm_owner_choice: {"awaits_pick", "executor_binding", "owner_assigned", "owner_chose_other",
                           "policy_for", "room_provenance", "selected_target"},
-        pm_lease_refusal: {"private_refusal", "refusal", "waiting"},
+        pm_lease_refusal: {"refusal", "waiting"},
     }
     for module, names in expected.items():
         exported = {name for name, value in vars(module).items()
