@@ -70,6 +70,16 @@ _STEP = re.compile(
     r"(?:удалить|удаление|удаля(?:ть|ем)|удалим|стереть|стираем|сотр[её]м|уничтожить|уничтож(?:аем|им)|"
     r"очистить|очищаем|очистим|снести|сносим|снес[её]м|drop|delete|wipe|purge|truncate) (?:\S+ ){0,3}"
     r"(?:баз[ауы]|таблиц|данны|архив|б[эе]кап|аккаунт|истори|письм|вс[её]\b|table|database|data\b|backup|account))")
+#: A step that the card forbids: «не повод расширять права», «без удаления данных». It is read in the card only, never
+#: in the question. «Если не выдать доступ» and «без выдачи доступа нельзя» need the step, so they stay.
+_BANNED = re.compile(
+    r"(?<!если )(?<!пока )(?<!нельзя )(?<!if )(?:"
+    r"\b(?:не|not) (?:(?:повод|основание|причина|нужно|надо|требуется|следует|разреш\w+|a reason) )?(?:to )?|"
+    r"\bнельзя |\bзапрещ\w+ |\bзапрет\w* (?:на )?|\bбез |\bdo not |\bdon't |\bnever |\bwithout )"
+    r"(?:выда|предостав|расшир|откры|отозва|отзыв|забир|забра|назнач|удал|стер|стир|очист|очищ|унич|снос|снес|"
+    r"grant|giv|revok|extend|delet|remov|drop|wip|purg|truncat|eras)\w*"
+    r"(?P<rest>(?:(?! (?:и|или|либо|но|а|and|or|but) )[^.,;:!?—–])*)")
+_NEEDED = re.compile(r"\b(?:не|нет|нельзя|невозможн\w+|not|cannot|can't|won't|impossible)\b")
 _SENTENCE = re.compile(r"(?<=[.!?;]) ")
 #: The same, but «А. выдать права, Б. нет?» stays whole: a letter with a dot numbers a choice.
 _SENTENCE_OF_CHOICES = re.compile(r"(?<=[.!?;])(?<!\b\w\.) ")
@@ -125,12 +135,20 @@ def owner_decides(question: str, title: str | None, next_action: str | None) -> 
                for said, part in zip(written, parts, strict=True))
     if step or _asks_step(parts) or asks_bare_step(_SENTENCE.split(_clean(question))):
         return True
-    return asks_choice(question) and names_owner_matter(question, title, next_action)
+    return asks_choice(question) and names_owner_matter(question, _without_bans(title), _without_bans(next_action))
 
 
 def asks_choice(question: str) -> bool:
     """The question may name only the choice, then what is chosen stands in the card or in the message."""
     return bool(_CHOICE.search(_plain(question)))
+
+
+def _without_bans(text: str | None) -> str:
+    """The card without the steps it forbids. A sentence that asks is left whole."""
+    def drop(found: re.Match[str]) -> str:
+        return found[0] if _NEEDED.search(found["rest"]) else ""
+
+    return " ".join(part if part.endswith("?") else _BANNED.sub(drop, part) for part in _sentences(_plain(text)))
 
 
 def names_owner_matter(*texts: str | None) -> bool:

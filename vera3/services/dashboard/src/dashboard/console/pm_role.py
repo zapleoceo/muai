@@ -42,14 +42,19 @@ _BLOCK = (
     "kind: finished — просили именно этот отчёт, замер или проверку, и они есть в reason, либо в task сказано, что карточку "
     "ведёт или закроет другой. Отказ, который задание просило записать, это тоже результат. text — итог владельцу: что сделано, где и зачем, 1–3 простых предложения, до 500 символов, "
     "без служебных номеров, версий и доказательств (они остаются в note). Сервер закроет карточку сам; rule — причина та же, что в одном из rules, и его способ здесь применим, ref — id этого правила; "
-    "same — то же самое уже спрошено в open_questions, ref — номер вопроса; question — случай новый.\n"
+    "same — то же самое уже спрошено в open_questions, ref — номер вопроса; "
+    "wait — исполнителю сейчас делать нечего, остаток наступит сам или его уже делает другой: плановый проход, проверка у DOT, "
+    "вход, о котором человека уже попросили. text — какое событие и кто его подтвердит, ref — dot или claude-duet, кто это проверит. "
+    "Не спрашивай, ждать ли: срок и напоминания ведёт сервер. Нужно новое решение, доступ или деньги — это question, а не wait; question — случай новый.\n"
     "Если в данных есть improvements, доступен ещё kind lack: исполнителю не хватает доступа, инструмента, данных или "
     "инструкции, без которых задание из task не выполнить, и это устраняется доработкой. Чего задание не просит, то не нехватка. "
     "Тогда ref — id такой же доработки из improvements или пусто, text — чего не хватает и как проверить, что появилось. "
     "Если доработку отменили как лишнюю, такую же не заводи, учти причину отмены. "
     "Шаг, который делает только человек в своём приложении (обновить или переподключить коннектор, войти в аккаунт), "
     "доработкой не устраняется: выбирай question и назови этот шаг. "
-    "Порядок выбора: finished, rule, same, lack, question.\n"
+    "В answered прежние вопросы этой карточки с ответами. Без нового факта в reason не спрашивай об этом снова: "
+    "если ответ велел ждать, выбирай wait.\n"
+    "Порядок выбора: finished, rule, same, wait, lack, question.\n"
     "text при question: один понятный вопрос, что мешает, что уже пробовали и какое решение нужно. "
     "Ответ станет правилом, поэтому спрашивай о способе, а не о разовом разрешении.\n"
     "Не спрашивай об общем порядке и о том, кого назначить: назови конкретный шаг и чего именно для него нет. "
@@ -64,7 +69,7 @@ _PR = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/(\d{1,9})(?:[/?#].*)
 
 
 class BlockVerdict(NamedTuple):
-    kind: str  # finished, rule, same, lack or question
+    kind: str  # finished, rule, same, wait, lack or question
     ref: str
     text: str
 
@@ -149,9 +154,12 @@ def question_verdict(answer: str, facts: dict[str, str]) -> Verdict:
 
 
 def block_request(card: dict, reason: str, prompt: str, rules: dict[str, Rule], asked: dict[int, str],
-                  improvements: dict[str, str] | None, *, correction: str | None = None) -> Request:
+                  improvements: dict[str, str] | None, *, correction: str | None = None,
+                  answered: list[dict[str, str]] | None = None) -> Request:
     data = {**card, "reason": reason, "rules": [{"id": key, "text": rule.text} for key, rule in rules.items()],
             "open_questions": [{"id": str(qid), "text": text} for qid, text in asked.items()]}
+    if answered:
+        data["answered"] = answered
     if improvements is not None:
         data["improvements"] = [{"id": key, "title": title} for key, title in improvements.items()]
     note = f"\nПрошлый ответ не принят: {correction}." if correction else ""
@@ -169,6 +177,6 @@ def block_verdict(answer: str) -> BlockVerdict | None:
     if not isinstance(data, dict):
         return None
     kind, ref, text = (str(data.get(key) or "").strip() for key in ("kind", "ref", "text"))
-    if kind not in ("finished", "rule", "same", "lack", "question") or not (ref if kind in ("rule", "same") else text):
+    if kind not in ("finished", "rule", "same", "wait", "lack", "question") or not (ref if kind in ("rule", "same") else text):
         return None
     return BlockVerdict(kind, ref, text[:MAX_QUESTION_CHARS])

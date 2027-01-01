@@ -12,12 +12,13 @@ from vera_shared.db import models_office_registry  # noqa: F401 — office_offer
 from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import block_retry, delivered, pm_acceptance, pm_owner_choice
+from vera_shared.office import block_retry, delivered, event_wait, pm_acceptance, pm_owner_choice
 from vera_shared.office.areas import PERSONAL, area_of, load_rules
 from vera_shared.office.dispatch.canary import is_canary
 from vera_shared.office.dispatch.offers_repo import advance_epoch, dispatch_row, withdraw_open
 from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.intake_common import auto_pickup
+from vera_shared.redact_view import redact_view
 from vera_shared.room.answer_requeue import PAUSE_PRIORITY
 from vera_shared.room.attention import Attention
 from vera_shared.room.ci_wait import CiVerdict
@@ -170,7 +171,7 @@ def _may_return(row: Task, label: Attention, now: datetime) -> bool:
         return False
     if _early(row, now):
         return _event_counts(row, label) and bool(
-            awaited_cards(row) or quota_only(row.waiting_reason) or claim_target(row.waiting_reason))
+            event_wait.marked(row) or awaited_cards(row) or quota_only(row.waiting_reason) or claim_target(row.waiting_reason))
     if row.status == "blocked":
         return True
     return bool(row.waiting_until or (row.pending_handoff_to and row.lease_holder))
@@ -227,6 +228,25 @@ async def _parked_for_quota(db: AsyncSession, row: Task, label: Attention, now: 
         Event.kind != "watchdog_action").limit(1)))
 
 
+async def _after_event(db: AsyncSession, row: Task, label: Attention, wait: Event, now: datetime) -> str | None:
+    """Only a confirmed event returns the card. An expired check asks the responsible one again."""
+    if not _event_counts(row, label) or await _busy_elsewhere(db, row, now):
+        return None
+    if not (message := await event_wait.news(db, row, wait)):
+        return None if _early(row, now) else await event_wait.check(db, row, wait, now)
+    reason = (f"Событие подтвердил {message.from_agent}, сообщение {message.id}: "
+              f"{redact_view(message.body)[:event_wait.GIST]}")
+    await withdraw_open(db, row.room, row.task_id, now, "pm_requeue")
+    verify = await delivered.only_rest(db, row, reason, now=now)
+    clear_holder_wait(row)
+    return_to_queue(row, by=By.PM, now=now)
+    await record_event(db, room=row.room, task_id=row.task_id, kind="watchdog_action", agent="watchdog",
+                       source_kind=SERVICE, text=reason, fencing_token=row.fencing_token, data={
+                           "action": "pm_requeue", "auto_pickup": row.auto_pickup, "from": label.state,
+                           "block": "event", "message_id": message.id, **verify})
+    return reason
+
+
 async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, *,
                   disconnected: bool = False, ci: CiVerdict | None = None) -> str | None:
     """Only resolve a proven blocker. A return to the pool never grants a lease."""
@@ -236,6 +256,8 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, 
     lost = disconnected and label.state == "lease_expired"
     if _held_back(row, label, now, check_live=parked or milestone, control=not lost):
         return None
+    if wait := await event_wait.current(db, row):
+        return await _after_event(db, row, label, wait, now)
     if milestone:
         if ci or row.status != "in_progress" or not _event_counts(row, label):
             return None

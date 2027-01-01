@@ -8,14 +8,21 @@ from __future__ import annotations
 import logging
 from typing import Any, NamedTuple
 
-from sqlalchemy import exists, or_, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from vera_shared.db.models_department import DepartmentRunRow as Run
+from vera_shared.db.models_room import RoomTaskAnswerRow as Answer
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import block_rules, delivered, pm_acceptance, pm_engine
+from vera_shared.office import (
+    block_rules,
+    delivered,
+    event_wait,
+    pm_acceptance,
+    pm_engine,
+)
 from vera_shared.office.block_rules import Rule
 from vera_shared.office.full_brief import whole_step
 from vera_shared.office.intake_common import office_room
@@ -43,6 +50,7 @@ BLOCK = "block"
 FAILURES = 3
 STEP = 4000
 WAIT_S = 600
+ANSWERED = 3
 GONE = "Карточка уже не ждёт PM"
 Row = dict[str, Any]
 
@@ -193,6 +201,16 @@ async def _asked(db: AsyncSession, project: str | None) -> dict[int, str]:
     return {qid: text for qid, text, task in rows.all() if not is_personal(task)}
 
 
+async def _answered(db: AsyncSession, task: Task) -> list[Row]:
+    """What PM has already asked on this very card, the newest last."""
+    last = select(Answer.qid, func.max(Answer.id).label("id")).group_by(Answer.qid).subquery()
+    rows = await db.execute(select(Question.question, Answer.text).join(last, last.c.qid == Question.qid).join(
+        Answer, Answer.id == last.c.id).where(
+        Question.room == task.room, Question.task_id == task.task_id, Question.asked_by == pm_engine.PM,
+    ).order_by(Question.qid.desc()).limit(ANSWERED))
+    return [{"question": redact_view(question), "answer": redact_view(text)} for question, text in reversed(rows.all())]
+
+
 async def on_quota(_event: Row, _message: str) -> roles.Wait:
     return roles.Wait("PM ждёт лимита подписки", WAIT_S)
 
@@ -212,7 +230,7 @@ async def prepare(event: Row) -> roles.Request | roles.Done | roles.Wait:
             redact_view(found.reason),
             policy.prompt if policy.allowed else "", rules, await _asked(db, found.task.project),
             await pm_improvements.open_ones(db, found.task.project) if found.may_improve() else None,
-            correction=event.get("correction"))
+            correction=event.get("correction"), answered=await _answered(db, found.task))
 
 
 async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Again | roles.Wait:
@@ -238,6 +256,8 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Again | 
         if verdict.ref.isdecimal() and int(verdict.ref) in open_:
             return roles.Wait(f"Такой же вопрос №{verdict.ref} уже задан, PM ждёт ответа", WAIT_S)
         return roles.Again("На такой же вопрос уже ответили", memo={"answered": verdict.ref})
+    if verdict.kind == "wait" and not names_owner_matter(verdict.text):
+        return _wait(key, block, verdict.ref, verdict.text)
     if verdict.kind == "lack":
         if found.may_improve():
             if verdict.ref and verdict.ref not in improvements:
@@ -268,6 +288,16 @@ def _improve(key: str, block: int, ref: str, lack: str) -> roles.Done:
                 await pm_improvements.link(db, found.task, block, ref, lack, found.reason)
 
     return roles.Done("Нехватка исполнителя стала доработкой", effect)
+
+
+def _wait(key: str, block: int, responsible: str, what: str) -> roles.Done:
+    async def effect() -> None:
+        async with st._use() as db:
+            if found := await _locked_find(db, key, block):
+                await delivered.only_rest(db, found.task, found.reason)
+                await event_wait.start(db, found.task, what, responsible, utc_naive_now())
+
+    return roles.Done("Карточка ждёт внешнего события", effect)
 
 
 def _lift(key: str, block: int, ident: str, rule: Rule) -> roles.Done:
