@@ -41,7 +41,7 @@ def _reg(name, runtime="Room MCP"):
     ("personal", "dot", "Dev_Terra"), ("family", "dot", "Acer_Inbox"),
     ("family", "codex", "Developer"),
 ])
-async def test_automatic_private_routing_waits_but_an_ordinary_executor_can_claim(sqlite_db, project, principal, name):
+async def test_sent_request_keeps_its_recipient_and_can_be_claimed(sqlite_db, project, principal, name):
     key = "private-test"
     instance = await register_instance(principal=principal, label=name, session=name,
                                        client_info={"executor_model": SONNET})
@@ -57,11 +57,12 @@ async def test_automatic_private_routing_waits_but_an_ordinary_executor_can_clai
             "sent_at": now.isoformat(), "recipient": principal,
             "deadline": (now + delivery_issue.ACK).isoformat()})
         db.add(item)
-        assert not await selection.pm_routes(db, now, project, "test", skip_task=key)
-        assert not await pm_executor_selection.eligible(db, task, now, [instance["instance_id"]])
+        ranked = (instance["instance_id"],)
+        assert await pm_executor_selection.eligible(db, task, now, ranked) == ranked
         await delivery._advance(db, item, task, now, server_dispatcher=True)
-        assert item.body["state"] == "waiting_executor" and "deadline" not in item.body
-        assert task.responsible == "Server_Dispatcher" and not task.lease_holder
+        assert item.body["state"] == "sent" and item.body["recipient"] == principal
+        assert item.body["deadline"] == (now + delivery_issue.ACK).isoformat()
+        assert task.responsible == name and not task.lease_holder
         await db.commit()
     args = {"room": "main", "agent": principal, "session": name, "instance": instance["instance"],
             "lease_seconds": 120}
