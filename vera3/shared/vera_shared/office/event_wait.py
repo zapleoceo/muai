@@ -39,7 +39,7 @@ _EVENT = (r"(?:вход\w*|проход\w*|факт\w*|событи\w*|сооб�
 #: The verb, adjectives, the event and whose it is. «Ждать бессмысленно», «ждём от тебя файлы» are something else.
 _WAIT = re.compile(
     rf"(?:(?:и|а|просто|пока|теперь|нужно|надо) )*{_VERB} (?:до )?(?:(?:\w+(?:ого|его|ую|юю|ой|ей|ый|ий|ое|ее|ых|их)|the|nightly|daily) ){{0,3}}"
-    rf"{_EVENT}(?: (?:{_EVENT}|dot|дуэта|claude-duet|codex-cloud|владельца|димы|дмитрия|от|в|на|chatgpt|хаб|проде))*", re.I)
+    rf"{_EVENT}(?: (?:{_EVENT}|dot|дуэта|claude-duet|codex-cloud|от|в|на|chatgpt|хаб|проде))*", re.I)
 _KEEP = re.compile(r"карточк\w+ (?:пока )?не (?:выдавать|раздавать)(?: (?:повторно|исполнителю|никому))?", re.I)
 _CURATOR = r"(?:dot|дуэт|claude-duet|pm)(?: (?:сам|самостоятельно))?"
 #: What may stand beside the order to wait and gives nobody any work.
@@ -50,7 +50,7 @@ _NEUTRAL = re.compile(
 _WORK = re.compile(
     rf"(?<!не )\b(?!{_VERB}\b)(?:\w{{2,}}(?:ать|ять|ить|еть|уть|ыть|оть|йти|ести)(?:ся)?|\w+(?:йте|ите|ьте)(?:сь)?|\w+[ауя]й|"
     r"вар[иі]ант\w*|метод|выбира\w+|бер[иу]|возьми|проверь|добавь|исправь|поставь|оставь|убери|замени|выложи|слей|закрой|открой|"
-    r"запусти|спроси|сообщи|выпусти|почини|готовь|отправь|напиши|назначь|собери|обнови|пришли|поправь|подготовь|потом|затем|"
+    r"запусти|спроси|сообщи|выпусти|почини|готовь|отправь|напиши|назначь|собери|обнови|пришли|поправь|подготовь|перепиши|удали|перенеси|сделай|создай|дополни|за тобой|нужен новый|нужна новая|потом|затем|"
     r"после этого|then|meanwhile|merge|continue|deploy|fix|use|add|check|run|close|open|publish|release|make|do|replace|set|send|"
     r"start|write)\b", re.I)
 #: On a card whose code is released: a curator checks it, and it stays open until the fact.
