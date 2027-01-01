@@ -8,7 +8,7 @@ const held = i => i.holder && (i.holder.agent !== "vera" || i.holder.session) &&
 const ACTOR = new Map([
   ["dispatcher","dispatch"],["office-dispatcher","dispatch"],["pm","pm"],["finance","finance"],
   ["financier","finance"],["otk","otk"],["office_executor","dev"],["vera","vera"],
-  ["office-qa","otk"],["claude","dev"],["claude-cloud","dev"],["codex","dev"],["broker-claude","dev"],["broker-codex","dev"],["broker-opencode-kimi","dev"],
+  ["office-qa","otk"],["claude","dev"],["claude-cloud","dev"],["codex-cloud","dev"],["codex","dev"],["broker-claude","dev"],["broker-codex","dev"],["broker-opencode-kimi","dev"],
   ["dot","dot"],["duet","duet"],["claude-duet","duet"],["janitor","watch"],["watchdog","watch"],
   ["outgoing","out"],["sender","out"],["outbound","out"],
 ]);

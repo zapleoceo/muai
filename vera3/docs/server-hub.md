@@ -33,13 +33,14 @@ bash /var/www/muai-checkout/vera3/scripts/hub_executor_add.sh codex-2
 (рабочий процесс Брокера). Повтор команды ничего не меняет. Имя у каждого исполнителя своё:
 им подписаны журнал хаба (`hub_calls`), работы `server_jobs` и карточки комнаты.
 
-Сейчас так заведены `broker-codex`, `broker-claude` и `claude-cloud`.
+Сейчас так заведены `broker-codex`, `broker-claude` и `claude-cloud`. `codex-cloud` заведён миграцией 169, без токена:
+он входит только по OAuth.
 
 - **Исполнитель на сервере.** Адрес в `HUB_MCP_URL` у Брокера: `https://dima.veranda.my/hub/mcp`.
   Сети Брокера и Веры не соединены, поэтому адрес общий с облаком и отдельной настройки сети не нужно.
 - **Облачная среда.** Тот же адрес и заголовок `Authorization: Bearer <токен>` из секрета среды.
   Клиент claude.ai входит через OAuth: имя агента должно быть в `HUB_OAUTH_ACTORS`
-  (по умолчанию `claude-duet,dot,claude-cloud`), владелец подтверждает вход на странице согласия.
+  (по умолчанию `claude-duet,dot,claude-cloud,codex-cloud`), владелец подтверждает вход на странице согласия.
 
 Выключить исполнителя: `docker exec vera3-mcp-hub python -m vera_hub.cli agent-set codex-2 --disable`.
 
