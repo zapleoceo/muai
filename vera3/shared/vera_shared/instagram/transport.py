@@ -6,6 +6,7 @@ import base64
 import tempfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 
 def fields(item: Any, names: tuple[str, ...]) -> dict:
@@ -23,13 +24,33 @@ def own_id(client: Any, settings: dict) -> int:
     return int(uid)
 
 
+def shared_post(message: Any) -> dict | None:
+    """Чужая публикация, которую переслали: автор, подпись и ссылка уже есть в ответе со списком диалогов."""
+    share = getattr(message, "xma_share", None)
+    if share is None:
+        return None
+    try:
+        url = urlsplit(getattr(share, "video_url", None) or "")
+        host = url.hostname or ""
+    except ValueError:  # битый адрес одного сообщения не останавливает приём остальных
+        url, host = urlsplit(""), ""
+    # Метки отслеживания из адреса и чужие сайты в события не попадают.
+    public = url.scheme == "https" and (host == "instagram.com" or host.endswith(".instagram.com"))
+    return {
+        "author": getattr(share, "header_title_text", None) or "",
+        "title": getattr(share, "title", None) or "",
+        "url": f"https://{host}{url.path}" if public else "",
+    }
+
+
 def inbox_thread(thread: Any) -> dict:
     return {
         **fields(thread, ("id", "thread_title", "is_group")),
         "users": [fields(u, ("pk", "username")) for u in thread.users],
         # Библиотека отдаёт местное время без зоны, поэтому наружу идёт метка UTC.
         "messages": [
-            {**fields(m, ("id", "user_id", "text", "item_type")), "at": m.timestamp.timestamp()}
+            {**fields(m, ("id", "user_id", "text", "item_type")), "at": m.timestamp.timestamp(),
+             "share": shared_post(m)}
             for m in thread.messages
         ],
     }

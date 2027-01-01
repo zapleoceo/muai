@@ -14,6 +14,8 @@ log = logging.getLogger(__name__)
 HISTORY = timedelta(days=7)
 THREADS = 20
 PER_THREAD = 20
+#: Длиннее подпись пересланного поста не хранится.
+CAPTION = 500
 
 
 class DirectError(Exception):
@@ -22,6 +24,20 @@ class DirectError(Exception):
     def __init__(self, state: str) -> None:
         super().__init__(state)
         self.state = state
+
+
+def _body(message: dict, kind: str) -> str:
+    """Текст отправителя, а подпись пересланного поста отдельно: просьбы в ней обращены не к владельцу."""
+    text = (message.get("text") or "").strip()
+    share = message.get("share") or {}
+    about = [
+        f"Автор публикации: {share['author']}" if share.get("author") else "",
+        f"Подпись публикации: {' '.join(share['title'].split())[:CAPTION]}" if share.get("title") else "",
+        share.get("url") or "",
+    ]
+    if any(about):
+        about.insert(0, f"[Instagram: {kind}, пересланная публикация, не слова отправителя]")
+    return "\n".join(line for line in (text, *about) if line) or f"[Instagram: {kind}]"
 
 
 def _event(thread: dict, message: dict, owner: str, at: datetime) -> dict[str, Any]:
@@ -34,14 +50,13 @@ def _event(thread: dict, message: dict, owner: str, at: datetime) -> dict[str, A
     label = "Я" if role == "self" else f"@{name}" if name else "Неизвестный автор"
     chat = ", ".join(names.values()) or thread.get("thread_title") or "Без названия"
     kind = message.get("item_type") or "message"
-    body = (message.get("text") or "").strip() or f"[Instagram: {kind}]"
     return {
         "source": "instagram",
         "source_event_id": f"ig:{thread['id']}:{message['id']}",  # тот же ключ, что у событий до 2026-12-25
         "account": owner,
         "category": "group" if thread.get("is_group") else "user",
         "content_text": f"Author: {label} [{role}]\nChat: {chat}\nDate: {at.isoformat()}\n"
-                        f"Direction: {direction}\n---\n{body}",
+                        f"Direction: {direction}\n---\n{_body(message, kind)}",
         "occurred_at": at,
         "metadata_": {
             "thread_id": thread["id"], "thread_title": chat, "is_group": bool(thread.get("is_group")),

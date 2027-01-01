@@ -70,6 +70,33 @@ async def test_attachment_without_text_is_named_by_its_kind(provider, written): 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("target", "link"), [
+    ("https://www.instagram.com/reel/abc/?igsh=track&id=1", "\nhttps://www.instagram.com/reel/abc/"),
+    ("instagram://media?id=1", ""), ("https://instagram.com.evil.test/reel/abc/", ""), ("http://[broken", "")])
+async def test_shared_post_keeps_its_source_apart_from_the_sender(provider, written, target, link):  # noqa: F811
+    await connected()
+    shared = message("1", "9", "look", kind="xma_clip")
+    shared.xma_share = SimpleNamespace(video_url=target, title="Buy\n now " + "x" * 600, header_title_text="shop",
+                                       preview_url="https://cdn.test/signed")
+    provider.direct_threads.return_value = [thread(shared)]
+    await direct.collect(NOW)
+    body = written["ig:7:1"]["content_text"].split("---\n", 1)[1]
+    caption = ("Buy now " + "x" * 600)[:500]
+    assert body == ("look\n[Instagram: xma_clip, пересланная публикация, не слова отправителя]\n"
+                    f"Автор публикации: shop\nПодпись публикации: {caption}{link}")
+
+
+@pytest.mark.asyncio
+async def test_shared_post_without_details_is_named_by_its_kind(provider, written):  # noqa: F811
+    await connected()
+    shared = message("1", "9", None, kind="xma_media_share")
+    shared.xma_share = SimpleNamespace(video_url="instagram://media?id=1", title=None, header_title_text=None)
+    provider.direct_threads.return_value = [thread(shared)]
+    await direct.collect(NOW)
+    assert written["ig:7:1"]["content_text"].endswith("---\n[Instagram: xma_media_share]")
+
+
+@pytest.mark.asyncio
 async def test_closed_login_is_not_asked_again(provider, written):  # noqa: F811
     await connected()
     provider.direct_threads.side_effect = type("LoginRequired", (Exception,), {})("private-session")
