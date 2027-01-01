@@ -44,6 +44,7 @@ class Endpoint:
     params: dict[str, int | str] = field(default_factory=dict)
     filters: tuple[str, ...] = ()  # coin parameters: the only way to cut a list without dates into short ones
     seconds: bool = False  # Funding history uses Unix seconds, not V5 millisecond windows
+    recent: bool = False  # the newest window is read first; the same cursor then walks the older history
 
 
 ENDPOINTS = (
@@ -59,7 +60,7 @@ ENDPOINTS = (
     Endpoint("transfer", "/v5/asset/transfer/query-inter-transfer-list", "list", bybit_ops.transfer,
              "Assets: Read"),
     Endpoint("funding_pay", "/v5/asset/fundinghistory", "list", bybit_pay.parse,
-             "Assets: Read", limit=100, seconds=True),
+             "Assets: Read", limit=100, seconds=True, recent=True),
     Endpoint("convert", "/v5/asset/exchange/query-convert-history", "list", bybit_ops.convert,
              "Assets: Read", span=None, limit=100, paging="index"),
     Endpoint("exchange", "/v5/asset/exchange/order-record", "orderBody", bybit_ops.convert,
@@ -219,11 +220,31 @@ async def _with_gap(reader: object, scope: str, account: int, spec: Endpoint, po
     return SyncResult(ok=True, imported=imported, cursor_ms=position.cursor_ms)
 
 
+async def _recent(reader: object, scope: str, account: int, spec: Endpoint, now_ms: int) -> int:
+    """The newest window first, without touching the cursor: rows are deduplicated, the old history follows."""
+    window = {"start": now_ms - (spec.span or 0), "end": now_ms, "opened": now_ms, "token": ""}
+    imported = 0
+    for _ in range(MAX_PAGES):
+        data = await _request(reader, scope, spec, _params(spec, window))
+        if not isinstance(data.get(spec.list_key), list):
+            raise ValueError("funding history list unavailable")
+        rows = data[spec.list_key]
+        imported += await repo.upsert_operations(account, [op for row in rows if (op := spec.parse(row)) is not None])
+        token = _next_token(spec, window, data, len(rows))
+        if token is None or token == window["token"]:
+            break
+        window = {**window, "token": token}
+        await asyncio.sleep(PAUSE)
+    return imported
+
+
 async def _endpoint(reader: object, scope: str, account: int, spec: Endpoint, now_ms: int) -> SyncResult:
     position = await repo.sync_position("bybit", scope, spec.key)
     if position.gap:
         return await _with_gap(reader, scope, account, spec, position, now_ms)
     imported = 0
+    if spec.recent and position.cursor_ms is None and not position.resume:
+        imported += await _recent(reader, scope, account, spec, now_ms)
     for _ in range(MAX_WINDOWS):
         window = position.resume or _open(spec, position.cursor_ms, now_ms)
         count, position = await _pages(reader, scope, account, spec, replace(position, resume=window))
@@ -245,8 +266,9 @@ async def _guarded(reader: object, scope: str, account: int, spec: Endpoint, now
         return SyncResult(ok=False, ret_msg=type(exc).__name__)
 
 
-async def sync() -> dict[str, SyncResult]:
-    """One pass over every endpoint; the caller holds bybit_setup.active(). Busy ends the pass, the position stays."""
+async def sync(only: frozenset[str] | None = None) -> dict[str, SyncResult]:
+    """One pass over every endpoint (or only the named ones); the caller holds bybit_setup.active().
+    Busy ends the pass, the position stays."""
     scope = bybit.account_scope()
     if not scope:
         return {}
@@ -254,6 +276,8 @@ async def sync() -> dict[str, SyncResult]:
     results: dict[str, SyncResult] = {}
     async with bybit.reader() as reader:
         for spec in ENDPOINTS:
+            if only is not None and spec.key not in only:
+                continue
             result = await _guarded(reader, scope, account, spec, int(time.time() * 1000))
             await repo.record_sync("bybit", scope, spec.key, result)
             log.info("Bybit ledger %s: ok=%s imported=%s retCode=%s missing=%s", spec.key, result.ok,
