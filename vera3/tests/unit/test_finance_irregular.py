@@ -127,3 +127,12 @@ def test_uncategorised_spending_counts_and_an_uncategorised_plan_does_not_hide_i
     result = forecast(rows, [plan])
     assert {e["title"] for e in result} == {irregular.UNNAMED}
     assert sum(Decimal(e["amount"]) for e in result) == Decimal(310)
+
+
+def test_last_week_is_compared_with_the_weeks_before_it() -> None:
+    rows = history()
+    rows[0]["amount"] = "700"  # the checked week must not raise its own norm
+    rows.append({**rows[0], "id": "plan", "repeat": "monthly", "amount": "5000"})
+    start, ((usual, spent),) = irregular.last_week(rows, TODAY)
+    assert start == MONDAY - timedelta(weeks=1)
+    assert (round(usual["center"], 2), [r["amount"] for r in spent]) == (Decimal(70), ["700"])

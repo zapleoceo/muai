@@ -136,13 +136,13 @@ async def test_a_rule_learned_from_an_answer_writes_no_explanation(sqlite_db):
     assert (await explain_view.explanation_of(5))["explanation"] == "Прочее"
 
 
-async def test_flag_default_off_and_validated(monkeypatch):
+async def test_flag_default_on_and_validated(monkeypatch):
     monkeypatch.delenv("FINANCE_EXPLAIN", raising=False)
-    assert explain_view.enabled() is False
-    monkeypatch.setenv("FINANCE_EXPLAIN", "on")
     assert explain_view.enabled() is True
-    monkeypatch.setenv("FINANCE_EXPLAIN", "both")
+    monkeypatch.setenv("FINANCE_EXPLAIN", "off")
     assert explain_view.enabled() is False
+    monkeypatch.setenv("FINANCE_EXPLAIN", "both")
+    assert explain_view.enabled() is True
 
 
 async def test_archived_rule_is_ignored(sqlite_db):
