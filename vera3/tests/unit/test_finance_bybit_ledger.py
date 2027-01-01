@@ -567,3 +567,28 @@ async def test_funding_pay_refusal_or_bad_shape_never_marks_complete(fake, monke
     bad = pay_purchase(txnAmt="0.000000001")  # existing numeric scale cannot preserve this exactly
     result = await bybit_ledger._guarded(FakeReader(lambda *_: {"list": [bad]}), "scope", 7, spec("funding_pay"), NOW)
     assert not result.ok and not fake.ops and "funding_pay" not in fake.cursors
+
+
+async def test_newest_funding_keeps_paging_past_filtered_physical_rows(fake, monkeypatch):
+    monkeypatch.setenv("FINANCE_BYBIT_BACKFILL_DAYS", "1")
+    monkeypatch.setattr(bybit, "account_scope", lambda: "scope")
+    purchase = pay_purchase()
+    earn = {**purchase, "showBusiType": "fundingAccountRecordEarn", "showBusiTypeEn": "Earn",
+            "descriptionEn": "Redemption", "ioDirection": "I", "currcCursor": "fixture-earn"}
+    reader = FakeReader(lambda path, params: {"list": [purchase]} if params.get("cursor") == "later"
+                        else {"list": [earn], "nextPageCursor": "later"})
+    position = SyncPosition(gap={"code": 1})
+    imported, saved = await bybit_ledger._newest(reader, "scope", 7, spec("funding_pay"), position, NOW)
+    assert imported == 1 and len(fake.ops) == 1 and len(reader.calls) == 2
+    assert reader.calls[1][1]["cursor"] == "later"
+    assert saved.gap is None and saved.cursor_ms == NOW - bybit_ledger.OVERLAP
+
+
+async def test_newest_funding_bad_list_does_not_close_gap(fake, monkeypatch):
+    monkeypatch.setenv("FINANCE_BYBIT_BACKFILL_DAYS", "1")
+    monkeypatch.setattr(bybit, "account_scope", lambda: "scope")
+    position = SyncPosition(gap={"code": 1})
+    for result in ({}, {"list": None}, {"list": {"unexpected": "value"}}):
+        with pytest.raises(ValueError, match="funding history list unavailable"):
+            await bybit_ledger._newest(FakeReader(lambda *_, result=result: result), "scope", 7, spec("funding_pay"), position, NOW)
+    assert not fake.ops and "funding_pay" not in fake.cursors

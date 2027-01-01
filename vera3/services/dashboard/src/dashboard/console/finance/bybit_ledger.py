@@ -178,6 +178,8 @@ async def _newest(reader: object, scope: str, account: int, spec: Endpoint, posi
     imported, window = 0, _open(spec, None, now_ms)
     for _ in range(MAX_PAGES):
         data = await _request(reader, scope, spec, _params(spec, window))
+        if spec.seconds and not isinstance(data.get(spec.list_key), list):
+            raise ValueError("funding history list unavailable")
         rows = data.get(spec.list_key) or []
         ops = [op for row in rows if (op := spec.parse(row)) is not None]
         news = len(ops) - await bybit_history.stored([op.external_hash for op in ops])
@@ -185,7 +187,9 @@ async def _newest(reader: object, scope: str, account: int, spec: Endpoint, posi
         token = _next_token(spec, window, data, len(rows))
         if token is None:  # the whole list in one go: the end is seen, the gap is closed
             return imported, await _save(scope, spec, _closed(spec, position, window))
-        if not news or token == window["token"]:
+        if token == window["token"] and spec.seconds:
+            raise bybit.BybitError(spec.path, -1, "the page cursor does not move")
+        if (not news and not spec.seconds) or token == window["token"]:
             break
         window = {**window, "token": token}
         await asyncio.sleep(PAUSE)
