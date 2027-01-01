@@ -20,12 +20,13 @@ def question_requeued(question: Any) -> Any:
         asked.room == question.room, asked.task_id == question.task_id,
         asked.kind == "question", asked.data["qid"].as_integer() == question.qid,
     ).order_by(asked.id.desc()).limit(1).correlate(question).scalar_subquery()
-    return exists().where(
+    requeued = exists().where(
         event.room == question.room, event.task_id == question.task_id,
         event.kind == "watchdog_action", event.source_kind == "service",
         event.data["action"].as_string() == "pm_requeue", event.at >= question.asked_at,
         event.id > func.coalesce(origin, 0),
     ).correlate(question)
+    return (question.asked_by != "pm") & requeued
 
 
 def question_waiting(room: Any, task_id: Any) -> Any:
