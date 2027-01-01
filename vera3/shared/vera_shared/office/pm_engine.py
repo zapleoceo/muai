@@ -19,11 +19,13 @@ from sqlalchemy import (
     or_,
     select,
 )
+from sqlalchemy.orm import aliased
 
 from vera_shared import flags
 from vera_shared.db.models_room import RoomMessageRow as Reply
+from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
-from vera_shared.room.personal import added_sessions
+from vera_shared.room.personal import added_sessions, rights_names
 from vera_shared.voice_help.policy import AGENT as VOICE
 
 PM = "pm"  # `answered_by` of the role. Never counts as the owner.
@@ -41,7 +43,9 @@ HELPERS = {WITH_PM: "PM", WITH_DISPATCHER: "Server_Dispatcher", WITH_PRIVATE: "D
 PRIVATE_RECIPIENTS = {"claude-duet": "Дуэт", "dot": "DOT"}
 #: The status of a reply that confirms the need for the owner, and of the one whose text closes the question.
 CONFIRMS, CLOSES = "blocked", "done"
-_REQUEST, _REPEAT = "pm-question-", "-2"
+#: A reply that only advises: its text reaches the owner together with the question.
+ADVISES = "info"
+_REQUEST, _REPEAT, _LEAD = "pm-question-", "-2", "lead-"
 _BLANK = " \t\r\n\u00a0\u200b\ufeff"
 REPEATED = "repeated_at"  # in the mark: Duet and DOT were asked for the second time
 AUTOMATIC = "automatic"  # in the mark: the owner gets the question because they stayed silent
@@ -49,6 +53,8 @@ AUTOMATIC = "automatic"  # in the mark: the owner gets the question because they
 WINDOW = timedelta(minutes=3)
 #: Duet and DOT are asked once more after this time. After the same time again the owner gets the question.
 PRIVATE_WINDOW = timedelta(minutes=10)
+#: Replies like "looking into it" hold the question no longer than this, counted from the question itself.
+ANSWER_LIMIT = timedelta(minutes=40)
 
 
 def _mode() -> str:
@@ -96,6 +102,30 @@ def request_id(qid: int, principal: str, *, repeat: bool = False) -> str:
     return f"{_REQUEST}{qid}-{principal}{_REPEAT if repeat else ''}"
 
 
+def lead_request_id(qid: int, computer: str, *, repeat: bool = False) -> str:
+    """The message that asks the lead session of a computer."""
+    return request_id(qid, _LEAD + computer, repeat=repeat)
+
+
+def lead_of(message_id: str | None) -> str | None:
+    """The computer whose lead this message asks."""
+    asked = (message_id or "").removeprefix(_REQUEST).partition("-")[2] if question_of(message_id) is not None else ""
+    return asked.removeprefix(_LEAD).removesuffix(_REPEAT) if asked.startswith(_LEAD) else None
+
+
+def asking_session() -> ScalarSelect[Any]:
+    """The session that asked. Several sessions share one account, so the account alone does not name the author."""
+    return (select(Event.session).where(
+        Event.room == Question.room, Event.task_id == Question.task_id, Event.kind == "question",
+        Event.data["qid"].as_integer() == Question.qid).order_by(Event.id).limit(1).correlate(Question).scalar_subquery())
+
+
+def asks_himself(principal: str, asked_by: str, session: str | None) -> bool:
+    """The curator is the author. A developer under the account of DOT or Duet is not: the curator is still asked.
+    Without a known session the author counts as the curator."""
+    return principal == asked_by and (not session or session.casefold() in rights_names())
+
+
 def first_request(message: Any, principal: str) -> ColumnElement[bool]:
     """The message is the first request about the question to this curator, not the repeat."""
     return and_(message.room == Question.room, message.task_id == Question.task_id, message.from_agent == PM,
@@ -125,7 +155,8 @@ def confirmation() -> ScalarSelect[Any]:
 
 def _from_curator() -> ColumnElement[bool]:
     return and_(Reply.room == Question.room, Reply.task_id == Question.task_id,
-                Reply.from_agent.in_(PRIVATE_RECIPIENTS), Reply.from_agent != Question.asked_by,
+                Reply.from_agent.in_(PRIVATE_RECIPIENTS),
+                or_(Reply.from_agent != Question.asked_by, func.coalesce(Reply.from_session, "") != asking_session()),
                 or_(Reply.from_agent != "dot", Reply.from_session.in_(sorted({"DOT", *added_sessions()}))))
 
 
@@ -134,10 +165,33 @@ def _to_request() -> ColumnElement[bool]:
     return or_(Reply.in_reply_to == own, Reply.in_reply_to == own + _REPEAT)
 
 
+def _from_lead() -> ColumnElement[bool]:
+    """A reply of the very session that was asked as the lead of its computer. `room_post` verifies the session."""
+    asked = aliased(Reply)
+    prefix = literal(_REQUEST) + cast(Question.qid, String) + "-" + _LEAD
+    return and_(Reply.room == Question.room, Reply.task_id == Question.task_id, Reply.in_reply_to.startswith(prefix),
+                select(asked.id).where(asked.room == Reply.room, asked.message_id == Reply.in_reply_to,
+                                       asked.from_agent == PM, asked.to_agent == Reply.from_session)
+                .correlate(Reply).exists())
+
+
 def taken_up(now: datetime) -> ColumnElement[bool]:
-    """Duet or DOT has replied to the request within the last window, so they are at it."""
-    return (select(Reply.id).where(_from_curator(), Reply.created_at > now - PRIVATE_WINDOW,
-                                   _to_request()).correlate(Question).exists())
+    """Somebody who was asked has replied within the last window, so he is at it."""
+    return (select(Reply.id).where(or_(and_(_from_curator(), _to_request()), _from_lead()),
+                                   Reply.created_at > now - PRIVATE_WINDOW).correlate(Question).exists())
+
+
+def overdue(now: datetime) -> ColumnElement[bool]:
+    """No reply holds the question any longer."""
+    return Question.asked_at <= now - ANSWER_LIMIT
+
+
+def advice() -> ScalarSelect[Any]:
+    """The last advice to the owner from those who were asked. A lead cannot confirm the need, his word is advice too."""
+    return (select(Reply.id).where(
+        or_(and_(_from_curator(), _to_request(), Reply.status == ADVISES),
+            and_(_from_lead(), Reply.status.in_((ADVISES, CONFIRMS)))), func.trim(Reply.body, _BLANK) != "",
+    ).order_by(Reply.id.desc()).limit(1).correlate(Question).scalar_subquery())
 
 
 def automatic(mark: Any) -> ColumnElement[bool]:

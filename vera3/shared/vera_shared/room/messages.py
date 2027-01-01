@@ -107,6 +107,11 @@ async def already_posted(room: str, message_id: str) -> bool:
     return await _existing(room, message_id) is not None
 
 
+async def find_message(room: str, message_id: str) -> dict[str, Any] | None:
+    row = await _existing(room, message_id)
+    return message_dict(row) if row is not None else None
+
+
 def _same_payload(r: RoomMessageRow, payload: dict[str, Any]) -> bool:
     return all(getattr(r, k) == v for k, v in payload.items())
 

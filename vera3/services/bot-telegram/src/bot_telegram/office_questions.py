@@ -31,7 +31,7 @@ from vera_shared.timeutil import utc_naive_now
 
 from bot_telegram.office_followup import record_reply
 from bot_telegram.office_links import numbered_message
-from bot_telegram.office_question_text import curator_reason, question_body
+from bot_telegram.office_question_text import curator_words, question_body
 from bot_telegram.office_receipts import (
     HEADER,
     INCOMING,
@@ -75,7 +75,7 @@ async def _claim() -> Delivery | None:
     """Commit a unique claim before sending. An ambiguous outcome is repeated once, with a note."""
     moment, mark, written = utc_naive_now(), aliased(Item), aliased(Item)
     now = moment.isoformat()
-    query = (select(Question, Task, Item, pm_engine.confirmation(), written)
+    query = (select(Question, Task, Item, pm_engine.confirmation(), pm_engine.advice(), written)
              .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
              .outerjoin(Item, and_(Item.kind == KIND, Item.id == cast(Question.qid, String)))
              .where(Question.room == office_room(), Question.status == "open", Task.status.not_in(CLOSED),
@@ -84,13 +84,14 @@ async def _claim() -> Delivery | None:
     query = query.outerjoin(mark, pm_engine.mark_of(mark)).outerjoin(written, owner_text.text_of(written)).where(
         owner_text.settled(written, moment),
         or_(pm_engine.owner_turn(mark), Item.id.is_not(None)),  # a refused delivery is repeated here
-        or_(~pm_engine.automatic(mark), silence_counts(moment)))
+        or_(~pm_engine.automatic(mark),
+            silence_counts(moment, overdue=and_(Item.id.is_(None), pm_engine.overdue(moment)))))
     async with get_session() as db:
         jira = await in_jira(db)
         found = (await db.execute(query.where(Question.qid.not_in(jira)))).first()
         if not found:
             return await _claim_reminder(db, jira) or await claim_incoming(db, now)
-        question, task, claim, reply_id, text = found
+        question, task, claim, reply_id, advice_id, text = found
         if text is None and claim is None and owner_text.pm_writes(question, task):
             await _new_receipt(db, question.qid, owner_text.KIND, owner_text.wanted(question, moment))
             return None
@@ -112,7 +113,7 @@ async def _claim() -> Delivery | None:
         reminded = REMINDED in kept
         return await _compose(db, question, task, claim, text, reminder=reminded,
                               repeat=REPEATED in kept and not reminded,
-                              reason=await curator_reason(db, reply_id))
+                              reason=await curator_words(db, reply_id, advice_id))
 
 
 async def _claim_reminder(db: AsyncSession, jira: list[int]) -> Delivery | None:

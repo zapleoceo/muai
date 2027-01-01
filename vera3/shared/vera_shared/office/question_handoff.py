@@ -21,7 +21,7 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox import live_dispatcher_keys
-from vera_shared.office import pm_engine
+from vera_shared.office import machine_leads, pm_engine
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.question_route import first_responder, in_jira, jira_only
@@ -41,12 +41,16 @@ _FRESH = timedelta(seconds=20)
 _DISPATCH_WINDOW = timedelta(seconds=30)
 _SKIP_ASKERS = {pm_engine.PM, *(name.casefold() for name in DISPATCHERS)}
 _MINUTES = int(pm_engine.PRIVATE_WINDOW.total_seconds() // 60)  # of one window, for the words of a request
+_LIMIT = int(pm_engine.ANSWER_LIMIT.total_seconds() // 60)
+_LAPTOPS = (machine_leads.ACER, machine_leads.ASUS)
 
 
 async def _request(db: AsyncSession, question: Question, *, repeat: bool = False) -> None:
     """The question itself is in the card. Its text is not repeated: the matter may be private."""
+    author = await db.scalar(select(pm_engine.asking_session()).where(Question.qid == question.qid))
+    await _request_leads(db, question, author, repeat=repeat)
     for principal, name in pm_engine.PRIVATE_RECIPIENTS.items():
-        if principal == question.asked_by:
+        if pm_engine.asks_himself(principal, question.asked_by, author):
             continue
         ident = pm_engine.request_id(question.qid, principal, repeat=repeat)
         if await db.scalar(select(Message.id).where(Message.room == question.room, Message.message_id == ident)):
@@ -64,7 +68,31 @@ async def _request(db: AsyncSession, question: Question, *, repeat: bool = False
                   f"продолжить нельзя, ответь на это сообщение со status={pm_engine.CONFIRMS}, своим instance и напиши причину: вопрос "
                   "уйдёт ему вместе с ней. Если вы оба молчите, вопрос обычной карточки сам уйдёт Диме в Telegram "
                   f"через {2 * _MINUTES} минут после первой просьбы. Любой твой ответ на это сообщение, например "
-                  f"«разбираюсь», откладывает это на {_MINUTES} минут."))
+                  f"«разбираюсь», откладывает это на {_MINUTES} минут, но не дольше {_LIMIT} минут от вопроса. "
+                  f"Совет Диме без решения пришли со status={pm_engine.ADVISES}: он увидит его вместе с вопросом."))
+
+
+async def _request_leads(db: AsyncSession, question: Question, author: str | None, *, repeat: bool) -> None:
+    """The live lead of each laptop is asked along with Duet and DOT. He has the rights of any agent: he may close
+    a working question and advise, but a personal card and the matters of the owner stay out of his reach."""
+    task = await db.get(Task, (question.room, question.task_id))
+    if task is None or is_personal(task):
+        return
+    found = await machine_leads.leads(db, utc_naive_now())
+    for lead in (found[computer] for computer in _LAPTOPS if computer in found):
+        ident = pm_engine.lead_request_id(question.qid, lead.computer, repeat=repeat)
+        if (author and lead.session.casefold() == author.casefold()) or await db.scalar(
+                select(Message.id).where(Message.room == question.room, Message.message_id == ident)):
+            continue
+        await add_message(
+            db, room=question.room, task_id=question.task_id, from_agent=pm_engine.PM, to_agent=lead.session,
+            message_id=ident, status="question", in_reply_to=question_message_id(question.qid),
+            body=(f"{lead.session}, ты дежурный {machine_leads.TITLES[lead.computer]}. "
+                  f"{'Вопрос ещё открыт. ' if repeat else ''}Помоги с вопросом №{question.qid} карточки "
+                  f"{question.task_id}. Если он рабочий и ты знаешь ответ, ответь на это сообщение со "
+                  f"status={pm_engine.CLOSES} и своим instance, текст станет ответом исполнителю. Деньги, выдачу прав, "
+                  "сообщения другим людям и необратимое решает только Дима: по ним пришли совет со "
+                  f"status={pm_engine.ADVISES}, он увидит его вместе с вопросом. DOT и Дуэт спрошены одновременно с тобой."))
 
 
 async def pass_on(db: AsyncSession, question: Question, to: str, *, owner_only: bool = False,
@@ -157,10 +185,13 @@ def _not_paused_by_owner() -> ColumnElement[bool]:
     return func.coalesce(pause, "") != "paused"
 
 
-def silence_counts(now: datetime) -> ColumnElement[bool]:
+def silence_counts(now: datetime, *, overdue: ColumnElement[bool] | None = None) -> ColumnElement[bool]:
     """Silence of Duet and DOT may bring the question to the owner. The card may change after the handover, so the bot
-    asks the same before each automatic message."""
-    return and_(~personal_card(Task), _not_paused_by_owner(), ~pm_engine.taken_up(now))
+    asks the same before each automatic message.
+
+    overdue: when it is true, a reply like "looking into it" holds the question no more."""
+    idle = ~pm_engine.taken_up(now)
+    return and_(~personal_card(Task), _not_paused_by_owner(), idle if overdue is None else or_(idle, overdue))
 
 
 def _dispatcher_mark(mark: AliasedClass[Item]) -> ColumnElement[bool]:
@@ -228,7 +259,7 @@ async def route_next(now: datetime, failed: set[int]) -> bool:
     With PM switched off a new question is routed at once, otherwise PM has its time first. The owner gets it by the
     rule of `first_responder`, or when the time after the repeat is over: both laptops may be off, and an open question
     locks the card. A question of a personal card stays with Duet and DOT, one of a card paused by the owner waits.
-    A reply of Duet or DOT gives them one more window.
+    A reply of somebody who was asked gives one more window, up to `ANSWER_LIMIT` from the question.
 
     failed: questions that raised an error in this pass. They are left out, the others go on.
     """
@@ -245,7 +276,7 @@ async def route_next(now: datetime, failed: set[int]) -> bool:
         repeated_at = mark.body[pm_engine.REPEATED].as_string()
         # Counted from the repeat itself: `until` is the deadline of the first request.
         unanswered = and_(repeated_at <= (now - pm_engine.PRIVATE_WINDOW).isoformat(timespec="seconds"),
-                          silence_counts(now))
+                          silence_counts(now, overdue=pm_engine.overdue(now)))
         silent = and_(state == pm_engine.WITH_PRIVATE, or_(and_(repeated_at.is_(None), due), unanswered))
         query = _open_questions(mark, delivery).where(or_(left, offered, silent))
         if (qid := await _lock_candidate(db, query.where(Question.qid.not_in([*await in_jira(db), *failed])))) is None:
