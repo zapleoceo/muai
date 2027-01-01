@@ -56,7 +56,8 @@ pytestmark = pytest.mark.asyncio
 HOUR = timedelta(hours=1)
 # Queries without batches or archived registrations. Overview resolves names only
 # for current actors and coalesces concurrent reads without a journal revision query.
-PLAIN = {"overview": 18, "agents": 16, "stuck": 8, "office/telemetry": 18, "desktop/gantt": 5}
+# The agents screen also reads the quota threshold once, to show it on the session card.
+PLAIN = {"overview": 18, "agents": 17, "stuck": 8, "office/telemetry": 18, "desktop/gantt": 5}
 
 
 async def _run(db, key, state="start", **fields):

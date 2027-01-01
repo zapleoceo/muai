@@ -63,7 +63,9 @@ function sessionFacts(actor, data) {
   const executor = ref ? linkedExecutors(data.people).get(ref) : actor.person;
   const active = Array.isArray(executor?.tasks);
   return [active ? workload([executor]) : note("Нет подтверждённой связи с карточками."),
-    record?.alive && history(record.activity, data.officeAt, false)];
+    record?.alive && history(record.activity, data.officeAt, false),
+    data.reserve_percent != null && note("Новые задачи не выдаются при остатке лимита меньше " + data.reserve_percent +
+      " %. Порог общий для всех агентов.")];
 }
 
 function teamFacts(actor, data) {

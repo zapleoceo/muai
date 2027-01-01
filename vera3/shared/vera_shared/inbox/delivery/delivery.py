@@ -53,13 +53,8 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
         return False
     recipient = details.get("recipient") if details.get("target") == task.responsible else None
     if proof := await delivery_accept._accepted(db, task, now, recipient=recipient):
-        jobs.finish(
-            item,
-            "accepted",
-            accepted_at=jobs.stamp(now),
-            accepted_ms=jobs.elapsed(origin, now),
-            **proof,
-        )
+        jobs.finish(item, "accepted", accepted_at=jobs.stamp(now),
+                    accepted_ms=jobs.elapsed(origin, now), **proof)
         return False
     await delivery_reroute._warn_owner(db, item, task, now)
     if is_self_pickup(task.project):
@@ -101,6 +96,8 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
         chosen = await assignment.assignee(db, task, now, needs)
         misfit = (not chosen.ready or details["state"] == "waiting_executor" if chosen
                   else await delivery_reroute._unfit_name(db, task, needs, now))
+    misfit = misfit or bool(automatic and not addressed) and await selection.name_short(
+        db, task.responsible, now)  # a named executor without quota: another one is looked for
     if (automatic and not task.responsible and not server_dispatcher
             and (await coordinator.choose(db, now, selection.PM)).owner not in delivery_issue.PRINCIPALS):
         task.responsible = SERVER_DISPATCHER
@@ -123,6 +120,8 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
     target_changed = previous_target != task.responsible and (
         previous_target is not None or details.get("escalated_at")
     )
+    if (target_changed or "sent_at" not in details) and await selection.held_for_quota(db, item, task, now):
+        return False
     if target_changed and task.responsible in delivery_issue.PRINCIPALS:
         # Keep distinct message IDs for the new request and its deadline escalation.
         attempt = details.get("attempt", 0) + 3
