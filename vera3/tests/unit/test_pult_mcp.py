@@ -565,3 +565,25 @@ async def test_owner_reads_exact_ci_proof_through_existing_message_operation(das
         assert result["data"]["callbacks"] == [{"result": "already_read", "tries": 1}]
         assert "private-fixture-id" not in str(result) and MAILBOX not in str(result)
         assert (await _tool(c, op, token=ROOM_CLAUDE, **args))["isError"]
+
+
+@pytest.mark.asyncio
+async def test_dot_dismisses_one_inbox_wait_through_signed_pult(dashboard, sqlite_db):
+    from dashboard.console.studio_team import state
+    from test_inbox_dispatch import add
+    from test_inbox_undecided import message
+    from vera_shared.inbox import event_repo
+
+    await add(sqlite_db, *message(1, "reply_needed"))
+    async with _open_client() as client:
+        caller = {"token": CODEX_TOKEN + "h", "hub": "dot"}
+        feed = await _tool(client, "GET inbox", query={"waiting": True, "cards": False}, **caller)
+        item = feed["structuredContent"]["data"]["items"][0]
+        operation = "POST inbox/{event_id}/dismiss-reply"
+        args = {"path": {"event_id": 1}, "body": {"revision": item["reply_revision"]}}
+        result = await _tool(client, operation, **args, **caller)
+        assert result["structuredContent"]["data"] == {"dismissed": True}
+        stale = await _tool(client, operation, **args, **caller)
+        assert stale["structuredContent"]["status"] == 409
+    receipt = await state.find(event_repo.RECEIPT, "1")
+    assert receipt["reply_dismissal"]["by"] == "dot"

@@ -1,4 +1,4 @@
-"""Explicit owner dismissal of an ordinary reply, not a new triage or an outgoing message."""
+"""Explicit dismissal of an ordinary reply, not a new triage or an outgoing message."""
 from __future__ import annotations
 
 import hashlib
@@ -11,6 +11,7 @@ from vera_shared.db.models_inbox import InboxItemRow as Mirror
 from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox import jobs
 from vera_shared.inbox.read_policy import MESSENGERS, Row, signals
+from vera_shared.pult_bridge import ACTOR, VIA_MCP
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import recovery
@@ -47,6 +48,10 @@ def _idle(job: Row | None) -> bool:
 
 
 async def dismiss(event_id: int, expected_revision: str) -> Row:
+    agent = VIA_MCP.get()
+    actor = ACTOR.get() if agent else "owner"
+    if not actor:
+        raise HTTPException(403, "Не определён исполнитель")
     rows = await repo.events(ident=event_id)
     chats = await repo.work_chats()
     if (not rows or rows[0]["source"] not in MESSENGERS
@@ -76,8 +81,9 @@ async def dismiss(event_id: int, expected_revision: str) -> Row:
         if await repo.existing([event_id]) or await repo.voice_owned(event_id):
             raise HTTPException(409, "Входящее связано с другой работой")
         result = {**receipt, "reaction": "memory", "dispatcher_reaction": "no_action",
-                  "reason": "Владелец отметил: ответ не требуется.", "owner_resolved": True,
-                  "reply_dismissal": {"by": "owner", "at": jobs.stamp(utc_naive_now()),
+                  "reason": "Агент отметил, что ответ не требуется." if agent else "Владелец отметил: ответ не требуется.",
+                  **({"manual_decision": True} if agent else {"owner_resolved": True}),
+                  "reply_dismissal": {"by": actor, "at": jobs.stamp(utc_naive_now()),
                                       "previous_reason": receipt.get("reason"),
                                       "previous_reaction": receipt.get("reaction"),
                                       "previous_dispatcher_reaction": "reply_needed", "revision": expected_revision}}
