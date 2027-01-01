@@ -19,7 +19,7 @@ from vera_shared.db.models import EventRow
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room import messages, privacy, task_update, tasks
-from vera_shared.room.task_errors import PersonalCard, TaskBusy, TaskNotFound
+from vera_shared.room.task_errors import PersonalCard, TaskNotFound
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -236,12 +236,12 @@ async def test_a_card_without_a_mark_follows_its_project(sqlite_db):
         await _call(r.room_task_history, fresh, "claude", task_id=CARD)
 
 
-async def test_a_card_out_of_the_queue_is_not_claimed_either(sqlite_db):
+async def test_personal_card_outside_the_queue_can_be_claimed_explicitly(sqlite_db):
     fresh = await _join(sqlite_db, "claude", "Fresh")
     await _open("manual", "family", auto_pickup=False)
-    with pytest.raises(TaskBusy, match="Личный контур"):
-        await tasks.claim(room="main", task_id="manual", agent="claude", lease_seconds=120,
-                          session="Fresh", instance=fresh["instance"])
+    held = await tasks.claim(room="main", task_id="manual", agent="claude", lease_seconds=120,
+                             session="Fresh", instance=fresh["instance"])
+    assert held["lease_holder"] == "claude"
 
 
 async def test_a_move_closes_a_card_but_never_opens_it(sqlite_db):

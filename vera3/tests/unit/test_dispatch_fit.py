@@ -482,8 +482,10 @@ async def test_personal_card_stays_with_its_two_recipients(sqlite_db):
             dot["instance_id"],)
     assert await _step(sqlite_db, now) == ("DOT", "sent")
     assert await _next(able, "claude", "Fresh") is None
-    with pytest.raises(tasks.TaskBusy, match="Личный контур"):
-        await _claim(able, "claude", "Fresh")
+    held = await _claim(able, "claude", "Fresh")
+    assert held["lease_holder"] == "claude"
+    await tasks.release(room="main", task_id="work", agent="claude", fencing_token=held["fencing_token"],
+                        instance=able["instance"], status="open")
     assert not await task_queue.next_task(room="main", project=None, account=None, lease_seconds=60, agent="vera",
                                           session=None, relay=True)
     assert await _next(dot, "dot", "DOT")

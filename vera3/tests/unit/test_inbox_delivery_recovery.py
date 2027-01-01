@@ -386,14 +386,12 @@ async def test_watchdog_recheck_preserves_inflight_delivery(sqlite_db, state):
         assert item.body.get("fence") == body.get("fence")
 
 
-async def test_personal_direct_claim_has_same_guard_as_pull(sqlite_db):
+async def test_personal_direct_claim_allows_an_ordinary_executor(sqlite_db):
     row = task("personal-check")
     row.project, row.responsible = "personal", SERVER_DISPATCHER
     await add(sqlite_db, row)
-    with pytest.raises(tasks.TaskBusy, match="Личный контур"):
-        await tasks.claim(room="main", task_id=row.task_id, agent="dot", session="Developer", lease_seconds=120)
-    result = await tasks.claim(room="main", task_id=row.task_id, agent="claude-duet", lease_seconds=120)
-    assert result["lease_holder"] == "claude-duet"
+    result = await tasks.claim(room="main", task_id=row.task_id, agent="dot", session="Developer", lease_seconds=120)
+    assert result["lease_holder"] == "dot"
 
 
 @pytest.mark.parametrize("delay", [9, 12])

@@ -122,3 +122,5 @@ class AgentsScreen(BaseModel):
     dispatcher: DispatcherCard
     accounts: list[AccountGroup]
     managed: list[ManagedAgent] = []
+    #: общий порог остатка (pick/reserve.py), в карточке агента только для чтения
+    reserve_percent: float | None = None

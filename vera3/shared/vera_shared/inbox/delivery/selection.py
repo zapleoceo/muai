@@ -25,7 +25,7 @@ from vera_shared.office import (
 )
 from vera_shared.office.absence import presence_of
 from vera_shared.office.areas import area_of, load_rules
-from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
+from vera_shared.office.dispatcher_names import DISPATCHERS, SERVER_DISPATCHER
 from vera_shared.office.files_in_work import related_hands
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pick.rank import price_class
@@ -104,12 +104,46 @@ async def _active(db, room: str, now: datetime, avoid: Collection[str] = ()) -> 
                          name == "DOT" and principal in avoid):
             active[name.casefold()] = principal
     registrations = {x.executor_id: x for x in await registry_repo.current_executors(db)}
-    listeners = await pm_reach.listeners(db, room, now, await pm_executor_profiles.profiles(db, now), registrations)
+    profiles = await pm_executor_profiles.profiles(db, now)
+    listeners = await pm_reach.listeners(db, room, now, profiles, registrations)
     for session, principal in sorted(listeners, key=listeners.__getitem__):
         name = LABELS.get(session.casefold())
         if name and pool_rules.in_directory(principal, name) and not (name == "DOT" and principal in avoid):
             active[name.casefold()] = principal
     return active
+
+
+async def _without_short(db, active: dict[str, str], now: datetime) -> dict[str, str]:
+    """Names that may get new work. A recent message or a live poll does not outweigh a low quota."""
+    registrations = {x.executor_id: x for x in await registry_repo.current_executors(db)}
+    short = await pm_reach.short_names(db, now, await pm_executor_profiles.profiles(db, now), registrations)
+    return {name: principal for name, principal in active.items() if (name, principal) not in short}
+
+
+async def name_short(db, label: str | None, now: datetime) -> bool:
+    """Every measured session under this name has less than the threshold left.
+
+    A dispatcher is a queue and a coordinator only hands cards out: neither is ever short."""
+    if not label or label in pm_reach.COORDINATORS or label in DISPATCHERS:
+        return False
+    registrations = {x.executor_id: x for x in await registry_repo.current_executors(db)}
+    profiles = await pm_executor_profiles.profiles(db, now, unknown=True)
+    short = await pm_reach.short_names(db, now, profiles, registrations)
+    mine = {(name.casefold(), principal) for principal, name, _ in profiles.values()
+            if name.casefold() == label.casefold()
+            and (label not in pool_rules.DIRECTORY or pool_rules.in_directory(principal, label))}
+    return bool(mine) and mine <= short
+
+
+async def held_for_quota(db, item: Item, task: Task, now: datetime) -> bool:
+    """A card addressed to a name without quota, also by PM or the owner, keeps the name and waits.
+
+    The ticket keeps the old target, so a changed one is still asked once its window resets."""
+    if not await name_short(db, task.responsible, now):
+        return False
+    jobs.finish(item, "waiting_executor", due=now + timedelta(seconds=30),
+                reason=f"У {task.responsible} остаток лимита меньше порога: карточка ждёт.")
+    return True
 
 
 async def _account(db, room: str, label: str, now: datetime) -> str:
@@ -309,6 +343,8 @@ async def select_executor(project: str, role: str, goal: str, hint: str = "acer"
             known = await declared_models(db, utc_naive_now())
         candidates = [s for s in candidates if s not in exclude and s in known]
     needs = fitness.text_needs(goal, role, project=project) if needs is None else needs
+    async with get_session() as db:
+        active = await _without_short(db, active, utc_naive_now())
     fit: set[tuple[str, str]] = set()
     if needs:
         async with get_session() as db:

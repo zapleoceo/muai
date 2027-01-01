@@ -122,6 +122,7 @@ async def test_managed_services_do_not_create_fake_executor_sessions(sqlite_db, 
     response = await _get()
     assert response.status_code == 200 and "private-test-grant" not in response.text
     data = response.json()
+    assert data["reserve_percent"] == 5
     managed = {a["id"]: a for a in data["managed"]}
     assert len(managed) == len(data["managed"])
     assert {k: a["queue_name"] for k, a in managed.items()} == {
