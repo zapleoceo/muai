@@ -543,11 +543,19 @@ FROM sample
   перезапущен — письмо остаётся непрочитанным.
 - Живой диспетчер (`services/dispatcher`) идёт через тот же `rapid.process_event`.
 
-## instagram и trello
+## instagram
+
+Личный Direct, по умолчанию выключен: `INSTAGRAM_DIRECT=on` запускает цикл `instagram-direct`
+([instagram.md](./instagram.md#приём-direct)). Прежний сборщик работал 2026-06-09 около четырёх часов,
+его код удалён 2026-12-25. Ключ события прежний (`ig:<диалог>:<сообщение>`), повторов со старыми
+событиями нет. В списке действующих источников его нет, подпись старых событий даёт
+`source_registry.unlisted`. Таблица `instagram_sessions` не используется и не удалялась.
+
+## trello
 
 Приём удалён 2026-12-25 (решение владельца); код — в истории git. Сохранённые события
-читаются и ищутся как прежде, названия и значки источников остаются (`source_registry.unlisted`,
-`ui/icons.py`). Таблицы `instagram_sessions` и `trello_boards` не удалялись.
+читаются и ищутся как прежде, название и значок остаются (`source_registry.unlisted`,
+`ui/icons.py`). Таблица `trello_boards` не удалялась.
 
 ## slack
 

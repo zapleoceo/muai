@@ -157,7 +157,7 @@ async def test_server_load_charts(served, chromium, snapshot, width, dark):
     await page.evaluate("dark => localStorage.setItem('vera-os.dark', dark)", str(dark).lower())
     await page.clock.install()
     await page.reload(wait_until="domcontentloaded")
-    await page.locator(".desk-grid").scroll_into_view_if_needed()  # ниже экрана блок не читается
+    await browser.scroll_to(page, ".desk-grid")  # ниже экрана блок не читается
     widget = page.get_by_role("region", name="Нагрузка сервера")
     await expect(widget.locator(".sparkline")).to_have_count(5)
     await expect(widget.get_by_role("slider")).to_have_count(0)  # full charts open on demand
@@ -214,7 +214,7 @@ async def test_stopped_collector_shows_a_gap(served, chromium, snapshot):
     old = time.time() - 60
     os.utime(snapshot, (old, old))
     page, problems = await browser.open_console(chromium, served, 1280)
-    await page.locator(".desk-grid").scroll_into_view_if_needed()  # ниже экрана блок не читается
+    await browser.scroll_to(page, ".desk-grid")  # ниже экрана блок не читается
     widget = page.get_by_role("region", name="Нагрузка сервера")
     await expect(widget.get_by_role("status")).to_have_text("Нет свежих данных")
     await expect(widget.locator(".load-now b").first).to_have_text("—")
@@ -228,7 +228,7 @@ async def test_covered_server_load_skips_desktop_refresh(served, chromium, snaps
     page, problems = await browser.open_console(chromium, served, 1280)
     await page.clock.install()
     await page.reload()
-    await page.locator(".desk-grid").scroll_into_view_if_needed()  # ниже экрана блок не читается
+    await browser.scroll_to(page, ".desk-grid")  # ниже экрана блок не читается
     widget = page.get_by_role("region", name="Нагрузка сервера")
     await expect(widget).to_be_visible()
     seen = []
@@ -258,7 +258,7 @@ async def test_server_load_is_an_ordinary_small_tile(served, chromium, snapshot,
         await page.route("**/api/prefs", lambda route: route.fulfill(json={"prefs": saved}))
         await page.reload()
         await page.locator(".desk-grid.arranged").wait_for()
-    await page.locator(".desk-grid").scroll_into_view_if_needed()  # ниже экрана блок не читается
+    await browser.scroll_to(page, ".desk-grid")  # ниже экрана блок не читается
     await page.locator(".server-load .sparkline").first.wait_for()
     load, sla, metrics, grid = await page.evaluate("""() => ['.server-load', '.desk-sla', '.desk-metrics', '.desk-grid']
         .map(name => document.querySelector(name).getBoundingClientRect().toJSON())""")  # one frame: the desk above still grows

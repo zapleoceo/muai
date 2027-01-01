@@ -1,11 +1,11 @@
-/** Сцена Офиса: участки по ходу работы слева направо и столы исполнителей. Только рисунок, данные приходят готовыми. */
+/** Сцена Офиса: 17 зон на одном полотне, стадии по ходу работы и ветви рядом. Только рисунок, данные приходят готовыми. */
 import { h } from "../dom.js";
-import { icon } from "../kit.js";
 import { silhouette } from "../faces.js";
-import { ART, plant, stack } from "./virtual-office-art.js";
+import { ART, stack } from "./virtual-office-art.js";
 import { cardNumbers, desk, loadDots, stationAvatar, stationName } from "./virtual-office-details.js";
 import { routeSla } from "./office-route-data.js";
 import { inboxList } from "./virtual-office-flow.js";
+import { OWNERS, PLAIN } from "./virtual-office-zones.js";
 
 const CHANNELS = [["gmail","почта"],["telegram","Telegram"],["whatsapp","WhatsApp"],["slack","Slack"],["instagram","Instagram"],
   ["voice","голос"],["voice_command","голосовые команды"],["vera","чат"],["claude","Claude"],["chatgpt","ChatGPT"],["finance","банк"]];
@@ -21,19 +21,18 @@ function trays(counts) {
 function station({id, count, word, state, cards = [], note, counts, model}, {open, openTask, selected, inbox, routes}) {
   const known = count !== null && count !== undefined, loading = state === "loading";
   const sla=id === "dispatch" ? routeSla(inbox?.sla) : null;
-  return h("div", {class:"vo-place", "data-key":id, "data-place":id},h("button", {type:"button", class:"vo-station", "data-key":id, "data-vo-station":id, "data-seat":id, "data-state":state,
+  return h("div", {class:"vo-place", "data-key":id, "data-place":id, "data-zone":OWNERS[id] ? id : null, "data-plain":PLAIN.has(id) ? "" : null},h("button", {type:"button", class:"vo-station", "data-key":id, "data-vo-station":id, "data-seat":id, "data-state":state,
     "aria-expanded":String(selected === id), "aria-controls":"vo-dept-detail", "aria-label":[stationName(id), known ? count : loading ? "загружается" : "неизвестно", word].filter(v => v !== "").join(", "),
     onclick:event => open(id, event.currentTarget)},
-  h("span", {class:"vo-furniture"}, ART[id](), stationAvatar(id, {model}), count > 0 ? stack(count) : null),
+  PLAIN.has(id) ? null : h("span", {class:"vo-furniture"}, ART[id](), stationAvatar(id, {model}), count > 0 ? stack(count) : null),
   h("span", {class:"vo-plaque"}, h("b", {}, stationName(id)), h("strong", {}, known ? String(count) : loading ? "" : "—")),
-  // У сторожа чужие карточки: их знаки читались бы как его собственное состояние.
-  h("span", {class:"vo-tasks"}, ...(id === "watch" ? [] : loadDots(cards))),
+  OWNERS[id] ? h("small", {class:"vo-owner"}, OWNERS[id]) : null,
+  // У ветвей карточки держателей: их знаки читались бы как собственное состояние участка.
+  h("span", {class:"vo-tasks"}, ...(["watch","hold","ask"].includes(id) ? [] : loadDots(cards))),
   word ? h("small", {class:"vo-word"}, word) : null, note ? h("small", {class:"vo-word"}, note) : null, id === "in" ? trays(counts) : null,
   sla ? h("small",{class:"vo-sla"},"SLA · 24 часа · "+sla.percent+" "+sla.target) : null),
   id === "watch" ? null : cardNumbers(id === "in" ? inboxList(inbox).cards : cards,openTask,routes));
 }
-
-const way = key => h("span", {class:"vo-way", "data-key":"way-" + key, "data-way":key, "aria-hidden":"true"}, icon("next", 24));
 
 /** Заготовка стола до первого ответа: место занято, но ни имени, ни состояния ещё нет. */
 const blankDesk = () => h("li", {class:"vo-blank", "aria-hidden":"true"}, h("span", {class:"portrait", "data-maker":"none"}, silhouette()), h("i", {}), h("i", {}));
@@ -60,15 +59,16 @@ function developmentSeats(people, sessions, on) {
 
 /** @param {{stations:object, people:object[], known:boolean, loading:boolean, empty:string|null}} view @param {{open:Function, openPerson:Function, selected:string|null}} on */
 export function sceneView({stations, people, known, loading, empty, inbox, sessions = []}, on) {
-  const at = id => station(stations[id], {...on,inbox});
+  const at = ids => ids.filter(id => stations[id]).map(id => station(stations[id], {...on,inbox}));
+  // Порядок в документе — ход работы: по нему идут клавиатура и чтение с экрана, место задаёт сетка.
   return [
-    ...["in", "dispatch", "pm", "queue", "check", "release"].map(at),
-    ...["in", "dispatch", "pm", "queue", "hall", "check"].map(way),
-    h("section", {class:"vo-hall", "data-key":"hall", "aria-label":"Исполнители", "aria-busy":loading ? "true" : null, "data-people":people.length},
-      h("h3", {}, "Разработка", h("strong", {}, loading ? "" : people.length || known ? String(people.length) : "—")),
+    ...at(["in", "dispatch", "pm", "queue", "offer", "ask", "hold"]),
+    h("section", {class:"vo-hall", "data-key":"hall", "data-zone":"dev", "aria-label":"Исполнители", "aria-busy":loading ? "true" : null, "data-people":people.length},
+      h("h3", {}, "Разработка", h("strong", {}, loading ? "" : people.length || known ? String(people.length) : "—"), h("small", {class:"vo-owner"}, OWNERS.dev)),
       loading ? h("ul", {class:"vo-desks"}, ...Array.from({length:4}, blankDesk)) : people.length ? h("ul", {class:"vo-desks"}, ...developmentSeats(people,sessions,on)) : null,
       empty ? h("p", {class:"vo-note"}, empty) : null),
-    h("div", {class:"vo-service", "data-key":"service", role:"group", "aria-label":"Службы"},
-      ...["finance", "vera", "watch"].map(at), plant()),
+    ...at(["check", "ci", "release", "deploy", "done", "full", "watch", "out"]),
+    h("div", {class:"vo-service", "data-key":"service", "data-zone":"special", role:"group", "aria-label":"Службы"},
+      h("h3", {}, "Службы и Студия", h("small", {class:"vo-owner"}, OWNERS.special)), ...at(["finance", "vera"])),
   ];
 }

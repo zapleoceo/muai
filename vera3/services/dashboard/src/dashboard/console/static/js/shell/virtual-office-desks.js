@@ -67,7 +67,7 @@ function publicCard(item) {
 }
 
 function mail(activity, board, now) {
-  const trays = new Map(), events = [], seen = new Set(), pending = new Map();
+  const trays = new Map(), offers = [], events = [], seen = new Set(), pending = new Map();
   const key = item => cardKey(item.room, item.task_id);
   const cards = new Map(list(board?.items).map(item=>[key(item), item]));
   const projected = item => {
@@ -86,7 +86,7 @@ function mail(activity, board, now) {
     if (!kind || !event.id || seen.has(event.id) || at === null || at > now || !event.source?.agent) continue;
     if (kind !== "done" && !event.target?.agent) continue;
     seen.add(event.id);
-    const from = seatOf(event.source), to = kind === "done" ? "release" : seatOf(event.target);
+    const from = seatOf(event.source), to = kind === "done" ? "done" : seatOf(event.target);
     const active = kind === "offered" && event.active === true && Boolean(event.offer_id);
     const card = projected(event);
     if (card && recent(at, now))
@@ -97,6 +97,7 @@ function mail(activity, board, now) {
   for (const item of openCards(board)) {
     const card = projected(item), offer = pending.get(key(item));
     if (offer?.active) {
+      offers.push(key(item));
       const offered = card && publicCard(offer.event) ? {...card, offer_id:offer.event.offer_id} : {};
       tray(offer.from).outbox.push(offered);
       tray(offer.to).inbox.push(offered);
@@ -106,7 +107,7 @@ function mail(activity, board, now) {
       tray(holder).opened.push(card ? {...card, offer_id:accepted ? offer.event.offer_id : null} : {});
     }
   }
-  return {trays, events};
+  return {trays, offers, events};
 }
 
 /** Источники из safeData. Неполный ответ и закрытая вкладка не свидетельствуют о простое. */

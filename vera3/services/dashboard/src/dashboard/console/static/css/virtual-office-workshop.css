@@ -40,9 +40,8 @@
 .vo-scene [data-folder][data-depth="2"],.vo-scene [data-folder][data-depth="3"] { box-shadow:0 1px #ad996b,0 3px #eee3c7,0 4px 3px #4930006b }
 .vo-scene [data-tray=work] [data-folder] { rotate:-7deg; background-color:#fff; }
 .vo-atelier {
-  grid-area:atelier; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,137px),1fr));
-  align-items:start; gap:var(--vo-corridor-row) var(--vo-corridor); padding:20px; border-top:1px solid var(--line);
-  background:linear-gradient(#38280f05,transparent 14px);
+  grid-column:1/-1; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,112px),1fr));
+  align-items:start; gap:var(--vo-corridor-row) var(--vo-corridor); padding:0;
 }
 .vo-role { position:relative; min-width:0; max-width:100%; }
 .vo-role summary { cursor:pointer; display:grid; grid-template-rows:auto auto 1fr; text-align:center; list-style:none; border-radius:10px; padding:3px; }
@@ -85,7 +84,7 @@
 .vo-bench[data-depot] {background-size:contain; background-repeat:no-repeat;}
 .vo-bench[data-depot="in"] {background-image:url("../img/depot-in.webp")}
 .vo-bench[data-depot="queue"] {background-image:url("../img/depot-queue.webp")}
-.vo-bench[data-depot="release"] {background-image:url("../img/depot-release.webp")}
+.vo-bench[data-depot="out"] {background-image:url("../img/depot-release.webp")}
 .vo-office .vo-equipped .vo-furniture .vo-stack {display:none}
 .vo-bench[data-depot]::before {z-index:-1}
 .vo-bench[data-actor="0"] .vo-rig {--vo-arrival:url("../img/arrival-0.webp")}
@@ -106,27 +105,32 @@
   7%,13%,48%,62%,68% {background-position-x:42.857143%}
 }
 
+/* Полотно из 17 зон. Ширину даёт сама карта, а не окно: увеличение не меняет раскладку. */
+.vo-map {container-type:inline-size;}
 .vo-office .vo-scene {
- grid-template-columns:repeat(6,minmax(0,1fr));grid-template-rows:auto;
- grid-template-areas:"in dispatch pm queue check release" "hall hall hall service service service" "atelier atelier atelier atelier atelier atelier";
  --vo-corridor:32px; --vo-corridor-row:48px; gap:var(--vo-corridor-row) var(--vo-corridor); padding:20px;
+ grid-template-rows:auto; grid-template-columns:repeat(2,minmax(0,1fr));
+ grid-template-areas:"in dispatch" "pm queue" "offer ask" "hold watch" "hall hall" "check ci" "release deploy" "done full" "out out" "service service";
+}
+@container (min-width:620px) {
+ .vo-office .vo-scene {grid-template-columns:repeat(3,minmax(0,1fr));
+  grid-template-areas:"in dispatch pm" "ask queue offer" "hold hall hall" "watch hall hall" "check ci release" "full deploy done" "out service service";}
+}
+@container (min-width:820px) {
+ .vo-office .vo-scene {grid-template-columns:minmax(0,1.9fr) minmax(190px,.62fr) minmax(0,1fr);
+  grid-template-areas:"in dispatch pm" "ask queue hold" "hall offer service" "hall check service" "hall ci service"
+   "hall release service" "watch deploy full" "out done full";}
 }
 .vo-office .vo-scene .vo-hall {width:100%; justify-self:center; align-self:stretch; padding:20px}
 .vo-office .vo-scene .vo-hall h3 {margin-bottom:20px}
 .vo-office .vo-scene .vo-service {gap:var(--vo-corridor-row) var(--vo-corridor); padding:20px; border-top:1px solid var(--line); }
-.vo-office .vo-way,.vo-office .vo-plant {display:none}
 .vo-office .vo-card-numbers {justify-content:center}
 .vo-office .vo-activity-label {min-height:1.4em;}
 .vo-office .vo-scene .vo-equipped {align-content:start}
-@media(max-width:940px) {
- .vo-office .vo-scene {grid-template-columns:repeat(3,minmax(0,1fr)); grid-template-areas:"in dispatch pm" "queue check release" "hall hall hall" "service service service" "atelier atelier atelier"; }
-}
 @media(max-width:620px) {
- .vo-office .vo-scene {grid-template-columns:repeat(2,minmax(0,1fr)); grid-template-areas:"in dispatch" "pm queue" "check release" "hall hall" "service service" "atelier atelier";}
  .vo-office .vo-scene .vo-place .vo-station {display:flex; flex-direction:column; align-items:center;text-align:center;}
  .vo-office .vo-scene .vo-place .vo-plaque {margin:0;}
  .vo-office .vo-scene .vo-service {grid-template-columns:repeat(2,minmax(0,1fr));}
- .vo-office .vo-scene .vo-desks {grid-template-columns:repeat(auto-fit,minmax(min(134px,100%),1fr)); }
 }
 
 .vo-office .vo-scene .vo-station .vo-furniture {width:100%;max-width:164px}
@@ -138,15 +142,8 @@
 .vo-office .vo-person.vo-equipped .vo-person-doing {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .vo-office .vo-scene .vo-service {align-content:center; border-radius:10px; background:linear-gradient(130deg,#c49b6220,#ab864d09)}
 .vo-office .vo-equipped .vo-table {max-width:100%}
-.vo-office .vo-hall:has(.vo-desks li:nth-child(4)) {grid-column:1/-1}
-.vo-office .vo-scene:has(.vo-desks li:nth-child(4)) {grid-template-areas:"in dispatch pm queue check release" "hall hall hall hall hall hall" "service service service service service service" "atelier atelier atelier atelier atelier atelier"}
-@media(max-width:940px) {
- .vo-office .vo-scene:has(.vo-desks li:nth-child(4)) {grid-template-areas:"in dispatch pm" "queue check release" "hall hall hall" "service service service" "atelier atelier atelier"}
-}
 @media(max-width:620px) {
- .vo-office .vo-scene:has(.vo-desks li:nth-child(4)) {grid-template-areas:"in dispatch" "pm queue" "check release" "hall hall" "service service" "atelier atelier"}
  .vo-office .vo-person.vo-equipped {grid-template-columns:1fr; justify-items:center; text-align:center}
- .vo-office .vo-scene .vo-service [data-place=watch] {grid-column:1/-1}
 }
 .vo-office .vo-scene .vo-place > .vo-card-numbers {display:flex;min-height:24px}
 .vo-office .vo-scene .vo-place > .vo-station {min-height:0}
@@ -159,3 +156,54 @@
   inset:auto 0 0; border-left:3px solid #cb9951; background:#f4e9d6; font-size:7px; line-height:1.2;
   box-shadow:0 1px 1px #39281244; padding-inline:2px;
 }
+
+/* Зоны: у каждой своя плита и ответственный. Простым зонам хватает таблички. */
+.vo-place[data-zone="in"] {grid-area:in;}
+.vo-place[data-zone="dispatch"] {grid-area:dispatch;}
+.vo-place[data-zone="pm"] {grid-area:pm;}
+.vo-place[data-zone="queue"] {grid-area:queue;}
+.vo-place[data-zone="offer"] {grid-area:offer;}
+.vo-place[data-zone="ask"] {grid-area:ask;}
+.vo-place[data-zone="hold"] {grid-area:hold;}
+.vo-place[data-zone="watch"] {grid-area:watch;}
+.vo-place[data-zone="check"] {grid-area:check;}
+.vo-place[data-zone="ci"] {grid-area:ci;}
+.vo-place[data-zone="release"] {grid-area:release;}
+.vo-place[data-zone="deploy"] {grid-area:deploy;}
+.vo-place[data-zone="done"] {grid-area:done;}
+.vo-place[data-zone="full"] {grid-area:full;}
+.vo-place[data-zone="out"] {grid-area:out;}
+.vo-office .vo-scene > .vo-place {
+ align-self:center; padding:8px 10px; border:1px solid var(--line); border-radius:10px;
+ background:color-mix(in srgb,var(--elevated) 72%,transparent);
+}
+.vo-office .vo-owner {color:var(--muted); font-size:var(--fs-xs); font-weight:400; line-height:1.3; overflow-wrap:anywhere;}
+.vo-office .vo-scene :is(.vo-hall,.vo-service) h3 {display:flex; flex-wrap:wrap; gap:2px 8px; align-items:baseline; font-size:var(--fs-s);}
+.vo-office .vo-scene .vo-service {align-self:stretch; grid-template-columns:repeat(2,minmax(0,1fr)); align-content:start;}
+.vo-office .vo-service > h3 {grid-column:1/-1;}
+.vo-office [data-plain] .vo-station {padding:0;}
+.vo-office .vo-scene .vo-place[data-plain] > .vo-card-numbers {min-height:0;}
+.vo-office .vo-scene .vo-place[data-plain] .vo-tasks {min-height:0;}
+.vo-office .vo-place[data-plain]:has(.vo-station[data-state="unknown"]) {border-style:dashed;}
+
+.vo-office .vo-scene > :is([data-zone="in"],[data-zone="dispatch"],[data-zone="pm"]) {align-self:stretch;}
+.vo-office .vo-scene .vo-desks {grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));}
+@media(max-width:620px) {.vo-office .vo-scene .vo-hall {padding:14px;} .vo-office .vo-scene .vo-desks {grid-template-columns:repeat(auto-fit,minmax(min(116px,100%),1fr)); }}
+.vo-office .vo-scene .vo-bench {max-width:118px;}
+.vo-office .vo-scene .vo-station .vo-furniture {max-width:118px;}
+.vo-office .vo-card-timing {color:inherit;}
+
+/* План хода работы: линия лежит на полу под зонами и ничего не сообщает о передачах. */
+.vo-lanes {position:absolute; inset:0; z-index:0; width:100%; height:100%; pointer-events:none;}
+.vo-lanes path {fill:none; stroke:color-mix(in srgb,var(--accent) 38%,transparent); stroke-width:3; stroke-linejoin:round; stroke-linecap:round;}
+.vo-sheet[data-back] {background:var(--serious); color:#fff;}
+.vo-sheet[data-demo] {outline:1px dashed var(--accent); outline-offset:2px;}
+
+/* Самый узкий телефон: поля уступают место подписям, коридор остаётся проходимым. */
+@container (max-width:340px) {
+ .vo-office .vo-scene {--vo-corridor:24px; padding:12px;}
+ .vo-office .vo-scene > .vo-place {padding-inline:3px;}
+}
+
+/* Высота до прихода данных: её считает virtual-office-viewport.js, после загрузки она снимается. */
+.vo-office .vo-scene {min-height:var(--vo-reserve,0);}

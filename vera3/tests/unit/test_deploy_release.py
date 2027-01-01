@@ -210,6 +210,19 @@ def test_rollback_command_returns_the_previous_release(stack):
     assert (stack.ref("deployed"), stack.ref("previous")) == (fourth, second)
 
 
+def test_the_version_left_by_a_rollback_can_be_returned(stack):
+    shas = _two_releases(stack)
+    assert stack.rollback().returncode == 0
+    assert stack.rollback_tags() - {stack.ref("deployed")} == {shas[0], shas[2]}   # две копии, не больше
+
+    done = stack.rollback(shas[2])
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (stack.running(), stack.tree(), stack.ref("deployed")) == ({"img-v3"}, "v3", shas[2])
+
+    assert stack.deploy(stack.commit("v4")).returncode == 0
+    assert (stack.ref("previous"), len(stack.rollback_tags())) == (shas[2], 2)
+
+
 def test_two_copies_are_kept_and_the_older_one_can_be_restored(stack):
     shas = [stack.first]
     for version in ("v2", "v3", "v4"):

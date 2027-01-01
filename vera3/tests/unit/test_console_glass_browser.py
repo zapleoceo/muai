@@ -7,6 +7,7 @@ import pytest
 import test_console_browser as shared
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room import tasks
+from view_hold import hold_in_view
 
 served = shared.served
 chromium = shared.chromium
@@ -88,10 +89,10 @@ async def check_desktop(page, width):
     }))
     await page.reload()
     desk = page.locator("#launcher")
-    await desk.locator(".desk-sla").scroll_into_view_if_needed()  # ниже экрана блоки не читаются
+    await shared.scroll_to(page, ".desk-sla")  # ниже экрана блоки не читаются
     await desk.locator(".desk-metric.has-share").get_by_text("96%", exact=True).wait_for()
     await desk.locator(".desk-metric[data-tone=warn]").get_by_text("80%", exact=True).wait_for()
-    await desk.locator(".desk-gantt").scroll_into_view_if_needed()
+    await hold_in_view(desk.locator(".desk-gantt"))
     await desk.locator(".desk-gantt .gantt-lane").first.wait_for()
     assert await desk.locator(".desk-metric").count() == 5
     assert await desk.locator(".desk-gauge").count() == 5

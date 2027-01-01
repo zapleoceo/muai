@@ -182,6 +182,7 @@ export function financeCentered(finance) {
       `в расчёте ${c.planned} планов и ${c.estimated} оценок`,
       c.planned+c.estimated ? "" : "данных для прогноза мало, показан последний остаток без будущих трат",
       data.estimates_saved_on ? "дневные оценки сохранены "+shortDay(data.estimates_saved_on) : "",
+      data.partial?.without_balance ? `учтены движения по счетам без известного остатка: ${data.partial.without_balance}` : "",
       c.unmodelled ? `пропущено неподтверждённых или без суммы и срока: ${c.unmodelled}` : "",
       c.unassigned ? `без однозначной привязки к счёту: ${c.unassigned}` : "",
       c.ambiguous ? `совпадающие названия, баланс не распределён: ${c.ambiguous}` : "",

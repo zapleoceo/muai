@@ -17,7 +17,7 @@ export function flights(scene, still) {
     glows.set(node, setTimeout(() => { delete node.dataset.arrived; glows.delete(node); }, GLOW));
   }
 
-  function fly({from, to, text, talk}, delay) {
+  function fly({from, to, text, talk, back, demo}, delay) {
     const target = to ?? from;
     if (!from || !to || from === to || still()) { if (target) arrive(target); return; }
     const box = sceneBox(scene), centre = node => {
@@ -26,7 +26,7 @@ export function flights(scene, still) {
     };
     const path = sceneCorridor(scene, box, centre(from), centre(to), from, to);
     if (!path || path.distance === 0) { arrive(to); return; }
-    const sheet = h("span", {class:"vo-sheet", "data-talk":talk ? "" : null}, icon(talk ? "broker" : "tasks", 13), h("b", {}, text));
+    const sheet = h("span", {class:"vo-sheet", "data-talk":talk ? "" : null, "data-back":back ? "" : null, "data-demo":demo ? "" : null}, icon(talk ? "broker" : "tasks", 13), h("b", {}, text));
     layer.append(sheet);
     const at = (x, y, scale) => `translate(${x}px,${y}px) translate(-50%,-50%) scale(${scale})`;
     let travelled = 0;

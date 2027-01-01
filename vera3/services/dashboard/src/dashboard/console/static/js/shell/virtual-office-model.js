@@ -1,6 +1,7 @@
 import { utcMs } from "../format.js";
 import { statusOf } from "../ui.js";
 import { identity } from "../views/agents-participants.js";
+import { releaseStep } from "./virtual-office-zones.js";
 
 const closed = i => i.board_stage != null ? i.board_stage === "done" : ["done","cancelled"].includes(i.state);
 const held = i => i.holder && (i.holder.agent !== "vera" || i.holder.session) && !closed(i);
@@ -9,6 +10,7 @@ const ACTOR = new Map([
   ["financier","finance"],["otk","otk"],["office_executor","dev"],["vera","vera"],
   ["office-qa","otk"],["claude","dev"],["claude-cloud","dev"],["codex","dev"],["broker-claude","dev"],["broker-codex","dev"],["broker-opencode-kimi","dev"],
   ["dot","dot"],["duet","duet"],["claude-duet","duet"],["janitor","watch"],["watchdog","watch"],
+  ["outgoing","out"],["sender","out"],["outbound","out"],
 ]);
 export const zoneOf = actor => ACTOR.get(actor?.agent);
 export const cardKey = (room, id) => JSON.stringify([room, id]);
@@ -121,16 +123,17 @@ export function cardView(item) {
 export const openCards = board => (board?.items ?? []).filter(i => !closed(i));
 
 // Участки, где работает сам Пульт. Остальные держатели сидят за столами исполнителей.
-const AT = {dispatch:"dispatch", pm:"pm", otk:"check", finance:"finance", vera:"vera", watch:"watch"};
+const AT = {dispatch:"dispatch", pm:"pm", otk:"check", finance:"finance", vera:"vera", watch:"watch", out:"out"};
 export const stationOf = actor => AT[zoneOf(actor)] ?? null;
 export const seatOf = actor => stationOf(actor) ?? "person:" + identity(actor);
 
-/** Где карточка сейчас, только по доске: сдана на проверку, принята, у держателя или ни у кого. */
+/** Где карточка сейчас, только по доске: на сдаче и выпуске, у держателя, ждёт или свободна. */
 export function placeOf(item) {
   if (closed(item)) return null;
-  if (item.board_stage === "release" || item.board_stage === "check") return item.board_stage;
+  if (item.board_stage === "release" || item.board_stage === "check") return releaseStep(item);
   if (item.board_stage == null && item.review) return item.review === "passed" ? "release" : "check";
-  return leased(item) ? seatOf(item.holder) : "queue";
+  if (leased(item)) return seatOf(item.holder);
+  return item.board_stage === "me" ? "ask" : ["waiting","paused"].includes(item.board_stage) ? "hold" : "queue";
 }
 
 export function placesOf(board) {
@@ -142,9 +145,14 @@ export function placesOf(board) {
   }));
 }
 
-/** Карточки участка. Сторож показывает все проблемные, поэтому они видны и у него, и на своём месте. */
+/** Ветви показывают все свои карточки, поэтому те видны и здесь, и на своём месте: проблемные, ждущие, с вопросом. */
+const MIRROR = {
+  watch:i => flowStage(i) === "problems",
+  hold:i => ["waiting","paused"].includes(i.board_stage),
+  ask:i => i.board_stage === "me" || Boolean(i.asks_owner || i.question_with),
+};
 export function cardsAt(board, place) {
-  const here = place === "watch" ? i => flowStage(i) === "problems" : i => placeOf(i) === place;
+  const here = MIRROR[place] ?? (i => placeOf(i) === place);
   return openCards(board).filter(here).map(cardView);
 }
 

@@ -80,8 +80,9 @@ CATALOG: tuple[Source, ...] = (
 BY_KEY: dict[str, Source] = {s.key: s for s in CATALOG}
 
 
-#: приём удалён, события остались в памяти: (название, значок)
-_RETIRED = {"instagram": ("Instagram", "📸"), "trello": ("Trello", "📋")}
+#: не действующие источники, события остались в памяти: (название, значок, как получали)
+_RETIRED = {"instagram": ("Instagram", "📸", "личный Direct, только при INSTAGRAM_DIRECT=on"),
+            "trello": ("Trello", "📋", "приём удалён, события из истории")}
 
 
 def unlisted(key: str) -> Source:
@@ -91,8 +92,8 @@ def unlisted(key: str) -> Source:
     строки в списке и есть сигнал «пора добавить запись в каталог».
     """
     if key in _RETIRED:
-        title, icon = _RETIRED[key]
-        return Source(key=key, title=title, icon=icon, how="приём удалён, события из истории")
+        title, icon, how = _RETIRED[key]
+        return Source(key=key, title=title, icon=icon, how=how)
     return Source(key=key, title=key, icon="•", how="нет записи в каталоге")
 
 

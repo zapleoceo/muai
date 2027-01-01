@@ -3,6 +3,7 @@ import { h } from "../dom.js";
 import { when } from "../format.js";
 import { officeDesks, deskTracker } from "./virtual-office-desks.js";
 import { officeCourier } from "./virtual-office-courier.js";
+import { PLAIN } from "./virtual-office-zones.js";
 
 const STATION = {pm:"pm", otk:"check", finance:"finance"};
 const states = {work:"За работой", free:"Спит", waiting:"Ожидает", unknown:"Нет данных"};
@@ -52,7 +53,8 @@ export function arrangeStudio(nodes, desks) {
       const state=node.dataset.state;
       const stack=desks.trays.get(seat);
       seen.add(seat);
-      if(["in","release","queue"].includes(seat)) {
+      if(PLAIN.has(seat))continue;
+      if(["in","queue","out"].includes(seat)) {
         const target=cell.querySelector(".vo-furniture")??cell;
         node.classList.add("vo-equipped");
         target.prepend(h("span",{class:"vo-bench","aria-hidden":"true","data-depot":seat},
@@ -79,7 +81,7 @@ export function arrangeStudio(nodes, desks) {
     }
   }
   const extra=desks.roles.filter(r=>!seen.has(keyOf(r.id)) && (r.id!=="developer"||r.running.length||r.queued.length));
-  if(extra.length)nodes.push(h("section",{class:"vo-atelier","data-key":"atelier","aria-label":"Сотрудники Студии"},
+  if(extra.length)nodes.find(n=>n.dataset.zone==="special").append(h("section",{class:"vo-atelier","data-key":"atelier","aria-label":"Сотрудники Студии"},
     ...extra.map(role=>specialty(role,desks.trays))));
   return nodes;
 }

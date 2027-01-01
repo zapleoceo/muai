@@ -441,7 +441,7 @@ async def test_quiet_office_still_shows_who_works_with_whom_and_whose_limit_is_o
         await page.wait_for_function("""() => {
           const stage=document.querySelector('#launcher .vo-office .vo-stage');
           return stage && stage.getAnimations({subtree:true}).every(a => a.animationName === 'vo-typing');
-        }""", timeout=2000)
+        }""", timeout=6000)  # матрица при появлении столов гаснет сама примерно за две секунды
         assert await office.locator(".vo-stage").evaluate("""el => el.getAnimations({subtree:true})
           .filter(a => a.animationName !== 'vo-typing')
           .map(a => [a.animationName, a.effect.target.className, a.transitionProperty])""") == []
@@ -450,6 +450,46 @@ async def test_quiet_office_still_shows_who_works_with_whom_and_whose_limit_is_o
         await expect(office.locator("#vo-dept-detail dt:text-is('Задачу передал') + dd")).to_contain_text("Duet-1")
         assert not errors
     finally:
+        await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 768, 1280])
+async def test_blocks_below_stay_in_place_while_the_canvas_fills(served, chromium, width):
+    """Место под полотно занято до ответа источников: при первом входе примерно, дальше по прошлой высоте."""
+    gate = asyncio.Event()
+
+    def held(handler):
+        async def wait(route):
+            await gate.wait()
+            await handler(route)
+        return wait
+
+    page, errors = await _open(chromium, served, width, {
+        "inbox_error": False, "routes": {pattern: held(handler) for pattern, handler in _routes().items()}})
+    office, people = page.locator("#launcher .vo-office"), page.locator("#launcher .vo-hall .vo-person")
+
+    async def below():
+        return await office.evaluate("el => el.nextElementSibling.getBoundingClientRect().top - el.getBoundingClientRect().top")
+
+    async def shift():
+        gate.clear()
+        await expect(office.locator(".vo-blank")).to_have_count(4)
+        before = await below()
+        gate.set()
+        await expect(people).to_have_count(11)
+        await expect(office.locator("[data-state=loading]")).to_have_count(0)
+        await page.wait_for_timeout(500)
+        return abs(await below() - before)
+
+    try:
+        first = await shift()
+        gate.clear()
+        await page.reload()
+        again = await shift()
+        assert first < 400 and again < 40, (first, again)
+        assert not errors
+    finally:
+        gate.set()
         await page.context.close()
 
 
@@ -635,7 +675,7 @@ async def test_unknown_is_never_shown_as_confirmed(served, chromium, fault):
         people = office.locator(".vo-hall .vo-person")
         lead = people.filter(has=page.locator("b", has_text=re.compile("^Claude-A$")))
         numbers = {key: office.locator(f"[data-vo-metric={key}] strong") for key in ("total", "problems")}
-        entry, release = (office.locator(f"[data-vo-station={key}]") for key in ("in", "release"))
+        entry, release = (office.locator(f"[data-vo-station={key}]") for key in ("in", "done"))
         panel = office.locator("#vo-dept-detail")
 
         async def healthy():
@@ -764,7 +804,7 @@ async def test_first_load_is_a_calm_blank_and_stations_name_real_work(served, ch
     try:
         office = page.locator("#launcher .vo-office")
         await expect(office.locator(".vo-blank")).to_have_count(4)
-        await expect(office.locator("[data-vo-station][data-state=loading]")).to_have_count(9)
+        await expect(office.locator("[data-vo-station][data-state=loading]")).to_have_count(17)
         await expect(office.locator(".vo-group-title")).to_have_count(0)
         await expect(office).not_to_contain_text(re.compile("неизвестно|нет данных|без работы", re.I))
         gate.set()

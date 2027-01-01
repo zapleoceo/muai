@@ -23,6 +23,18 @@ def own_id(client: Any, settings: dict) -> int:
     return int(uid)
 
 
+def inbox_thread(thread: Any) -> dict:
+    return {
+        **fields(thread, ("id", "thread_title", "is_group")),
+        "users": [fields(u, ("pk", "username")) for u in thread.users],
+        # Библиотека отдаёт местное время без зоны, поэтому наружу идёт метка UTC.
+        "messages": [
+            {**fields(m, ("id", "user_id", "text", "item_type")), "at": m.timestamp.timestamp()}
+            for m in thread.messages
+        ],
+    }
+
+
 def execute(client: Any, settings: dict, action: str, args: dict) -> dict:
     if action == "posts":
         posts = client.user_medias_v1(own_id(client, settings), args.get("amount", 3))
@@ -51,6 +63,11 @@ def execute(client: Any, settings: dict, action: str, args: dict) -> dict:
                 for t in client.direct_threads(amount=args.get("amount", 20))
             ]
         }
+    if action == "inbox":
+        threads = client.direct_threads(
+            amount=args["amount"], thread_message_limit=args["per_thread"]
+        )
+        return {"owner_id": str(own_id(client, settings)), "threads": [inbox_thread(t) for t in threads]}
     if action == "messages":
         return {
             "messages": [

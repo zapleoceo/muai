@@ -52,7 +52,7 @@ function column([id, title]) {
 const setText = (node, value) => { if (node.textContent !== value) node.textContent = value; };
 
 /** Доска: каркас строится один раз, `update` правит только изменившиеся карточки. */
-export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
+export function kanbanBoard({ open, loadCompleted }) {
   const columns = COLUMNS.map(column);
   const board = h("div", { class: "board" }, ...columns);
   const load = h("button", { type: "button", class: "ghost", onclick: loadCompleted }, "Загрузить");
@@ -62,12 +62,27 @@ export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
   const light = linkLight(board);
   const root = h("div", { class: "kanban" }, h("div", { class: "toolbar kbar" }), board);
 
-  function reveal() {
-    const column = boardColumn(firstColumn);
-    if (!COLUMNS.some(([id]) => id === column)) return;
-    const target = board.querySelector(`[data-column="${column}"]`);
-    firstColumn = null;
-    if (target) queueMicrotask(() => target.scrollIntoView({ block: "nearest", inline: "nearest" }));
+  /** Колонка, к которой перешли. Скрытая доска не обновлялась, и свежие карточки сдвинут её:
+   * цель держится до данных, прочитанных после перехода, или до первого действия человека. */
+  let goal = null;
+  function aim(name) {
+    goal?.input.abort();
+    const target = columns.find((col) => col.dataset.column === boardColumn(name));
+    goal = target ? { target, since: Date.now(), input: new AbortController() } : null;
+    if (!goal) return;
+    const { signal } = goal.input;
+    for (const type of ["wheel", "touchmove", "pointerdown", "keydown"]) {
+      window.addEventListener(type, () => { goal = null; }, { capture: true, passive: true, once: true, signal });
+    }
+    reveal();
+  }
+  function reveal(at = 0) {
+    if (!goal) return;
+    const { target, since, input } = goal;
+    queueMicrotask(() => target.scrollIntoView({ block: "nearest", inline: "nearest" }));
+    if (at < since) return;
+    input.abort();
+    goal = null;
   }
 
   function counts(completed) {
@@ -113,8 +128,9 @@ export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
     }
   }
 
-  /** @returns {boolean} held — часть правки ждёт, пока пользователь закончит с карточкой. */
-  function update(groups, completed = null) {
+  /** `at` — когда прочитаны данные.
+   * @returns {boolean} held — часть правки ждёт, пока пользователь закончит с карточкой. */
+  function update(groups, completed = null, at = 0) {
     const destinations = new Map();
     for (const [id] of COLUMNS) {
       for (const item of groups[id] || []) destinations.set(taskKey(item), id);
@@ -141,7 +157,7 @@ export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
     ranges();
     counts(completed);
     archiveControls(completed);
-    reveal();
+    reveal(at);
     return held;
   }
 
@@ -150,5 +166,5 @@ export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
     counts(null);
   }
 
-  return { root, update, clearScopeRows, aim: (col) => { firstColumn = col; reveal(); } };
+  return { root, update, clearScopeRows, aim };
 }
