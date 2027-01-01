@@ -128,14 +128,17 @@ async def test_request_timer_reads_only_what_can_change(served, chromium, sqlite
     assert reads[DETAIL] == finished + 2
 
     # Скрытая вкладка: по таймеру ни одного чтения.
-    await page.evaluate("""() => Object.defineProperty(document, 'hidden', {configurable: true, get: () => true})""")
+    await page.evaluate("""() => {
+      Object.defineProperty(document, 'hidden', {configurable: true, get: () => true});
+      document.dispatchEvent(new Event('visibilitychange'));
+    }""")
     total = screen_reads()
     for _ in range(4):
         ticks[0] += 1
         await page.clock.fast_forward(5_000)
     await quiet()
     assert screen_reads() == total
-    await page.evaluate("() => { delete document.hidden; }")
+    await page.evaluate("() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); }")
     await tick("requests")
 
     # Окно закрыто: таймер остановлен.

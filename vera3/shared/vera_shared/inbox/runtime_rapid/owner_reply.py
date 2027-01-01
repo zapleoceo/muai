@@ -14,6 +14,7 @@ from vera_shared.ingest.envelope import parse_content
 from vera_shared.projects.rules import is_owner
 
 _SCOPE = ("telegram_slot", "thread_id", "message_thread_id")
+_GMAIL_CHAIN = 12
 
 
 def _spoken(incoming: Row, reply: Row) -> bool:
@@ -35,7 +36,8 @@ def _spoken(incoming: Row, reply: Row) -> bool:
                and parseaddr(a.get("from") or "")[1].casefold()
                in {address.casefold() for _, address in getaddresses([b.get("to") or ""]) if address})
     topics, other = case_links._topics(incoming), case_links._topics(reply)
-    return bool(own and not (topics and other and topics != other)
+    # Gmail's exact direct parent and recipient establish an answer, not a topic label.
+    return bool(own and (incoming["source"] == "gmail" or not (topics and other and topics != other))
                 and re.sub(r"\[[^\]]*\]", "", parse_content(reply.get("content") or "").body).strip())
 
 
@@ -83,9 +85,28 @@ async def find(db: AsyncSession, row: Row) -> int | None:
     incoming = await db.get(EventRow, row["id"])
     if incoming is None:
         return None
+    if row["source"] == "gmail":
+        return await _gmail_answer(db, incoming, row)
     for event in await owner_reply_repo.candidates(db, incoming):
         if confirms(row, _row(event)):
             return event.id
     if row["source"] != "telegram" or not case_links._topics(row):
         return None
     return continues(row, [_row(event) for event in await owner_reply_repo.following(db, incoming)])
+
+
+async def _gmail_answer(db: AsyncSession, incoming: EventRow, row: Row) -> int | None:
+    """Follow only direct scoped same-case incoming edges until their own sent answer."""
+    pending = [(incoming, row)]
+    seen = {incoming.id}
+    while pending:
+        event, parent = pending.pop(0)
+        for candidate in await owner_reply_repo.candidates(db, event):
+            child = _row(candidate)
+            if confirms(parent, child) and _spoken(row, child):
+                return candidate.id
+            if (candidate.id not in seen and len(seen) < _GMAIL_CHAIN
+                    and case_links.reply_link(parent, child)):
+                seen.add(candidate.id)
+                pending.append((candidate, child))
+    return None

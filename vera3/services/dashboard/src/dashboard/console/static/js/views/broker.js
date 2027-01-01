@@ -1,6 +1,7 @@
 /** Брокер: расходы Веры, каталог моделей, назначения сотрудников и детали отдельных запусков. */
 import {h,sub,box,span,icon,button,modal,hide,form,api,number,usd,stamp,empty,errorPanel,svg,input,select,toast} from "../kit.js";
 import {brokerOverview} from "./broker-overview.js";
+import {readShown} from "../visible.js";
 import {usageView} from "./broker-usage.js";
 import {editAgent} from "./agents.js";
 
@@ -153,6 +154,7 @@ export async function brokerView(ctx,current) {
       ctx.open("broker","models");
     }).then(node => report.replaceChildren(node)).catch(err => report.replaceChildren(errorPanel(err, refresh)));
     const expenses = refresh();
+    readShown(report, () => !report.contains(document.activeElement) && !report.querySelector("details[open]") && refresh(), {fresh: true});
     if (document.querySelector(".br-home")) await Promise.all([monitor.ready, expenses]);
     return root;
   }

@@ -32,6 +32,12 @@ Row = dict[str, Any]
 _ID = re.compile(r"evt-(\d+)-\d+")
 _EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\.[a-z]{2,}", re.IGNORECASE)
 _MASK_CARD = re.compile(r"(?<!\w)\d{4,12}[xX*·•]{2,}\s*(\d{4})(?!\d)")
+_HORIZONTAL_SPACES = str.maketrans({"\u00a0": " ", "\u202f": " "})
+
+
+def canonical(text: str) -> str:
+    """One exact comparison surface; original source rows and provenance hashes stay raw."""
+    return text.translate(_HORIZONTAL_SPACES)
 
 
 def event_id(key: str) -> int | None:
@@ -126,7 +132,7 @@ def body(row: Row) -> str:
 
 def visible(text: str) -> str:
     text = _MASK_CARD.sub(r"···· \1", text)
-    return _EMAIL.sub("[email]", redact_secrets(redact_view(text)))
+    return canonical(_EMAIL.sub("[email]", redact_secrets(redact_view(text))))
 
 
 def same_money(saved: Row, other: Row) -> bool:

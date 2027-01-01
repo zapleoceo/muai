@@ -5,7 +5,7 @@ import { whenFree } from "../keyed.js";
 import { groupTasks, store, taskKey } from "../store.js";
 import { clearStale, showStale } from "../stale.js";
 import { kanbanBoard } from "./kanban.js";
-import { watchRevisions } from "./revision.js";
+import { subscribeShown } from "../visible.js";
 
 const SEARCH_DELAY_MS = 220;
 
@@ -170,12 +170,7 @@ export function tasksView(root, ctx) {
   }
 
   root.replaceChildren(h("p", {class: "muted"}, "Загрузка…"));
-  const stop = watchRevisions(root, () => store.refresh("tasks"));
-  const unsubscribe = store.subscribe("tasks", (state) => {
-    if (!root.isConnected) {
-      cleanup();
-      return;
-    }
+  const unsubscribe = subscribeShown(root, "tasks", (state) => {
     if (query && observedCursor !== null && observedCursor !== state.cursor) {
       refreshPending = true;
       refreshSearch();
@@ -188,7 +183,6 @@ export function tasksView(root, ctx) {
     if (destroyed) return;
     destroyed = true;
     cancelSearch();
-    stop();
     unsubscribe();
   }
 

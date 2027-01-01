@@ -19,6 +19,7 @@ from vera_shared.inbox.runtime_rapid import (
     handover_card,
     handover_repeat,
     owner_question,
+    owner_reply,
 )
 from vera_shared.inbox.runtime_rapid.alarm_context import (
     describe_alarm,
@@ -166,6 +167,13 @@ async def outcome(db: AsyncSession, ticket: Row, row: Row, result: Row, route: s
         return None
     if result.get("_verify_answer") and chat_answer.target(row["source"], row.get("meta")):
         return VERIFY
+    if row.get("source") == "gmail" and not row.get("owner_answer"):
+        if reply := await owner_reply.find(db, row):
+            result["_owner_reply_event"] = reply
+            return OWNER
+        if await handover_repeat.open_repeat(db, row):
+            result["_open_case"] = True
+            return OWNER
     if await owner_question.enqueue(db, row, result):
         return None
     if result.get("_open_case"):

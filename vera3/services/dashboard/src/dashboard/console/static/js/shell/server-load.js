@@ -1,4 +1,4 @@
-/** Нагрузка хоста по времени. Обновляет стол раз в минуту, независимо от потока задач. */
+/** Нагрузка хоста по времени. Стол перечитывает её раз в минуту, пока она видна. */
 import { api, h } from "../kit.js";
 import { lines, sparkline } from "../charts.js";
 
@@ -74,7 +74,7 @@ function panel({ title, speed: isSpeed, series }) {
   return { root, set };
 }
 
-export function serverLoad(visible) {
+export function serverLoad() {
   const note = h("small", { role: "status" });
   const panels = CHARTS.map(panel);
   const buttons = PERIODS.map(([id, label]) => h("button", { type: "button", "aria-pressed": String(id === "day"),
@@ -95,7 +95,7 @@ export function serverLoad(visible) {
   }
 
   async function refresh() {
-    if (!visible() || available === false || loading === period) return;
+    if (available === false || loading === period) return;
     const asked = period;
     const current = ++request;
     loading = asked;
@@ -109,6 +109,7 @@ export function serverLoad(visible) {
       note.textContent = result.counters ? "" : "Нет свежих данных";
     } catch {
       if (current === request) note.textContent = "Нет связи";
+      return false;
     } finally {
       if (current === request) loading = null;
     }

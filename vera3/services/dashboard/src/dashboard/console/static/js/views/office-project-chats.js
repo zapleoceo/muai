@@ -9,7 +9,8 @@ export function projectChats(project) {
   function show(chats) {
     const mark = chat => (chat.text ? "● " : "") + chat.label;
     const options = chats.map(chat => h("option", {value:chat.key}, mark(chat)));
-    const picker = h("select", {}, ...options);
+    // The label wraps the list: without its own name the field would be called by the text of every option.
+    const picker = h("select", {"aria-label":"Чат"}, ...options);
     const memo = h("textarea", {rows:5, maxLength:2000, placeholder:"Как разбирать сообщения этого чата"});
     const status = h("span", {class:"muted", role:"status"});
     const save = h("button", {type:"submit", class:"primary"}, "Сохранить памятку");

@@ -11,11 +11,11 @@ from console_kit import client, console_app
 from dashboard.console.vera import hub_login
 from dashboard.console.vera.gate import PREFIX
 from hub_support import HUB_KEY
+from vera_shared.hub.google_grant import GOOGLE_TOKEN
 from vera_shared.hub.repo_oauth import LoginRequired, open_grant, renew_grant
 from vera_shared.hub.repo_upstreams import list_upstreams, save_upstream
 from vera_shared.hub.search_console import (
     GOOGLE_SEARCH_SCOPE,
-    GOOGLE_SEARCH_TOKEN,
     SITES_URL,
 )
 from vera_shared.hub.spec import UpstreamSpec
@@ -42,7 +42,7 @@ class Google:
 
     def request(self, request: httpx.Request) -> httpx.Response:
         self.calls.append((request.method, str(request.url)))
-        if str(request.url) == GOOGLE_SEARCH_TOKEN:
+        if str(request.url) == GOOGLE_TOKEN:
             data = parse_qs(request.content.decode())
             assert data["client_id"] == [CLIENT_ID] and data["client_secret"] == [APP_SECRET]
             if data["grant_type"] == ["authorization_code"]:
@@ -93,7 +93,7 @@ async def test_consent_checks_exact_property_and_seals_the_separate_grant(google
         accepted = await owner.get(BACK, params=callback)
         assert accepted.status_code == 200
         assert (await owner.get(BACK, params=callback)).status_code == 403
-    assert google.calls == [("POST", GOOGLE_SEARCH_TOKEN), ("GET", URL)]
+    assert google.calls == [("POST", GOOGLE_TOKEN), ("GET", URL)]
     encrypted = await _grant()
     assert encrypted and encrypted.startswith("enc1:")
     grant = open_grant(encrypted)
@@ -126,15 +126,15 @@ async def test_missing_registered_client_does_not_attempt_discovery(google, monk
 
 async def test_new_search_console_consent_fences_an_older_exchanged_callback(google, monkeypatch):
     exchanged, finish = asyncio.Event(), asyncio.Event()
-    verify = hub_login.hub_google_search.verify_property
+    verify = hub_login.hub_google.verify_property
 
-    async def pause_first(http, url, grant):
-        await verify(http, url, grant)
+    async def pause_first(http, google, url, grant):
+        await verify(http, google, url, grant)
         if grant["refresh"] == "fake-refresh":
             exchanged.set()
             await finish.wait()
 
-    monkeypatch.setattr(hub_login.hub_google_search, "verify_property", pause_first)
+    monkeypatch.setattr(hub_login.hub_google, "verify_property", pause_first)
     async with client(console_app()) as owner:
         first = await _begin(owner)
         delayed = asyncio.create_task(owner.get(BACK, params={"state": first["state"], "code": "first"}))
@@ -159,7 +159,7 @@ async def test_refresh_rejects_a_wider_grant_and_ignores_retargeted_property(goo
     async with google.client() as http:
         with pytest.raises(LoginRequired):
             await renew_grant(1, "fake-access", http, expected_url=URL)
-        assert await _grant() is None and google.calls[-1] == ("POST", GOOGLE_SEARCH_TOKEN)
+        assert await _grant() is None and google.calls[-1] == ("POST", GOOGLE_TOKEN)
         calls = len(google.calls)
         await save_upstream(spec(f"{SITES_URL}/sc-domain%3Aother.invalid"), upstream_id=1)
         with pytest.raises(LoginRequired):

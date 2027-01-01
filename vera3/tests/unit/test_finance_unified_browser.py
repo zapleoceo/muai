@@ -7,7 +7,6 @@ from dashboard.console.studio_team import state as st
 from finance_feed_schema import empty_feed
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
-from vera_shared.room import tasks
 from vera_shared.timeutil import utc_naive_now
 
 chromium = browser.chromium
@@ -83,7 +82,10 @@ async def test_unified_finance_history_keeps_filters(served, chromium, monkeypat
         await page.locator("html[data-live=online]").wait_for(state="attached")
         await page.evaluate("() => {const current=Date.now; Date.now=()=>current()+130000;}")
         async with page.expect_response(lambda r: "/api/finance/overview" in r.url, timeout=20000):
-            await tasks.claim(room="main", task_id="finance-refresh", agent="fixture", lease_seconds=900)
+            # Вкладку скрыли и вернули через две минуты: одно чтение, фильтры на месте.
+            await page.evaluate("""() => { for (const hidden of [true, false]) {
+              Object.defineProperty(document, 'hidden', {configurable: true, get: () => hidden});
+              document.dispatchEvent(new Event('visibilitychange')); } }""")
         await history.get_by_text("Списано тогда", exact=True).wait_for()
         assert await account_filter.input_value()==account_id
         assert await view.get_by_label("Направление", exact=True).input_value()=="expense"

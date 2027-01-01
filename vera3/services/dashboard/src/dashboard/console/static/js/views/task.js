@@ -6,7 +6,6 @@ import { duration } from "../format.js";
 import { invalidate, store, taskData } from "../store.js";
 import { liveView } from "../view.js";
 import { personalMark } from "./personal-mark.js";
-import { watchRevisions } from "./revision.js";
 import { actions } from "./task-actions.js";
 import { taskDetails } from "./task-details.js";
 import { handoff } from "./task-handoff.js";
@@ -56,7 +55,7 @@ export function taskView(root, { params }) {
         invalidate();
         await reload(true);
       })))];
-  });
+  }, { topics: ["tasks"] });
   // Связи и общий PR можно добавить после первого показа карточки по прямой ссылке.
   void view.ready.then(loaded => {
     if (loaded === false || !root.isConnected || store.get("tasks").ready) return;
@@ -67,6 +66,5 @@ export function taskView(root, { params }) {
       });
     });
   });
-  const unwatch = watchRevisions(root, () => view.refresh({keepInput: true}));
-  return {...view, destroy: () => { closeMenus(); unwatch?.(); }};
+  return {...view, destroy: closeMenus};
 }

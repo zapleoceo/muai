@@ -4,10 +4,10 @@ import { when } from "../format.js";
 import { api } from "../kit.js";
 import { activityFeed } from "../store.js";
 import { actorName } from "../ui.js";
+import { readShown } from "../visible.js";
 
 export function officeArrivals(ctx, panel) {
-  const state = {id:null, feed:null, list:null, error:false, request:0};
-  const visible = () => panel.root.isConnected && !document.hidden && !panel.root.closest("#launcher[hidden], [data-covered]");
+  const state = {id:null, feed:null, list:null, error:false, request:0, journal:null};
 
   function events() {
     const cards = (state.list?.items ?? []).map(event => ({
@@ -55,23 +55,20 @@ export function officeArrivals(ctx, panel) {
     }
   }
 
-  function refresh(force=false) {
-    if (!visible()) return;
-    if (state.id === "events") return readEvents();
-    // Подписка сама получает изменения. Повторное чтение нужно только по явной команде.
-    if (force && state.id === "in") return state.feed?.refresh?.();
-  }
+  /** Изменения приходят сами, пока панель видна; это повтор по кнопке. */
+  const refresh = () => (state.journal ?? state.feed)?.refresh?.();
 
   function select(id) {
     state.request++;
     state.feed?.stop();
     state.feed?.root.remove();
-    state.feed = state.list = null;
+    state.journal?.stop();
+    state.feed = state.list = state.journal = null;
     state.id = id;
     state.error = false;
     if (id === "in") void readInbox();
-    if (id === "events") void refresh();
+    if (id === "events") state.journal = readShown(panel.root, readEvents, {topics:["tasks"]});
   }
 
-  return {select, events, refresh, destroy:() => select(null)};
+  return {select, events, refresh};
 }

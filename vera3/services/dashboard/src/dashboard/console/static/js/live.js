@@ -39,8 +39,7 @@ export function stopLive() {
   stop();
 }
 
-/** @param {(topics: Map<string,string>|null) => Promise<boolean>} onChange null — все темы;
- * false — повторить чтение даже без нового события. */
+/** @param {(topics: Map<string,string>|null) => void} onChange null — все темы. Сбой чтения повторяет сам блок. */
 const parse = (data) => {
   try { return data ? JSON.parse(data) : null; } catch { return null; }
 };
@@ -56,23 +55,16 @@ export function startLive(onChange, onHello = null) {
   let settle = null;
   let missed = false;
   let reconnect;
-  let retry;
-  let revision = 0;
   // null — будить всё; иначе темы с последними курсорами за пачку
   let topics = new Map();
 
-  async function flush() {
+  function flush() {
     settle = null;
     if (stopped || document.hidden) return;
     missed = false;
-    const current = ++revision;
     const batch = topics;
     topics = new Map();
-    const ok = await onChange(batch);
-    // Курсор потока уже продвинулся. При сбое GET следующий сигнал может не прийти.
-    if (ok === false && !stopped && current === revision && !missed) {
-      retry = setTimeout(() => changed(), POLL_MS);
-    }
+    onChange(batch);
   }
 
   function changed(topic = null, cursor = null) {
@@ -80,7 +72,6 @@ export function startLive(onChange, onHello = null) {
     if (topic === null) topics = null;
     else topics?.set(topic, cursor);
     missed = true;
-    clearTimeout(retry);
     if (!document.hidden && settle === null) settle = setTimeout(flush, SETTLE_MS);
   }
 
@@ -135,7 +126,8 @@ export function startLive(onChange, onHello = null) {
     };
   }
 
-  const resume = () => { if (!document.hidden && missed) { topics = null; changed(); } };
+  // Пропущенные в фоне темы накоплены: видимые блоки догонят только их.
+  const resume = () => { if (!document.hidden && missed) settle ??= setTimeout(flush, 0); };
   document.addEventListener("visibilitychange", resume);
   stop = () => {
     stopped = true;
@@ -144,7 +136,6 @@ export function startLive(onChange, onHello = null) {
     stream?.close();
     document.removeEventListener("visibilitychange", resume);
     clearTimeout(reconnect);
-    clearTimeout(retry);
     polling(false);
     clearTimeout(settle);
   };

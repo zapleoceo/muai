@@ -11,6 +11,7 @@ async def test_events_inside_the_pause_give_one_read_at_its_end(served, chromium
     from playwright.async_api import expect
 
     context, page, problems = await new_page(chromium, served, 1280)
+    await page.set_viewport_size({"width": 1280, "height": 4000})  # весь стол на экране: невидимое не читается
     await page.clock.install()
     asked: list[str] = []
     page.on("request", lambda r: asked.append(r.url.split("/api/")[1].split("?")[0]) if "/api/" in r.url else None)
