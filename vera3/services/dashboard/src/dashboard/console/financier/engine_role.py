@@ -151,11 +151,21 @@ def _decided(now: event_review.Handover, result: tuple[str, str]) -> roles.Done:
     return roles.Done(event_review.LABELS[result[0]], effect)
 
 
+def _project_decided(now: event_review.Handover, project: str | None) -> roles.Done:
+    async def effect() -> None:
+        await event_review.save_project(now, project)
+    return roles.Done("Маршрут проекта определён" if project else "Проект остался не определён", effect)
+
+
 async def _prepare_event(row: Row, ctx: tools.Ctx) -> roles.Request | roles.Done:
     data = row["data"]["payload"]
     now = await event_review.handover(data["event_id"])
     if now is None or now.decided:
         return roles.Done(KNOWN)
+    if now.routing:
+        prompt = await event_review.project_question(now.row)
+        return (_request(row, prompt, {"input": now.input, "project_route": True})
+                if prompt is not None else _project_decided(now, None))
     if now.repair and now.row.get("terminal_question") == "resolved":
         return _decided(now, ("clarify", now.previous.get("reason") or event_review._NO_SUM))
     asked = await event_review.question(now.row, now.policy, ctx)
@@ -170,6 +180,12 @@ async def _apply_event(row: Row, text: str) -> roles.Done | roles.Again:
     now = await event_review.handover(row["data"]["payload"]["event_id"])
     if now is None or now.decided or now.input != row["memo"]["input"]:
         return roles.Done("Событие изменилось, проход поставит его заново")
+    if row["memo"].get("project_route"):
+        if not now.routing:
+            return roles.Done("Маршрут проекта уже определён")
+        return _project_decided(now, event_review.project_verdict(text, now.row["route_candidates"]))
+    if now.routing:
+        return roles.Done("Требуется отдельный выбор проекта")
     try:
         return _decided(now, event_review.verdict(text))
     except (TypeError, ValueError):

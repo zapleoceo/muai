@@ -223,13 +223,27 @@ def _verified(row: dict[str, Any], members: dict[str, list[str]],
     return ProjectChoice(next(iter(verified.values())), "verified", None, sorted(verified))
 
 
-async def verified_projects(rows: list[dict[str, Any]], session: AsyncSession) -> dict[int, ProjectChoice]:
-    """Same trusted signs as `resolve_project`, for a page of events."""
+async def verified_choices(rows: list[dict[str, Any]], session: AsyncSession) -> dict[int, ProjectChoice]:
+    """Trusted project evidence, including conflicts that forbid an inferred choice."""
     if not rows:
         return {}
     members, docs = await _bindings(rows, session)
-    return {row["id"]: choice for row in rows
-            if (choice := _verified(row, members, docs)) and choice.reason == "verified"}
+    return {row["id"]: choice for row in rows if (choice := _verified(row, members, docs))}
+
+
+async def verified_projects(rows: list[dict[str, Any]], session: AsyncSession) -> dict[int, ProjectChoice]:
+    """Same trusted signs as `resolve_project`, for a page of events."""
+    return {ident: choice for ident, choice in (await verified_choices(rows, session)).items()
+            if choice.reason == "verified"}
+
+
+async def configured_project_keys(session: AsyncSession) -> frozenset[str]:
+    """The same canonical vocabulary as owner binding, plus explicitly configured project rules.
+
+    A suggested key is routing evidence, not an owner rule or access grant.
+    """
+    configured = await session.scalars(select(Doc.id).where(Doc.kind == PROJECT_RULES_KIND))
+    return frozenset(KNOWN | {key for name in configured if (key := _key(name))})
 
 
 async def resolve_project(row: dict[str, Any], session: AsyncSession | None = None) -> ProjectChoice:
