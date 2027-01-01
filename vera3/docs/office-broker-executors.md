@@ -215,9 +215,9 @@ CLI печатает и число разных проектов в очеред
 `broker_config.py`: `configured_access`. Значения:
 
 - `none` (по умолчанию, и пустое значение) — `NoVerifiedAccess`: accept отвечает
-  `not_allowed`, прогон не ставится. Так в проде.
+  `not_allowed`, прогон не ставится.
 - `attested` — `PgProjectAccess(ACCESS_ROOM)` (`ACCESS_ROOM = "main"`,
-  [office-workspace-access.md](./office-workspace-access.md)) и проверки `WorkspaceChecks`.
+  [office-workspace-access.md](./office-workspace-access.md)) и проверки `WorkspaceChecks`. Так в проде.
   Статического импорта нет: класс грузится лениво через `importlib`
   (`ACCESS_MODULE` = `vera_shared.office.registry.pg_project_access`, `ACCESS_CLASS` =
   `PgProjectAccess`). В сборке без этого модуля `configured_access` бросает
@@ -367,7 +367,8 @@ CLI печатает и число разных проектов в очеред
 5. `pump` → `pump_run` (`broker_runs.py`; состояние — `broker_run_state.py`: `ActiveRun`, `LeaseHolder`): события прогона
    переводятся `progress_text` (`broker_progress.py`) в `room_task_progress` (`report`)
    — старт, рабочий каталог и коммит, инструменты, файлы, ожидание квоты. Текст модели
-   (`message.delta`) и `usage` в задачу не идут. Аренда продлевается heartbeat раз в
+   (`message.delta`) и `usage` в задачу не идут. Исключение одно: сообщение модели только с оценкой
+   остатка, см. [server-developers.md](server-developers.md#завершение-серверного-прогона-muai). Аренда продлевается heartbeat раз в
    треть `LEASE_S` (900 с), до чтения событий: молчание брокера не отнимает аренду у живого
    прогона. Событий нет дольше `UNREAD_MAX_S` (195 минут, срок прогона с запасом) — аренда больше не
    продлевается. Каждая запись — под `held_row` с instance и fencing.
@@ -456,6 +457,7 @@ CLI печатает и число разных проектов в очеред
 Автоподбор не прекращается по числу попыток. Старая ежедневная сводка об остановленном
 подборе удалена: карточка остаётся в очереди. Повторные блокировки из-за одной помехи
 разбираются PM в исходной карточке с паузой до 30 минут и отдельным шагом устранения помехи.
+После трёх одинаковых итогов серверного исполнителя подряд карточка ждёт решения PM, а не таймера.
 
 **Пустая заявка** (`broker_claim.py`, `EmptyClaim`). Исполнитель на связи, но карточек не получает:
 профиль выключен, брокер отвечает отказом или не отвечает дольше `REFUSED_AFTER` (15 минут) либо у

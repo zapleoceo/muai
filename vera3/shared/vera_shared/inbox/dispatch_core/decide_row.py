@@ -118,7 +118,7 @@ async def decide_row(ports: Ports, ticket: Row, row: Row, budget: float) -> tupl
         if guessed:
             row["_unplaced"] = True
         project = PRIVATE_PROJECT if unplaced else choice.project
-        policy = (None if unplaced else row.get("_policy")) or await load_policy(project, "dispatcher")
+        policy = (None if unplaced else row.get("_policy")) or await load_policy(project, "dispatcher", event=row)
         answer = row.get("owner_answer")
         # A new lease is a new attempt. With the key of an earlier one the Broker returns its old answer, or 409.
         prefix = f"d1-live-{ticket['fence']}"

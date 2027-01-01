@@ -22,10 +22,10 @@ import httpx
 from cryptography.fernet import InvalidToken
 from vera_shared import flags
 from vera_shared.db.models_hub import HubUpstreamRow
-from vera_shared.hub.names import SEARCH_CONSOLE, HubNameError
+from vera_shared.hub.google_connectors import google_access
+from vera_shared.hub.names import HubNameError
 from vera_shared.hub.repo_oauth import open_grant
 from vera_shared.hub.repo_upstreams import list_upstreams
-from vera_shared.hub.search_console import validate_google_search_grant
 from vera_shared.hub.secrets import HubKeyMissing, unseal
 from vera_shared.hub.spec import needs_secret
 from vera_shared.instagram import COMMAND as INSTAGRAM_COMMAND
@@ -121,20 +121,21 @@ def _is_server(up: Upstream) -> bool:
 
 
 def _build(up: Upstream, http: httpx.AsyncClient) -> Client:
-    if f"{up.project}/{up.slug}" == SEARCH_CONSOLE:
+    if (google := google_access(up.project, up.slug)) is not None:
         if up.transport != "http" or up.auth_kind not in ("bearer", "oauth"):
-            raise UpstreamError("down", "Search Console needs HTTP with OAuth or a bearer token")
-        from vera_hub.search_console_mcp import SearchConsoleConnector
+            raise UpstreamError("down", f"{google.title} needs HTTP with OAuth or a bearer token")
+        from vera_hub.google_read import google_connector
 
         try:
             if up.auth_kind == "bearer":
-                return SearchConsoleConnector(http, up.url, up.secret())
+                return google_connector(google, http, up.url, up.secret())
             grant = open_grant(up.grant_enc) if up.grant_enc else {}
-            if not validate_google_search_grant(grant) or grant["search_console_url"] != up.url:
-                raise UpstreamError("down", "Search Console needs a new read-only sign-in")
-            return SearchConsoleConnector(http, up.url, token=OAuthToken(up.id, grant, http, expected_url=up.url))
+            if not google.accepts_for(grant, up.url):
+                raise UpstreamError("down", f"{google.title} needs a new read-only sign-in")
+            return google_connector(google, http, up.url,
+                                    token=OAuthToken(up.id, grant, http, expected_url=up.url))
         except HubNameError as error:
-            raise UpstreamError("down", "Invalid Search Console property URL") from error
+            raise UpstreamError("down", f"Invalid {google.title} property URL") from error
     if up.command == INSTAGRAM_COMMAND:
         if ((up.project, up.slug, up.transport, up.auth_kind) != ("vera", "instagram", "stdio", "none")
                 or up.secret_enc or up.auth_header or up.url):

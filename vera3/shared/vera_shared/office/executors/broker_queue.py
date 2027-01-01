@@ -79,7 +79,7 @@ async def candidates(s: AsyncSession, principal: str, room: str, granted: frozen
 
 async def withheld(s: AsyncSession, task: RoomTaskRow, now: datetime, agent: str,
                    past: PickupReturns) -> str | None:
-    """Почему комната карточку сейчас не выдаёт; None — выдаёт. Принятую ОТК
+    """Почему комната карточку сейчас не выдаёт; None — выдаёт. Сданную на проверку
     карточку комната прячет; явный возврат снимает только этот запрет, остальные те же, что в task_queue."""
     if await offers_repo.can_receive_offer(s, task, now, agent):
         return None

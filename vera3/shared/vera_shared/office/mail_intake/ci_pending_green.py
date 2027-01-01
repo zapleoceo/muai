@@ -1,11 +1,13 @@
 """A recent CI letter may have arrived just as its run was restarted.
 
 Only the same run and attempt, verified green, can turn its pending journal item into
-a harmless handled result. Never contact Gmail, route a failure, or widen the mail scope here.
+a harmless handled result. Orphan branch failures also recheck their exact source and green
+rerun through the intake's historic routing. Never contact Gmail or widen the mail scope here.
 """
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 
 import httpx
@@ -28,7 +30,7 @@ CANDIDATES, CHECKED = 500, 5
 _last: dict[str, datetime] = {}
 
 
-async def _keys(now: datetime) -> list[str]:
+async def _keys(now: datetime) -> list[tuple[str, str]]:
     accounts = trust.personal_accounts()
     scope = gmail_mark_read.exact_scope()
     if not accounts or scope is not None and not scope:
@@ -39,20 +41,22 @@ async def _keys(now: datetime) -> list[str]:
     since = now - WINDOW
     async with get_session() as s:
         found = (await s.execute(
-            select(Signal.key, Signal.created_at)
+            select(Signal.key, Signal.reason, Signal.created_at)
             .join(Receipt, (Receipt.kind == event_repo.RECEIPT)
                   & (Receipt.body["ci_key"].as_string() == Signal.key))
             .join(Event, Receipt.id == cast(Event.id, String))
-            .where(Signal.kind == "ci", Signal.decision == "ignored", Signal.reason == "pending",
+            .where(Signal.kind == "ci", Signal.decision == "ignored",
+                   Signal.reason.in_(("pending", "branch_without_card")),
                    Signal.created_at >= since, Signal.created_at <= now - INTERVAL,
                    Event.source == "gmail", Event.received_at >= since,
                    Event.occurred_at >= since, Event.triage_status == "done",
                    func.lower(Event.account).in_(accounts), exact)
             .distinct().order_by(Signal.created_at, Signal.key).limit(CANDIDATES))).all()
-    return [key for key, _ in found]
+    return [(key, reason) for key, reason, _ in found]
 
 
-async def recheck(http: httpx.AsyncClient) -> None:
+async def recheck(http: httpx.AsyncClient, *,
+                  branch_recheck: Callable[[httpx.AsyncClient, str], Awaitable[None]] | None = None) -> None:
     """At most five normal live checks per pass, each no more often than five minutes."""
     if gmail_mark_read.mode() == "off":
         return
@@ -62,7 +66,7 @@ async def recheck(http: httpx.AsyncClient) -> None:
             del _last[key]
     checked = 0
     allowed = trust.office_repos()
-    for key in await _keys(now):
+    for key, reason in await _keys(now):
         parts = ci_rules.parse_key(key)
         if not parts or parts[0] not in allowed:
             continue
@@ -72,6 +76,12 @@ async def recheck(http: httpx.AsyncClient) -> None:
         checked += 1
         _last[key] = now
         try:
+            if reason == "branch_without_card":
+                if branch_recheck is not None:
+                    await branch_recheck(http, key)
+                if checked >= CHECKED:
+                    break
+                continue
             run = await ci_github.fetch_run(http, repo, run_id)
             proof = (ci_mark_proof.for_run(run, run, ci_rules.SUCCEEDED)
                      if run.run_attempt == attempt and (sha is None or run.head_sha == sha) else None)
@@ -86,6 +96,6 @@ async def recheck(http: httpx.AsyncClient) -> None:
             log.warning("office mail CI pending check: GitHub rate limited")
             return
         except ci_github.GithubUnavailable:
-            pass  # no verified result; the letter remains unread
+            pass  # no verified result; the journal remains unchanged
         if checked >= CHECKED:
             break

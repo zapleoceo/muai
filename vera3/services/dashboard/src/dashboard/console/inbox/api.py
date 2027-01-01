@@ -113,9 +113,14 @@ async def get_dispatcher_route() -> OfficeDispatcherRoute:
 
 
 @router.get("/rules")
-async def get_rules(project: str | None = None, agent: str | None = None) -> dict:
-    doc = rules_editor.rules_document(project, agent)
+async def get_rules(project: str | None = None, agent: str | None = None, chat: str | None = None) -> dict:
+    doc = rules_editor.rules_document(project, agent, chat)
     return await _rules_response(doc)
+
+
+@router.get("/rules/chats")
+async def get_chat_rules(project: str) -> dict:
+    return {"chats": await rules_editor.project_chats(project)}
 
 
 @router.get("/rules/projects")
@@ -127,6 +132,8 @@ async def _rules_response(doc: tuple[str, str]) -> dict:
     text = await rules_editor.read_rules(doc)
     if doc[0] == rules_editor.AGENT_RULES_KIND:
         return {"text": text, "agent": doc[1]}
+    if doc[0] == rules_editor.CHAT_RULES_KIND:
+        return {"text": text, "chat": doc[1]}
     return {"text": text} if doc[0] == rules_editor.COMMON_KIND else {"text": text, "project": doc[1]}
 
 
@@ -134,7 +141,7 @@ def _rules_document(body: dict) -> tuple[str, str]:
     project = body.get("project")
     if project is not None and not isinstance(project, str):
         raise HTTPException(422, "Нужен ключ проекта")
-    return rules_editor.rules_document(project, body.get("agent"))
+    return rules_editor.rules_document(project, body.get("agent"), body.get("chat"))
 
 
 @router.put("/rules", dependencies=[Depends(actions.require_same_origin)])

@@ -76,6 +76,56 @@ async def test_migration_086_is_idempotent_and_allows_ci_failed(pg_db):
     assert "'ci_failed'" in check and "'offer_accepted'" in check and applied == 1
 
 
+async def test_orphan_green_rerun_repairs_receipt_without_dispatch(pg_db, monkeypatch):
+    from office_mail_fake import SHA, FakeGithub, add_mail, run_body
+    from vera_shared.db.models import EventRow
+    from vera_shared.db.models_office_mail import OfficeMailItemRow
+    from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+    from vera_shared.office.mail_intake import (
+        ci_mark_proof,
+        ci_pending_green,
+        ci_service,
+    )
+    from vera_shared.room import tasks
+    from vera_shared.timeutil import utc_naive_now
+
+    monkeypatch.setenv("GMAIL_MARK_READ", "on")
+    monkeypatch.delenv("GMAIL_MARK_READ_EXACT", raising=False)
+    monkeypatch.setattr(ci_pending_green, "_last", {})
+    github = FakeGithub()
+    callbacks = []
+    await add_mail(pg_db, 1, "old")
+    await ci_service.run_once(github.transport(), on_bound=callbacks.append)
+    github.runs[21] = run_body(21)
+    event_id = await add_mail(pg_db, 21, "failure")
+    key = f"ci:zapleoceo/muai:21:1:{SHA}"
+    await ci_service.run_once(github.transport(), on_bound=callbacks.append)
+    await tasks.open_task(room="main", task_id="shipped", agent="acer", title="fix", paths=None,
+                          refs=[{"kind": "url", "ref": "https://github.com/zapleoceo/muai/pull/191"}])
+    async with pg_db() as s:
+        item = await s.get(OfficeMailItemRow, key)
+        assert item.reason == "branch_without_card"
+        item.created_at = utc_naive_now() - timedelta(minutes=6)
+        event = await s.get(EventRow, event_id)
+        event.triage_status = "done"
+        event.received_at = event.occurred_at = utc_naive_now()
+        card = await s.get(RoomTaskRow, ("main", "shipped"))
+        card.status, card.project = "done", "muai"
+    github.attempts[21, 1] = run_body(21)
+    github.runs[21] = github.newest = run_body(21, "success", attempt=2)
+    await ci_service.run_once(github.transport(), on_bound=callbacks.append)
+    await ci_service.run_once(github.transport(), on_bound=callbacks.append)
+    async with pg_db() as s:
+        item = await s.get(OfficeMailItemRow, key)
+        receipt = await s.get(Receipt, ("inbox_receipt", str(event_id)))
+        assert ci_mark_proof.valid(item.data, key, item.reason)
+        assert item.task_ids == receipt.body["task_ids"] == ["shipped"]
+        assert receipt.body["ci_reason"] == "superseded_by_green"
+        assert not list(await s.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "ci_failed")))
+        assert len(list(await s.scalars(select(RoomTaskRow)))) == 1
+    assert callbacks == [event_id]
+
+
 async def test_two_parallel_passes_write_one_event_and_one_wake(pg_db):
     from office_mail_fake import SHA, FakeGithub, add_mail, run_body
     from vera_shared.db.models_office_mail import OfficeMailItemRow

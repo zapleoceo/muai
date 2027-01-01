@@ -10,6 +10,7 @@ from dashboard.console.financier import (
     deps,
     deps_io,
     engine_role,
+    event_outcome,
     event_queue,
     event_review,
 )
@@ -43,15 +44,16 @@ async def _handed():
     return [(row["kind"], row["state"], row["data"]["payload"]) for row in await store.rows()]
 
 
-async def _seed(db, project="veranda", source="telegram", meta=None, tx_id=None):
+async def _seed(db, project="veranda", source="telegram", meta=None, tx_id=None, money=True):
     await ddl(db, LEDGER_DDL[:4])
     await create_tables()
     async with db() as s:
         s.add(EventRow(id=81, source=source, source_event_id="81", metadata_=meta, occurred_at=NOW,
                        project=project, content_text="secret message", triage_status="done"))
         await s.flush()
-        s.add(EventMoneyRow(event_id=81, amount=Decimal(50), currency="USD", origin="text",
-                            occurred_at=NOW, excerpt="secret receipt"))
+        if money:
+            s.add(EventMoneyRow(event_id=81, amount=Decimal(50), currency="USD", origin="text",
+                                occurred_at=NOW, excerpt="secret receipt"))
         s.add(InboxItemRow(source_kind="event", source_ref="81", source=source, tx_id=tx_id, status="decided",
                            reaction="to_finance", kv_receipt={"project": project}, summary="secret summary"))
         await repo.upsert(s, "inbox_agent_rules", "finance", {"text": "role instruction"})
@@ -96,7 +98,8 @@ async def test_unknown_project_single_question_then_requeue(sqlite_db, role):
 
 
 @pytest.mark.parametrize(("case", "expected", "reason"), [
-    ("open", "waiting_owner", None), ("answered", "done", None), ("resolved", "done", None),
+    ("open", "waiting_owner", None), ("answered", "left", "changed"),
+    ("resolved", "left", "question_unavailable"),
     ("waiting_false", "left", "question_mismatch"),
     ("other_question", "left", "question_mismatch"), ("other_room", "left", "question_mismatch"),
     ("outgoing", "left", "question_unavailable"), ("other_source", "left", "question_unavailable"),
@@ -121,6 +124,7 @@ async def test_progress_uses_the_owners_actual_question(sqlite_db, case: str, ex
         async with sqlite_db() as db:
             await repo.upsert(db, kind, "81", {**saved, **changes[case]})
     before = await _body(sqlite_db, QUESTION)
+    before_review = await _body(sqlite_db)
     counts = await event_queue.progress()
     assert {k: counts[k] for k in ("total", "waiting_owner", "done", "left")} == {
         "total": 1, **{k: int(k == expected) for k in ("waiting_owner", "done", "left")},
@@ -130,6 +134,82 @@ async def test_progress_uses_the_owners_actual_question(sqlite_db, case: str, ex
                "other_question": "different_prompt"}
     assert counts.get("question_mismatch_reasons", {}) == ({details[case]: 1} if case in details else {})
     assert await _body(sqlite_db, QUESTION) == before
+    assert await _body(sqlite_db) == before_review
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("confirmed", [False, True])
+async def test_answer_is_reviewed_once_and_not_equated_with_no_operation(sqlite_db, monkeypatch, role, legacy, confirmed):
+    await _seed(sqlite_db, project="personal", money=False)
+    assert await _review() == ((1, 0), set())
+    assert (await event_queue.progress())["waiting_owner"] == 1
+    answer = "Да, я оплатил тестовую услугу 25 USD" if confirmed else "Не знаю, надо найти квитанцию"
+    assert (await clarifications.answer(81, {"answer": answer}))["accepted"]
+    original = await _body(sqlite_db, QUESTION)
+    assert original["status"] == "answered"
+    now = await event_review.handover(81)
+    assert not now.decided
+    # Real model preparation and queue, but the reply is synthetic (no provider).
+    asked = await event_review.question(now.row, now.policy, CTX)
+    assert isinstance(asked, list) and answer in str(asked) and original["question"] in asked[1]["content"]
+    assert event_review._ANSWER_GUIDE in asked[0]["content"]
+    assert (await event_queue.progress())["left_reasons"] == {"changed": 1}
+    assert await _review() == ((0, 0), {81}) and len(await _handed()) == 1
+
+    if legacy:
+        # Reproduce the old transition with the real ask(), not fabricated revision/flags.
+        real_settle = event_outcome.settle
+
+        async def old_settle(db, row, policy, reason):
+            return {"decision": "clarify", "reason": reason, "waiting": await event_outcome.ask(db, row, reason)}
+
+        monkeypatch.setattr(event_outcome, "settle", old_settle)
+        assert await event_review.save(now.row, now.policy, now.previous, ("clarify", "Какая операция подтверждена?"))
+        monkeypatch.setattr(event_outcome, "settle", real_settle)
+        assert (await _body(sqlite_db))["waiting"] is False
+        assert (await event_queue.progress())["left_reasons"] == {"closed_question_pending": 1}
+        now = await event_review.handover(81)
+        assert now.repair and not now.decided
+        assert await _review() == ((0, 0), {81}) and len(await _handed()) == 2
+        assert await _review() == ((0, 0), {81}) and len(await _handed()) == 2
+
+    result = ("include", "Владелец подтвердил оплату") if confirmed else ("clarify", "Нет номера квитанции")
+    assert await event_review.save(now.row, now.policy, now.previous, result)
+    review = await _body(sqlite_db)
+    assert review["decision"] == result[0] and review["reason"] == result[1]
+    if confirmed:
+        assert (await event_queue.progress())["done"] == 1
+    else:
+        assert review["closed_question_reviewed"] and review["waiting"] is False
+        assert (await event_queue.progress())["left_reasons"] == {"question_unavailable": 1}
+    assert (await event_review.handover(81)).decided
+    assert await _review() == ((0, 0), set())
+    assert await _body(sqlite_db, QUESTION) == original and await _body(sqlite_db) == review
+    assert len(await _handed()) == (2 if legacy else 1)
+    assert await sql(sqlite_db, "SELECT count(*) FROM fin_tx_links") == [(0,)]
+
+    # Subsequent evidence invalidates this result and is actually handed to the engine.
+    async with sqlite_db() as db:
+        db.add(EventMoneyRow(event_id=81, amount=Decimal(5), currency="USD", origin="text",
+                             occurred_at=NOW, excerpt="fixture"))
+    assert (await event_queue.progress())["left_reasons"] == {"changed": 1}
+    assert await _review() == ((0, 0), {81})
+
+
+async def test_resolved_no_evidence_settles_on_cadence_without_reopening_question(sqlite_db, role):
+    await _seed(sqlite_db, project="personal", money=False)
+    assert await _review() == ((1, 0), set())
+    # An independent closure retains the question row and its metadata.
+    async with sqlite_db() as db:
+        body = await repo.get_body(db, QUESTION, "81", lock=True)
+        await repo.upsert(db, QUESTION, "81", {**body, "status": "resolved", "closed_by": "owner"})
+    original = await _body(sqlite_db, QUESTION)
+    assert (await event_queue.progress())["left_reasons"] == {"closed_question_pending": 1}
+    assert await _review() == ((1, 0), set())
+    result = await _body(sqlite_db)
+    assert result["decision"] == event_queue.NO_OPERATION and result["waiting"] is False
+    assert await _review() == ((0, 0), set()) and await _handed() == []
+    assert await _body(sqlite_db, QUESTION) == original and await _body(sqlite_db) == result
 
 
 @pytest.mark.parametrize(("source", "meta"), [
