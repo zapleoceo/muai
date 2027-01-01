@@ -353,6 +353,11 @@ Studio к модели исключены из соответствующего 
 и `GET documents/{id}/history`. Сводка включает последние 80 событий и все требующие внимания
 или незавершённые. Аргументы и результаты инструментов запрашиваются при раскрытии записи.
 
+Сухая проба: `POST manual` с `"dry_run": true`. Модель и операции чтения работают как обычно, оболочка выключена.
+Операции записи (`factories.is_write`: обложка, отправка, сохранение) не исполняются, их проверенные аргументы видны
+в `actions` записи с результатом `{"dry_run": true, "executed": false}`. Тот же `request_id` в другом режиме даёт 409.
+Проверяет `tests/unit/test_department_dry_run.py`.
+
 Экономный режим проверяет `tests/unit/test_department_economy.py`, плановые процессы
 `tests/unit/test_department_plan_runs.py`, отправку и роли
 `tests/unit/test_department_sending.py`, миграцию `tests/integration/test_department_runs_migration_pg.py`.

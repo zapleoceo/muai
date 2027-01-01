@@ -72,6 +72,8 @@ async def _route(row: st.Row, fixed: st.Row | None = None) -> st.Row:
         extra = {"economy": True} if duty.get("source") == "schedule" and access.get("prefetch") else {}
         if duty.get("plan"):
             extra["plan"] = duty["plan"]
+        if duty.get("dry_run"):
+            extra["dry_run"] = True
         return await record(row, "queued", "route", f"{duty['title']} → {agent['name']}",
                             duty=duty["id"], duty_rev=duty["rev"], agent=key,
                             version=agent["version"], policy_rev=(await st.policy(key))["rev"],

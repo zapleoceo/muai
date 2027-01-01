@@ -107,6 +107,8 @@ async def submit(row: st.Row, call: st.Row) -> st.Row:
     agent = await plans.current(row["agent"])
     if (row.get("plan") or {}).get("read_only"):
         agent = {**agent, "no_shell": True}
+    if row.get("dry_run"):
+        agent = {**agent, "no_shell": True}  # the shell could act outside the skipped tools
     if models := (row.get("plan") or {}).get("models"):
         agent = {**agent, "model": models[0], "no_shell": True}
     extra: st.Row = {"tools": tools}
