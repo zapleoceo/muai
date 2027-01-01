@@ -116,20 +116,20 @@ async def test_an_ordinary_card_is_offered_and_accepted(sqlite_db):
     assert ok and again == first, again
 
 
-async def test_a_card_marked_before_the_offer_goes_only_to_those_who_read_it(sqlite_db):
-    foreign = await _setup(sqlite_db)
+async def test_marked_card_is_offered_to_an_ordinary_executor_and_bound_to_its_instance(sqlite_db):
+    recipient = await _setup(sqlite_db)
     await _mark_personal(sqlite_db)
-    assert await live.offer_due(router(), "main", CARD) == 0
-    assert await _offers("claude", foreign) == []
-    duet = await _executor("claude-duet", "Duet")
     assert await live.offer_due(router(), "main", CARD) == 1
-    assert await _offers("claude", foreign) == []
-    (offer,) = await _offers("claude-duet", duet)
-    _clean_refusal(*await _accept("claude", foreign, offer), "offer_lost")
+    (offer,) = await _offers("claude", recipient)
+
+    other = await _executor("claude-duet", "Duet")
+    assert await _offers("claude-duet", other) == []
+    _clean_refusal(*await _accept("claude-duet", other, offer), "offer_lost")
     await _no_lease(sqlite_db)
-    ok, first = await _accept("claude-duet", duet, offer)
-    assert ok and first["task_id"] == CARD, first
-    ok, again = await _accept("claude-duet", duet, offer)
+
+    ok, first = await _accept("claude", recipient, offer)
+    assert ok and (first["task_id"], first["title"], first["fencing_token"]) == (CARD, world.SECRET, 1), first
+    ok, again = await _accept("claude", recipient, offer)
     assert ok and again == first, again
 
 

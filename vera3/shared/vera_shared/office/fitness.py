@@ -23,7 +23,6 @@ from vera_shared.office.device_places import places
 from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_estimates import pm_rows
-from vera_shared.room.personal import is_personal
 from vera_shared.timeutil import utc_naive_now
 
 # Voice requests have their own intake and confirmation.
@@ -104,8 +103,8 @@ def text_needs(text: str, role: str = "tech", *, refs: Iterable[Any] | None = No
 
 
 async def card_needs(db: AsyncSession, task: Task) -> Needs:
-    """Only the request itself counts, see owner_text. Personal and voice cards have their own recipients."""
-    if task.room != office_room() or task.task_id.startswith(VOICE) or is_personal(task):
+    """Only the request itself counts, see owner_text. Voice cards have their own recipients."""
+    if task.room != office_room() or task.task_id.startswith(VOICE):
         return Needs()
     text = "\n".join(part for part in await device_route.owner_text(db, task) if part)
     needs = text_needs(text, inbox_profile(task) or direct_role(text), refs=task.refs, paths=task.paths,
