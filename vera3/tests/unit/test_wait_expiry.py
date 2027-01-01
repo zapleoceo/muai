@@ -6,7 +6,11 @@ from datetime import timedelta
 import pytest
 from office_wait_kit import KEY, _open, _pickup, _tick
 from sqlalchemy import select
-from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.db.models_room import (
+    RoomTaskEventRow,
+    RoomTaskQuestionRow,
+    RoomTaskRow,
+)
 from vera_shared.room import (
     owner_actions,
     owner_task_actions,
@@ -92,3 +96,23 @@ async def test_dated_waits_still_expire(sqlite_db, monkeypatch, kind: str) -> No
     before_deadline = now - timedelta(minutes=2) if kind == "snooze" else now
     assert not await _tick(monkeypatch, before_deadline)
     await _pickup(sqlite_db, monkeypatch, now + timedelta(hours=3))
+
+
+async def test_open_pm_question_survives_timeout_and_prior_requeue(sqlite_db, monkeypatch):
+    from vera_shared.room.question_wait import question_waiting
+
+    await _open(sqlite_db)
+    now = utc_naive_now()
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, KEY)
+        row.status = "blocked"
+        row.lease_until = row.waiting_until = now - timedelta(minutes=1)
+        db.add(RoomTaskQuestionRow(room=KEY[0], task_id=KEY[1], asked_by="pm",
+                                   question="Какой вход разрешён?", asked_at=now - timedelta(days=1)))
+        db.add(RoomTaskEventRow(room=KEY[0], task_id=KEY[1], kind="watchdog_action",
+                                source_kind="service", agent="watchdog", data={"action": "pm_requeue"}))
+    for _ in range(2):
+        assert not await _tick(monkeypatch, now)
+    async with sqlite_db() as db:
+        assert await db.scalar(select(question_waiting(*KEY)))
+        assert (await db.get(RoomTaskRow, KEY)).status == "blocked"

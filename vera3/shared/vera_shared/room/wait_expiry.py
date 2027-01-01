@@ -54,6 +54,8 @@ async def _expire_wait(db: AsyncSession, row: RoomTaskRow, now: datetime) -> boo
             )
         )
     )
+    if any(question.asked_by == "pm" for question in pending):
+        return False
     active = {name: event for name, event in pauses.items() if event[1] == "paused"}
     # Only the dated snooze expires; an explicit owner pause takes precedence.
     until = await snooze_until(db, row.room, row.task_id)
