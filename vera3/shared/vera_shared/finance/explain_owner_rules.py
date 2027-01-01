@@ -44,6 +44,8 @@ def _rule(r) -> OwnerRule:
 
 async def _read(where: str, *, learned_only: bool = False) -> list:
     async with get_session() as s:
+        if not await _columns(s, "fin_explain_rules"):  # без миграции 106 правил нет, письма банка проводятся и так
+            return []
         if not await _learning(s):
             return [] if learned_only else (await s.execute(text(
                 f"SELECT {_READ} FROM fin_explain_rules WHERE {where}"))).all()

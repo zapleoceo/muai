@@ -234,13 +234,31 @@ async def lease(s: AsyncSession, row: Task, pull: Pull, text: str, *, submitted_
                              "from_instance": before[1], "return_to": before[0] or submitted_by})
 
 
+async def _submission(s: AsyncSession, row: Task, card: Card) -> Event:
+    """Действующая сдача этого PR. Под блокировкой: сдачу могли отменить после чтения списка."""
+    for _, pull, event in await _handed(s, row.room, Task.task_id == row.task_id):
+        if pull == (card.repo, card.pr):
+            return event
+    raise TaskBusy("сдачу отменили")
+
+
+async def refuse(card: Card, reason: str) -> None:
+    """Сданный PR, который выпуск не берёт: карточка сразу возвращается исполнителю, без сообщения о взятии.
+    Взятие и возврат идут одной транзакцией, поэтому сдача гасится и повторный такт ничего не пишет."""
+    try:
+        async with held(card) as (s, row):
+            submission = await _submission(s, row, card)
+            text = f"{RETURN} PR #{card.pr}: {reason}"
+            await lease(s, row, (card.repo, card.pr), text, submitted_by=submission.agent)
+            await _return(s, row, text, prefer_author=True)
+    except TaskBusy as exc:
+        log.info("return of %s waits: %s", card.task_id, exc)
+
+
 async def take(card: Card) -> bool:
     try:
         async with held(card) as (s, row):
-            submission = next((event for _, pull, event in await _handed(s, row.room, Task.task_id == row.task_id)
-                               if pull == (card.repo, card.pr)), None)
-            if submission is None:
-                raise TaskBusy("сдачу отменили")
+            submission = await _submission(s, row, card)
             holder = row.lease_holder
             text = f"Выпуск PR #{card.pr} ведёт сервер"
             await lease(s, row, (card.repo, card.pr), text, submitted_by=submission.agent)

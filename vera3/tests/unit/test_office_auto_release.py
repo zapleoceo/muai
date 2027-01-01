@@ -742,8 +742,7 @@ async def test_owner_pause_stops_the_merge(sqlite_db, hub) -> None:
     assert hub.calls == [] and (await _card(sqlite_db)).lease_holder == NAME
 
 
-@pytest.mark.parametrize("case", ["merged_by_hand", "draft", "resumed", "older_ref",
-                                  "personal"])
+@pytest.mark.parametrize("case", ["merged_by_hand", "resumed", "older_ref", "personal"])
 async def test_what_the_server_does_not_release(sqlite_db, hub, monkeypatch, case) -> None:
     url = "https://github.com/zapleoceo/{}/pull/7"
     refs = [{"kind": "url", "ref": url.format("muai")}, {"kind": "url", "ref": url.format("AIbroker")}]
@@ -752,13 +751,55 @@ async def test_what_the_server_does_not_release(sqlite_db, hub, monkeypatch, cas
     hub.run("success")
     if case == "merged_by_hand":
         hub.pr.update(merged=True, state="closed")
-    elif case == "draft":
-        hub.pr["draft"] = True
     elif case == "resumed":
         await _record(sqlite_db, "resumed")
     await _ticks(hub, 3)
     card = await _card(sqlite_db)
     assert card.lease_holder == "claude" and card.fencing_token == 1 and hub.calls == []
+
+
+@pytest.mark.parametrize("holder", ["claude", None])
+async def test_handed_in_draft_is_returned_once_and_released_when_ready(sqlite_db, hub, holder) -> None:
+    await _handed(sqlite_db, holder=holder)
+    hub.pr["draft"] = True
+    await _ticks(hub, 3)
+    card = await _card(sqlite_db)
+    assert card.status == "open" and card.lease_holder is None and hub.calls == []
+    assert card.note.startswith(words.RETURN) and "Ready for review" in card.note
+    (told,) = (m for m in await _messages(sqlite_db) if m.status == "request")
+    assert told.to_agent == "claude" and "в черновик" in told.body
+    assert not [m for m in await _messages(sqlite_db) if "Сам не сливай" in m.body]
+    assert len(await _events(sqlite_db, "released")) == 1
+    async with sqlite_db() as s:
+        past = await pickup_returns(s, "main", "t1")
+    assert past.reworks == 1
+
+    hub.pr["draft"] = False
+    await hub.tick()
+    assert (await _card(sqlite_db)).status == "open"  # без новой сдачи сервер её не берёт
+    await _record(sqlite_db, "review")
+    hub.run("success")
+    await _ticks(hub, 2)
+    assert hub.calls == ["merge"] and (await _card(sqlite_db)).lease_holder == NAME
+
+
+@pytest.mark.parametrize("case", ["another_holder", "closed"])
+async def test_draft_return_leaves_other_cards_alone(sqlite_db, hub, case) -> None:
+    await _handed(sqlite_db)
+    hub.pr["draft"] = True
+    if case == "closed":
+        hub.pr["state"] = "closed"
+    else:
+        async with sqlite_db() as s:
+            await s.execute(update(RoomTaskRow).values(lease_holder="codex", fencing_token=2))
+            await s.commit()
+        await _record(sqlite_db, "claimed", agent="codex", fencing_token=2)
+    before = await _card(sqlite_db)
+    await _ticks(hub, 2)
+    card = await _card(sqlite_db)
+    assert (card.status, card.lease_holder, card.fencing_token) == (
+        before.status, before.lease_holder, before.fencing_token)
+    assert await _messages(sqlite_db) == [] and hub.calls == []
 
 
 @pytest.mark.parametrize("case", ["progress", "expired"])
@@ -916,17 +957,27 @@ async def test_submission_releases_only_the_project_of_the_card(sqlite_db, hub, 
     assert hub.calls == (["merge"] if released else [])
 
 
-@pytest.mark.parametrize("case", ["draft", "paused", "resumed", "personal"])
+@pytest.mark.parametrize("case", ["paused", "resumed", "personal"])
 async def test_submission_to_qa_is_stopped_like_any_hand_in(sqlite_db, hub, case) -> None:
     await _held(sqlite_db, project="personal" if case == "personal" else "muai")
     await _submit()
     hub.run("success")
-    if case == "draft":
-        hub.pr["draft"] = True
-    elif case != "personal":
+    if case != "personal":
         await _record(sqlite_db, case)
     await _ticks(hub, 2)
     assert (await _card(sqlite_db)).lease_holder == "claude" and hub.calls == []
+
+
+async def test_draft_with_an_open_owner_question_waits_for_the_answer(sqlite_db, hub) -> None:
+    await _held(sqlite_db)
+    await _submit()
+    hub.pr["draft"] = True
+    async with sqlite_db() as s:
+        s.add(RoomTaskQuestionRow(room="main", task_id="t1", asked_by="pm", question="Где?", status="open"))
+        await s.commit()
+    await _ticks(hub, 2)
+    card = await _card(sqlite_db)
+    assert (card.lease_holder, card.fencing_token) == ("claude", 1) and await _messages(sqlite_db) == []
 
 
 async def test_same_sha_submitted_again_after_a_return_is_a_new_hand_in(sqlite_db, hub) -> None:

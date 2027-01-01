@@ -86,8 +86,8 @@ def _view(r: Any, links: dict[int, list[dict]], rules: dict[str, dict]) -> dict[
             "counterparty": r.counterparty_raw, "description": r.description, "category": r.category,
             "status": r.status or "pending", "explanation": r.explanation, "explained_by": r.explained_by,
             "confidence": r.confidence, "future": explain_questions.for_next(r.counterparty_raw), "links": links.get(r.id, []),
-            # Записано кодом: запись можно отменить, правило из ответа — сузить до его счёта
-            "auto_rule": {"id": None, "narrowed": True, "pair": r.rule if r.rule.startswith(auto_journal.TRANSFER) else None} if r.explained_by == auto_journal.BY_CODE
+            # Записано кодом или Финансистом: запись можно отменить, правило из ответа — сузить до его счёта
+            "auto_rule": {"id": None, "narrowed": True, "pair": r.rule if r.rule.startswith(auto_journal.TRANSFER) else None} if r.explained_by in (auto_journal.BY_CODE, auto_journal.BY_AGENT)
             else rules.get(r.rule) if r.explained_by == auto_journal.BY_RULE else None}
 
 
@@ -237,15 +237,13 @@ async def classify(refs: set[str], tx_id: int, explanation: str, *, future: bool
         raise NotFound(tx_id)
     args = {"text": explanation, "now": (now := utc_naive_now()), "id": tx_id, "refs": sorted(refs)}
     async with get_session() as s:
-        # При FINANCE_EXPLAIN=off ответ владельца принимается и поверх записи правила: его слово сильнее.
-        f5 = explain_view.enabled() and await _f5_available(s)
-        effective_status = explain_view.explanation_field("status", f5)
-        scoped = f"SELECT t.id{_POSTINGS}{explain_view.explanation_join(f5)} WHERE t.id = :id AND {_CONTOUR}"
+        # Ответ владельца сильнее записи кода, модели или правила, поэтому смотрим только на саму операцию.
+        scoped = f"SELECT t.id{_POSTINGS} WHERE t.id = :id AND {_CONTOUR}"
         # Outer condition is rechecked under the transaction row lock when two requests race.
         done = (await s.execute(text(
             "UPDATE fin_transactions AS t SET status = 'explained', explanation = :text, explained_by = 'owner',"
             " confidence = 1.0, explained_at = :now, updated_at = :now"
-            f" WHERE t.id IN ({scoped} AND {_answerable(effective_status)})"
+            f" WHERE t.id IN ({scoped} AND {_answerable('t.status')})"
             f" AND NOT COALESCE(({explain_view.OWNER_ANSWER}), false) RETURNING id, account_id, op_type, amount, currency, counterparty_raw"
         ).bindparams(bindparam("refs", expanding=True)), args)).first()
         if done:
