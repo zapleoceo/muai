@@ -18,7 +18,7 @@ from mcp.types import (
 )
 from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
-from vera_shared.office import agent_answer, pm_engine
+from vera_shared.office import agent_answer, event_wait, pm_engine
 from vera_shared.office.images import read_image
 from vera_shared.office.intake_input import IMAGE_MIMES
 from vera_shared.office.message_files import message_files
@@ -114,7 +114,7 @@ async def room_post(
             raise ValueError(f"in_reply_to message {in_reply_to} not found in room {room}")
         reply_id = prior["message_id"]
     sender = check_session(me, session)
-    if pm_engine.asks_curator(reply_id):
+    if pm_engine.asks_curator(reply_id) or event_wait.is_request(reply_id):
         sender = await caller_session(me, instance)
     settle, qid = None, pm_engine.question_of(reply_id)
     card = await agent_answer.card_of(_room(room), qid) if qid else None

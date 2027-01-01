@@ -31,6 +31,7 @@ from vera_shared.room.owner_block import (
     clear_all_wait,
     owner_wait,
 )
+from vera_shared.room.personal import is_personal
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
@@ -95,7 +96,7 @@ async def _submitted_for_release(s: AsyncSession, row: RoomTaskRow) -> bool:
 async def _wait_for_event(s: AsyncSession, row: RoomTaskRow, qid: int, text: str, by: str | None,
                           now: datetime) -> bool:
     """Ответ велит ждать события: исполнителю делать нечего, карточка ждёт, а ответ уже исполнен сервером."""
-    if (jira_only(row) or owner_wait(row) or row.pending_handoff_to or row.waiting_until and row.waiting_until > now
+    if (jira_only(row) or is_personal(row) or owner_wait(row) or row.pending_handoff_to or row.waiting_until and row.waiting_until > now
             or not event_wait.says_wait(text, released=(row.next_action or "").startswith(delivered.MARK))
             or await event_wait.unread_answers(s, row, qid)):
         return False

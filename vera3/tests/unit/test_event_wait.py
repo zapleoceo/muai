@@ -56,6 +56,13 @@ PICK = {"room": "main", "agent": "codex", "project": None, "lease_seconds": 60, 
     ("Исполнителю карточки вход не выполнять, ждать сообщения DOT.", False, True),
     ("Wait for the nightly pass.", False, True),
     ("Ждать не нужно, вход уже есть.", False, False), ("Не ждать.", False, False),
+    ("Дождись входа, DOT сообщит.", False, True), ("Подождать до завтра.", False, True),
+    ("Ждать не будем, берите вариант Б.", False, False), ("Ждать нет смысла, публикуй.", False, False),
+    ("Ждать нельзя.", False, False), ("Теперь ждать не придётся: доступ есть.", False, False),
+    ("Дождитесь зелёного CI, слейте PR и закройте карточку.", False, False), ("Wait for CI, merge it.", False, False),
+    ("Не выдавать секрет в логах, заменить на маску.", False, False), ("Не выдавать секрет в логах.", False, False),
+    ("Вариант Б. Ждать ответа сервера до 30 секунд.", False, False), ("Жди 5 минут и проверь ещё раз.", False, False),
+    ("Добавь тест, жди события load.", False, False),
     ("Исправь тест и жди CI.", False, False), ("Ждать CI, затем слить.", False, False),
     ("Продолжай. Не закрывать до подтверждённого факта.", True, False),
     ("Формат ISO.", False, False), (None, False, False)])
@@ -64,8 +71,7 @@ def test_only_a_plain_order_to_wait_counts(text, released, waits):
 
 
 @pytest.mark.parametrize("ban", [
-    BANS, "Не расширяй права.", "Новых прав не требуется, доступ не выдавать.", "Запрещено удалять базу.",
-    "Сделать отчёт без удаления данных.", "Do not grant access."])
+    BANS, "Не расширяй права.", "Новых прав не требуется, доступ не выдавать.", "Запрещено удалять базу.", "Do not grant access."])
 def test_a_ban_in_the_card_does_not_make_a_choice_the_owners(ban):
     assert not owner_decides(PASS_OR_RUN, "Финансист", ban)
 
@@ -74,7 +80,15 @@ def test_a_ban_in_the_card_does_not_make_a_choice_the_owners(ban):
     "А. выдать права, Б. не выдавать права", "Не расширять права, но выдать доступ Ивану.",
     "Не удалять архив и удалить базу данных.", "Если не выдать доступ, проба не пройдёт.",
     "Без выдачи доступа проверка невозможна.", "Нельзя не выдать доступ.", "Почему бы не выдать доступ?",
-    "Не позже пятницы выдать доступ.", "Не выдавать доступ, отправить токен клиенту.", "Вариант Б: удалить таблицу."])
+    "Не позже пятницы выдать доступ.", "Не выдавать доступ, отправить токен клиенту.", "Вариант Б: удалить таблицу.",
+    "Не удалось выдать доступ подрядчику.", "Не удалось удалить базу старого стенда.",
+    "Без выдачи доступа подрядчик простаивает.", "Снять запрет на удаление базы.", "Отменить запрет на удаление базы.",
+    "Запрет на удаление данных отменён.", "Без удаления базы миграция упадёт.", "Without granting access the work is blocked.",
+    "Если мы не выдадим доступ, работа встанет.", "Если сегодня не выдать доступ подрядчику, сорвём срок.",
+    "Пока мы не удалим базу, место не освободится.", "Запрещено удалять базу кроме тестовой: её удалить.",
+    "Не выдавать права всем, выдать только подрядчику.", "Варианты: 1) не удалять базу 2) удалить.",
+    "Never delete the table unless the owner approves.", "Не предоставлен доступ подрядчику.", "Not granted access to repo.",
+    "Не удалять базу нельзя.", "А. не удалять базу. Б. удалить."])
 def test_a_real_step_in_the_card_still_goes_to_the_owner(step):
     assert owner_decides("Какой вариант выбрать?", "Отчёт", step)
 
@@ -105,9 +119,10 @@ async def _waits() -> list[Event]:
         return list(await db.scalars(select(Event).where(Event.kind == "waiting").order_by(Event.id)))
 
 
-async def _said(agent="dot", status="done", body="Вход подтверждён.", reply=None):
-    await messages.post_message(room="main", message_id=f"m-{agent}-{status}-{len(body)}", from_agent=agent, body=body,
-                                task_id="t", status=status, in_reply_to=reply)
+async def _said(agent="dot", status="done", body="Вход подтверждён.", session="DOT", reply=True):
+    await messages.post_message(
+        room="main", message_id=f"m-{agent}-{status}-{session}-{reply}-{len(body)}", from_agent=agent, body=body, task_id="t",
+        status=status, from_session=session, in_reply_to=f"pm-event-{(await _waits())[-1].id}" if reply else None)
 
 
 async def _passes(now=None):
@@ -139,6 +154,9 @@ async def test_the_answer_parks_the_card_until_the_event(sqlite_db, engine, text
         await _answer(qid, text)
     await _said(status="info", body="Пока смотрю.")
     await _said(agent="codex")
+    await _said(session="codex-developer")  # the developers share the account of DOT
+    await _said(reply=False, body="Мой PR готов.")
+    await _said(body="Проверил: вход ещё не состоялся.")
     await _passes()
     assert (await _row()).status == "blocked"
     await _said()
@@ -211,6 +229,19 @@ async def test_pm_may_not_wait_for_a_step_of_the_owner(sqlite_db, engine):  # no
     await _block(reason="нет доступа")
     await _finish(await _run(await _event(engine), _reply("wait", "dot", "Дмитрий должен выдать доступ к серверу")))
     assert len(await _questions()) == 1 and not await _waits()
+
+
+@pytest.mark.asyncio
+async def test_pm_may_not_hide_a_request_for_access_behind_a_wait(sqlite_db, engine):  # noqa: F811
+    await _block(reason="Нужно выдать доступ к серверу, без решения владельца не продолжить")
+    await _finish(await _run(await _event(engine), _reply("wait", "dot", "Появится вход на сервер, DOT проверит")))
+    assert len(await _questions()) == 1 and not await _waits()
+
+
+@pytest.mark.asyncio
+async def test_a_personal_card_returns_as_before(sqlite_db, engine):  # noqa: F811
+    await _answer(await _asked(personal=True), "Ждать ответа врача.", by="owner")
+    assert (await _row()).status == "open" and not await _waits()
 
 
 @pytest.mark.asyncio

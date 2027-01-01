@@ -15,9 +15,10 @@ from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office.pm_engine import PM, PRIVATE_RECIPIENTS, asks_curator
+from vera_shared.office.pm_engine import PM, PRIVATE_RECIPIENTS
 from vera_shared.redact_view import redact_view
 from vera_shared.room.messages import add_message
+from vera_shared.room.personal import private_recipient
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.room.transitions import HOLDER, By, drop_lease, move
@@ -30,18 +31,24 @@ CHECK_EVERY = timedelta(days=1)
 SILENT = 3
 GIST = 400
 _URL = re.compile(r"https?://\S+")
-_CLAUSE = re.compile(r"[.!?;,:\n]+|\s[—–-]\s")
-_WAIT = re.compile(r"\W*(?:(?:и|а|просто|пока|только|теперь|нужно|надо|карточк\w*|исполнител\w*)\s+)*"
-                   r"(?:ждать|жд[её]м|жди(?:те)?|дождаться|дожд[её]мся|дождитесь|ожидать|ожидаем|wait for|keep waiting)\b", re.I)
-_NO_HANDOUT = re.compile(r"\bне (?:выдавать|раздавать|возвращать в (?:общую )?очередь)\b", re.I)
-#: «Ждать не нужно» is the opposite.
-_DENIED = re.compile(r"\bне (?:нужно|надо|стоит|требуется|обязательно|следует)\b|\bнезачем\b|\bбольше не\b", re.I)
-#: The answer also names work, so the card goes to an executor.
-_WORK = re.compile(r"(?<!не )\b(?:продолж(?:ай|айте|ать|аем)|(?:с)?дела(?:й|йте|ть)|исправ(?:ь|ьте|ить)|доработа(?:й|йте|ть)|"
-                   r"реализу(?:й|йте)|реализовать|выпусти(?:те|ть)?|выложи(?:те|ть)?|запусти(?:те|ть)?|потом|затем|после этого|"
-                   r"continue|then)\b", re.I)
+_SENTENCE = re.compile(r"[.!?;\n]+")
+_CLAUSE = re.compile(r"[,:]|\s[—–-]\s")
+_VERB = (r"(?:подождать|ждать|жд[её]м|жди(?:те)?|подожди(?:те)?|дождаться|дожд[её]мся|дождись|дождитесь|ожидать|ожидаем|"
+         r"пусть жд[её]т|wait for|keep waiting)")
+_WAIT = re.compile(rf"\W*(?:(?:и|а|просто|пока|теперь|нужно|надо)\s+)*{_VERB}\b(?P<what>.*)", re.I | re.S)
+_NO_HANDOUT = re.compile(r"\bкарточк\w+ (?:\w+ )?не (?:выдавать|раздавать|возвращать в (?:общую )?очередь)\b", re.I)
+#: «Ждать не будем», «ждать нет смысла», a wait inside a program and a check of the executor's own pull request.
+_NOT_EVENT = re.compile(r"\b(?:не|нет|нельзя|незачем|хватит|no|not|ci|pr|секунд\w*|минут\w*|сборк\w*|тест\w*|seconds?|minutes?)\b", re.I)
+#: The answer also names work or a choice. Wide on purpose: any other order means that an executor is needed.
+_WORK = re.compile(
+    rf"(?<!не )\b(?!{_VERB}\b)(?:\w{{2,}}(?:ать|ять|ить|еть|уть|ыть|оть|йти|ести)(?:ся)?|\w+(?:йте|ите|ьте)(?:сь)?|\w+[ауя]й|"
+    r"вар[иі]ант\w*|выбира\w+|бер[иу]|возьми|проверь|добавь|исправь|поставь|оставь|убери|замени|выложи|слей|закрой|открой|"
+    r"запусти|спроси|сообщи|выпусти|почини|готовь|потом|затем|после этого|"
+    r"then|merge|continue|deploy|fix|use|add|check|run|close|open|publish|release|make|do|replace|set|send|start)\b", re.I)
 #: On a card whose code is released «не закрывать до подтверждённого факта» leaves nothing to do but wait.
-_HOLD_OPEN = re.compile(r"\bне закрыва\w+\b[^.!?\n]{0,60}\bдо\b[^.!?\n]{0,40}\b(?:факт|событи|результат|подтвержд|итог)", re.I)
+_HOLD_OPEN = re.compile(r"\bне закрывать\b[^.!?\n]{0,60}\bдо\b[^.!?\n]{0,40}\b(?:факт|событи|результат|подтвержд|итог)", re.I)
+_REQUEST = "pm-event-"
+_NOT_YET = re.compile(r"\b(?:ещё|еще|пока|so far) не|\bне (?:состоял|наступил|подтвержд)|\bnot yet\b", re.I)
 
 
 def says_wait(text: str | None, *, released: bool = False) -> bool:
@@ -49,8 +56,16 @@ def says_wait(text: str | None, *, released: bool = False) -> bool:
     text = text or ""
     if _WORK.search(text):
         return False
-    return bool(any(_WAIT.match(part) and not _DENIED.search(part) for part in _CLAUSE.split(text))
-                or _NO_HANDOUT.search(text) or released and _HOLD_OPEN.search(text))
+    clauses = [part for sentence in _SENTENCE.split(text) for part in _CLAUSE.split(sentence)]
+    waits = [found for part in clauses if (found := _WAIT.fullmatch(part))]
+    if any(_NOT_EVENT.search(found["what"]) for found in waits):
+        return False
+    return bool(waits or _NO_HANDOUT.search(text) or released and _HOLD_OPEN.search(text))
+
+
+def is_request(message_id: str | None) -> bool:
+    """A reply to this message may confirm the event, so its author is checked like an answer of a curator."""
+    return bool(message_id and message_id.startswith(_REQUEST))
 
 
 def marked(row: Task) -> bool:
@@ -93,19 +108,21 @@ async def _ask(db: AsyncSession, row: Task, responsible: str, now: datetime, dat
         fencing_token=row.fencing_token, text=row.waiting_reason,
         data={**data, "event_wait": True, "responsible": responsible, "until_seconds": int(CHECK_EVERY.total_seconds())})
     await add_message(
-        db, room=row.room, message_id=f"pm-event-{event.id}", from_agent=PM, to_agent=responsible, task_id=row.task_id,
+        db, room=row.room, message_id=f"{_REQUEST}{event.id}", from_agent=PM, to_agent=responsible, task_id=row.task_id,
         status="request", body=(
             f"Карточка {row.task_id} ждёт событие, условие записано в ней. Исполнителю она не выдаётся. Когда событие "
-            "наступит, ответь по этой карточке сообщением со status=done и назови факт. "
+            "наступит, ответь на это сообщение (in_reply_to) со status=done и своим instance и назови факт. "
             f"Следующая проверка {row.waiting_until:%d.%m %H:%M} UTC."))
 
 
 async def news(db: AsyncSession, row: Task, wait: Event) -> Message | None:
-    """The event is confirmed by Duet or DOT with status=done. An answer to a question is not such a word."""
+    """Duet or a verified session of DOT confirms the event: a reply to the request of PM with status=done."""
     found = await db.scalars(select(Message).where(
         Message.room == row.room, Message.task_id == row.task_id, Message.id > wait.data["after"],
-        Message.from_agent.in_(PRIVATE_RECIPIENTS), Message.status == "done").order_by(Message.id.desc()))
-    return next((message for message in found if not asks_curator(message.in_reply_to)), None)
+        Message.from_agent.in_(PRIVATE_RECIPIENTS), Message.status == "done",
+        Message.in_reply_to.startswith(_REQUEST, autoescape=True)).order_by(Message.id.desc()))
+    return next((message for message in found if private_recipient(message.from_agent, message.from_session)
+                 and not _NOT_YET.search(message.body)), None)
 
 
 async def check(db: AsyncSession, row: Task, wait: Event, now: datetime) -> str:

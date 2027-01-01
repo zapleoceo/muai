@@ -256,7 +256,7 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Again | 
         if verdict.ref.isdecimal() and int(verdict.ref) in open_:
             return roles.Wait(f"Такой же вопрос №{verdict.ref} уже задан, PM ждёт ответа", WAIT_S)
         return roles.Again("На такой же вопрос уже ответили", memo={"answered": verdict.ref})
-    if verdict.kind == "wait" and not names_owner_matter(verdict.text):
+    if verdict.kind == "wait" and not names_owner_matter(verdict.text, found.reason):
         return _wait(key, block, verdict.ref, verdict.text)
     if verdict.kind == "lack":
         if found.may_improve():

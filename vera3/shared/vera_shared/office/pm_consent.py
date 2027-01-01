@@ -70,16 +70,22 @@ _STEP = re.compile(
     r"(?:удалить|удаление|удаля(?:ть|ем)|удалим|стереть|стираем|сотр[её]м|уничтожить|уничтож(?:аем|им)|"
     r"очистить|очищаем|очистим|снести|сносим|снес[её]м|drop|delete|wipe|purge|truncate) (?:\S+ ){0,3}"
     r"(?:баз[ауы]|таблиц|данны|архив|б[эе]кап|аккаунт|истори|письм|вс[её]\b|table|database|data\b|backup|account))")
-#: A step that the card forbids: «не повод расширять права», «без удаления данных». It is read in the card only, never
-#: in the question. «Если не выдать доступ» and «без выдачи доступа нельзя» need the step, so they stay.
+#: A step that the card forbids, a whole clause in one of these forms only. What is not listed stays a step:
+#: a needless question costs a minute, a dropped step lets an agent decide for the owner.
 _BANNED = re.compile(
-    r"(?<!если )(?<!пока )(?<!нельзя )(?<!if )(?:"
-    r"\b(?:не|not) (?:(?:повод|основание|причина|нужно|надо|требуется|следует|разреш\w+|a reason) )?(?:to )?|"
-    r"\bнельзя |\bзапрещ\w+ |\bзапрет\w* (?:на )?|\bбез |\bdo not |\bdon't |\bnever |\bwithout )"
-    r"(?:выда|предостав|расшир|откры|отозва|отзыв|забир|забра|назнач|удал|стер|стир|очист|очищ|унич|снос|снес|"
-    r"grant|giv|revok|extend|delet|remov|drop|wip|purg|truncat|eras)\w*"
-    r"(?P<rest>(?:(?! (?:и|или|либо|но|а|and|or|but) )[^.,;:!?—–])*)")
-_NEEDED = re.compile(r"\b(?:не|нет|нельзя|невозможн\w+|not|cannot|can't|won't|impossible)\b")
+    r"(?:(?:это|а|и|но) )*не (?:повод|основание|причина) "
+    r"(?:выда(?:ва)?ть|предостав(?:ля|и)ть|расшир[яи]ть|откры(?:ва)?ть|удал[яи]ть)\b(?P<why>.*)|"
+    r"(?:(?:а|и) )?(?:(?:не|нельзя|запрещено) (?:выдавать|предоставлять|расширять|открывать|отзывать|удалять|стирать|очищать|уничтожать)|"
+    r"не (?:выдавай|предоставляй|расширяй|открывай|отзывай|удаляй|стирай|очищай)(?:те)?|"
+    r"(?:do not|don't|never) (?:grant|give|extend|revoke|delete|remove|drop|wipe|purge|truncate|erase))\b(?P<rest>.*)|"
+    r"(?:(?:а|и) )?(?:доступ|прав[ао]?) не (?:выдавать|предоставлять|расширять|открывать)")
+#: The ban has a condition, an exception or a second half, so the step may still be wanted.
+_LIMITED = re.compile(r"\b(?:если|пока|кроме|только|лишь|без|чтобы|иначе|или|либо|до|после|сначала|снять|отмен\w+|почему|зачем|"
+                      r"всем|if|unless|until|except|only|or|before|after|without|but|otherwise|everyone)\b")
+_MORE = re.compile(r"\b(?:не|нет|нельзя|невозможн\w+|и|а|но|not|and|cannot|никак)\b")
+#: The card offers a choice itself. Then a ban may be one of the options.
+_OPTIONS = re.compile(r"\bвар[иі]ант|\boptions?\b|(?<!\w)[а-гa-d][.)] ")
+_PARTS = re.compile(r"([,;:!?—–]+ ?|\.(?: |$))")
 _SENTENCE = re.compile(r"(?<=[.!?;]) ")
 #: The same, but «А. выдать права, Б. нет?» stays whole: a letter with a dot numbers a choice.
 _SENTENCE_OF_CHOICES = re.compile(r"(?<=[.!?;])(?<!\b\w\.) ")
@@ -143,12 +149,23 @@ def asks_choice(question: str) -> bool:
     return bool(_CHOICE.search(_plain(question)))
 
 
-def _without_bans(text: str | None) -> str:
-    """The card without the steps it forbids. A sentence that asks is left whole."""
-    def drop(found: re.Match[str]) -> str:
-        return found[0] if _NEEDED.search(found["rest"]) else ""
+def _forbids(clause: str, sentence: str) -> bool:
+    found = _BANNED.fullmatch(clause.strip())
+    if not found:
+        return False
+    if found["why"] is not None:  # «не повод расширять права» holds under any condition
+        return not _MORE.search(found["why"]) and not _LIMITED.search(found["why"])
+    return not _MORE.search(found["rest"] or "") and not _LIMITED.search(sentence)
 
-    return " ".join(part if part.endswith("?") else _BANNED.sub(drop, part) for part in _sentences(_plain(text)))
+
+def _without_bans(text: str | None) -> str:
+    """The card without the steps it forbids. A sentence that asks and a card with options are left whole."""
+    plain = _plain(text)
+    if _OPTIONS.search(plain):
+        return plain
+    return " ".join(
+        part if part.endswith("?") else "".join("" if _forbids(clause, part) else clause for clause in _PARTS.split(part))
+        for part in _SENTENCE.split(plain))
 
 
 def names_owner_matter(*texts: str | None) -> bool:
