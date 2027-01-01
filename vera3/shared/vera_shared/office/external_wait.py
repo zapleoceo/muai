@@ -103,8 +103,8 @@ async def _news(db: AsyncSession, row: Task, event: Event, qids: tuple[int, ...]
     await personal_keepers.refresh(db)
     trusted = [f"m{item.id}" for item in messages if item.from_agent == "owner" or private_recipient(
         item.from_agent, item.from_session) or item.in_reply_to in replies and item.from_agent in _SOURCES]
-    lines = [f"[m{item.id}] {item.from_agent}: {item.body[:_TEXT]}" for item in messages[-_RECENT:]]
-    lines += [f"[c{note.id}] owner: {(note.text or '')[:_TEXT]}" for note in comments[-_RECENT:]]
+    lines = [f"[m{item.id}] {item.from_agent}: {redact_view(item.body)[:_TEXT]}" for item in messages[-_RECENT:]]
+    lines += [f"[c{note.id}] owner: {redact_view(note.text or '')[:_TEXT]}" for note in comments[-_RECENT:]]
     return News(lines, [*trusted, *(f"c{note.id}" for note in comments)], {
         "message": max([marks["message"], *(item.id for item in messages)]),
         "comment": max([marks["comment"], *(note.id for note in comments)])})
@@ -218,4 +218,4 @@ async def answered(db: AsyncSession, row: Task) -> list[str]:
     """Questions of this card that already have an answer. PM must not ask them in other words."""
     rows = await db.execute(select(Question.question, Answer.text).join(Answer, Answer.qid == Question.qid).where(
         Question.room == row.room, Question.task_id == row.task_id).order_by(Answer.id.desc()).limit(_RECENT))
-    return [redact_view(f"{question[:_TEXT]} Ответ: {text[:_TEXT]}") for question, text in rows.all()][::-1]
+    return [f"{redact_view(question)[:_TEXT]} Ответ: {redact_view(text)[:_TEXT]}" for question, text in rows.all()][::-1]
