@@ -4,6 +4,7 @@ import { patchChildren } from "./patch.js";
 import { preserve } from "./preserve.js";
 import { scrollEnd } from "./scrolling.js";
 import { clearStale, showStale } from "./stale.js";
+import { readShown } from "./visible.js";
 
 /** Набранный, но не отправленный текст не должен пропадать при автообновлении. */
 function isEditing(root) {
@@ -97,8 +98,9 @@ function dropSent(root, data) {
  * @param {() => Promise<any>} load
  * `reload(true)` перечитывает, сохраняя набранное.
  * @param {(data: any, reload: (keepInput?: boolean) => Promise<void>, mounted: HTMLElement|null) => Node[]} draw
+ * @param {{topics?: string[], every?: number, pause?: number, root?: Element}|null} live когда экран перечитывается сам, пока виден
  */
-export function liveView(root, load, draw) {
+export function liveView(root, load, draw, live = null) {
   let sequence = 0;
   let previous;
   let readAt;
@@ -174,7 +176,9 @@ export function liveView(root, load, draw) {
     }
   }
   root.replaceChildren(h("p", { class: "muted" }, "Загрузка…"));
-  return { ready: refresh(), refresh };
+  const ready = refresh();
+  if (live) readShown(live.root ?? root, () => refresh({ keepInput: true }), { ...live, fresh: true });
+  return { ready, refresh };
 }
 
 /** Действие с причиной: подписанное поле, кнопка и ошибка сервера рядом с ними.

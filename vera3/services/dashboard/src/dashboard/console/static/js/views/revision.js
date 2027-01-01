@@ -67,14 +67,3 @@ export function revisionLinks(item) {
     linkOf(r)("/pull/" + r.pr, titleOf(r)), h("span", {}, stage(r)),
     r.deploy_run ? linkOf(r)("/actions/runs/" + r.deploy_run, "выкладка") : null));
 }
-
-/** The cache can change without a task event. Keep quiet refreshes away from hidden windows. */
-export function watchRevisions(root, refresh) {
-  const timer = setInterval(() => {
-    if (!root.isConnected) clearInterval(timer);
-    else if (!document.hidden && root.getClientRects().length && root.querySelector('[data-key="revisions"], [data-revisions]')) {
-      void refresh();
-    }
-  }, 90000);
-  return () => clearInterval(timer);
-}

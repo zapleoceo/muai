@@ -105,6 +105,7 @@
 | `FINANCE_INBOX` | toggle | `on` | on, off | постоянный | dashboard | Операции попадают во Входящие. |
 | `FINANCE_EXPLAIN` | toggle | `off` | on, off | постоянный | dashboard, finance | Объяснения операций. |
 | `FINANCE_BYBIT_LEDGER` | toggle | `off` | on, off | постоянный | dashboard | История биржи Bybit в цикле Пульта. |
+| `FINANCE_BYBIT_FUNDING_PAY` | toggle | `on` | on, off | постоянный | dashboard | Bybit Pay: только funding_pay в цикле Пульта. |
 | `FINANCE_BYBIT_BACKFILL_DAYS` | number | `365` | число | постоянный | dashboard, finance | Глубина истории Bybit, дней. |
 | `FINANCE_OBLIGATIONS_IMPORT` | mode | `dry-run` | dry-run, apply | 2027-03-31 | dashboard | Разовый перенос обязательств. |
 | `VERA_FINANCE_CALENDAR_NIGHTLY` | toggle | `off` (compose: `1`) | on, off | постоянный | dashboard | Ночной пересчёт финансового календаря. |
@@ -122,6 +123,7 @@
 | `CONTEXT_CACHE` | toggle | `off` | on, off | постоянный | brain-search | Кэш контекста поиска. |
 | `AVATAR_BACKFILL_ENABLED` | toggle | `on` | on, off | постоянный | ingestor-telegram | Докачка аватаров Telegram. |
 | `PULT_LOOPS` | mode | `inproc` | inproc, service | постоянный | dashboard | Где идут фоновые циклы Пульта: в процессе экранов или в vera3-pult-worker. |
+| `INSTAGRAM_DIRECT` | toggle | `off` | on, off | постоянный | dashboard | Приём личного Instagram Direct в события, раз в 10 минут. |
 | `CONSOLE_STUDIO_SCHEDULER` | toggle | `off` | on, off | постоянный | dashboard | Процессы Студии по расписанию. |
 | `TELEGRAM_REACT_ENABLED` | toggle | `off` | on, off | постоянный | bot-telegram, ingestor-telegram | Реакция Веры на входящие Telegram. |
 | `BEER_AI_STANDING_POST` | toggle | `off` | on, off | постоянный | ingestor-telegram | Выпуск BEER AI уходит в канал без кнопки владельца, один раз в неделю. |

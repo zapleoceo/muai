@@ -65,7 +65,7 @@ IDLE = {
     "dispatcher": _PULT - _SCALE - {"ROOM_OAUTH_ENABLED", "TELEGRAM_DUET_SETUP", "FINANCE_INBOX", "FINANCE_READ",
                                      "OFFICE_BROKER_GITHUB_REPOS"},
     # The finance process no longer starts the Financier, so the console is not loaded there.
-    "finance": {"FINANCE_BYBIT_LEDGER", "FINANCE_READ", "PULT_MCP_CLIENTS"},
+    "finance": {"FINANCE_BYBIT_LEDGER", "FINANCE_BYBIT_FUNDING_PAY", "FINANCE_READ", "PULT_MCP_CLIENTS"},
 }
 
 

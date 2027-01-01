@@ -100,7 +100,7 @@ export function editor(record, draft, data, save, back, undo) {
     draft && record.reason && div("warning",record.reason),
     record.rule && note("Подсказка правила · "+record.rule.name+" → "+record.rule.category),
     record.applied_rule && note("Применено правило · "+record.applied_rule),
-    (record.id.startsWith("evt-") || record.id.startsWith("bybit-")) && evidence(record),
+    (record.id.startsWith("evt-") || record.id.startsWith("bybit-") || record.id.startsWith("pay-")) && evidence(record),
     record.id.startsWith("evt-") && h("details",{},h("summary",{},"Уточнить получателя"),
       note("Если в источнике нет кода магазина, укажите один и тот же условный код для его операций на этом счёте. Не вводите номера карт или личные данные."),
       field("Подтверждённый код получателя",recipient),

@@ -12,6 +12,7 @@ export function firstPage(s, act){
   if(s.unified.next&&narrowed(s.filters)&&!s.filters.failed) loadRest(s,act);
   const [now]=accountSections(s,act);
   const centered=centeredBalance(s,finance);
+  centered.onSelection=()=>act.reload({skipCentered:true});
   return [balanceLines(s.unified,{finance,reload:act.reload,now,centered,historyState:s.balanceHistory ??= {}}),
     unifiedHistory(combined,s.filters,act.rowActions)];
 }

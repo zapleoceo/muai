@@ -20,7 +20,10 @@ _MASKED = r"(?:[*xX·•][ \t]*){2,}"
 
 
 def _literal(quote: object, text: str, token: str) -> bool:
-    return (isinstance(quote, str) and len(token) + 2 <= len(quote) <= 240 and quote in text
+    if not isinstance(quote, str):
+        return False
+    quote, text = src.canonical(quote), src.canonical(text)
+    return (len(token) + 2 <= len(quote) <= 240 and quote in text
             and token.casefold() in quote.casefold() and "[скрыто]" not in quote)
 
 
@@ -51,6 +54,9 @@ def validate(saved: Row, documents: dict[int, Row], answer: Row, book: list[Row]
 def _quotes(answer: Row, text: str, descriptor: str, token: str, card: str) -> str | None:
     """The first literal claim that the sources do not carry. The code names the check, never the text."""
     card_quote = answer["card_quote"]
+    if isinstance(card_quote, str):
+        card_quote = src.canonical(card_quote)
+    text, descriptor = src.canonical(text), src.canonical(descriptor)
     if not _token(descriptor, token):
         return "reference_absent_in_bank"
     if not _token(text, token):

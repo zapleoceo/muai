@@ -12,11 +12,22 @@ import pytest
 import yaml
 from ci_mail_kit import ci_letter
 from dashboard.console.studio_team import state as st
-from gmail_mark_read_kit import SECRET, WORK, Gmail, letter, seed_letter, wire
+from gmail_mark_read_kit import (
+    MAILBOX,
+    SECRET,
+    WORK,
+    Gmail,
+    audit,
+    letter,
+    seed_letter,
+    wire,
+)
+from test_gmail_mark_read_bank import RECEIPT
 from test_inbox_recovery import lease
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox.clarification import answer_clarification, request_clarification
 from vera_shared.inbox.runtime_rapid import mark_read as caller
 from vera_shared.inbox.runtime_rapid import rapid
 from vera_shared.inbox.runtime_rapid.mark_read_ci import admitted
@@ -403,3 +414,43 @@ async def test_every_service_of_the_path_gets_the_switch():
         environment = compose["services"][service]["environment"]
         assert environment["GMAIL_MARK_READ"] == "${GMAIL_MARK_READ:-off}"
         assert "INTERNAL_SECRET" in environment
+
+
+@pytest.mark.parametrize("veranda,answer,marked", [
+    (True, None, True),
+    (False, "Без задачи", True),
+    (False, "Нужно проверить перевод", False),
+])
+async def test_bank_receipt_after_final_decision(sqlite_db, monkeypatch, veranda, answer, marked):
+    google = Gmail()
+    spy(monkeypatch, await wire(monkeypatch, google, "on"))
+    row, _ = letter(**RECEIPT)
+    await seed_letter(sqlite_db, meta=row["meta"])
+    async with get_session() as db:
+        event = await db.get(EventRow, 1)
+        event.project = "personal"
+        event.content_text = row["content"]
+        event.importance = row["importance"]
+        event.triage_metadata = row["triage"]
+    if veranda:
+        monkeypatch.setenv("VERANDA_PAYMENT_MAILBOX", MAILBOX)
+    else:
+        async with get_session() as db:
+            assert await request_clarification(db, 1, "Как учесть перевод?", required=True)
+
+        async def ask(*args):
+            return {"route": "ask", "question": "Как учесть перевод?", "review": True}
+        monkeypatch.setattr(rapid, "_reaction", ask)
+    await decide_and_wait()
+    receipt = await st.find(repo.RECEIPT, "1")
+    if veranda:
+        assert receipt["project_rule"] == "veranda_mail" and not receipt["task_id"]
+    else:
+        assert receipt["review"] and not google.writes and not await audit()
+        async with get_session() as db:
+            assert await answer_clarification(db, 1, answer, by="Финансист")
+        await rapid.process_event(await lease(1, clarification=True), agent=AsyncMock())
+        for task in list(caller._running):
+            await task
+    assert [entry.args["result"] for entry in await audit()] == (["marked"] if marked else [])
+    assert len(google.writes) == int(marked)

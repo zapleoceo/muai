@@ -8,7 +8,7 @@ const issues={
   manual_snapshot:"Оставлен ваш остаток на эту дату"
 };
 const lists={transaction_log:"журнал счёта",deposit:"пополнения",withdrawal:"выводы",transfer:"переводы",
-  convert:"конвертации",exchange:"обмены"};
+  convert:"конвертации",exchange:"обмены",funding_pay:"Bybit Pay · списания Funding"};
 const states={unconfirmed:"Полнота не подтверждена, часть операций может отсутствовать",
   refused:"Bybit отказал в чтении",reading:"Ещё загружается",not_read:"Не загружалось"};
 export function historyNotes(endpoints){
@@ -17,7 +17,9 @@ export function historyNotes(endpoints){
   const names=state=>[...new Set(endpoints.filter(e=>e.state===state)
     .map(e=>e.endpoint.startsWith("execution:")?"сделки":lists[e.endpoint]||e.endpoint))];
   const notes=Object.keys(states).filter(s=>names(s).length).map(s=>states[s]+": "+names(s).join(", ")+".");
-  return notes.length?notes:["История Bybit за период загрузки прочитана полностью."];
+  const result=notes.length?notes:["История Bybit за период загрузки прочитана полностью."];
+  if(endpoints.some(e=>e.endpoint==="funding_pay")) result.push("Bybit Pay: статус платежа и сумма в фиате сверяются отдельно.");
+  return result;
 }
 export function bybitPanel({finance,month,status,refresh}){
   const button=(text,fn)=>h("button",{type:"button",class:"ghost",onclick:fn},text);

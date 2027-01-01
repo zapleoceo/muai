@@ -95,3 +95,16 @@ def test_other_keys_are_left_as_before(data):
 
 def test_a_secret_used_as_a_key_is_hidden_as_before():
     assert C not in masked_json({"gh" + "p_" + C * 4: 1})
+
+
+def test_statement_source_routes_to_record_before_owner_confirmation():
+    event = json.loads(json.dumps({"task": "explain_transaction", "transaction": tx_fields(TX)}, default=str))
+    messages = agent.build_messages(event)
+    instruction = messages[0]["content"]
+    assert "самостоятельный источник её назначения" in instruction
+    assert "отсутствие чека или платежа плана само по себе не требует подтверждения" in instruction
+    assert "При неоднозначности или противоречии проверь доступные источники" in instruction
+    assert agent.ASK_ONLY in instruction
+    assert "текст банка" in instruction
+    assert "только если его нельзя вывести из данных и доступных источников" in instruction
+    assert set(_user(messages)) == {"task", "transaction"}, "no extra JSON evidence payload"

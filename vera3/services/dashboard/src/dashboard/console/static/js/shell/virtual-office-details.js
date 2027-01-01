@@ -2,7 +2,7 @@
 import { h } from "../dom.js";
 import { duration, utcMs, when } from "../format.js";
 import { icon, svg } from "../kit.js";
-import { familyOf, modelTitle, silhouette } from "../faces.js";
+import { familyOf, modelTitle } from "../faces.js";
 import { AGENTS, avatar } from "../portraits.js";
 import { executorName } from "../ui.js";
 import { laptop, stack } from "./virtual-office-art.js";
@@ -18,8 +18,13 @@ export const loadMark = (key, sign) => h("i", {"data-s":key, "aria-hidden":"true
 /** Участки сцены: чья это роль и как подписан. */
 export const STATIONS = {
   in:{name:"Вход", role:"Сюда приходит всё снаружи"}, dispatch:{face:"dispatcher"}, pm:{face:"pm"},
-  queue:{name:"Очередь", role:"Карточки, которые сейчас никто не держит"}, check:{face:"otk"},
-  release:{name:"Выпуск", role:"Принято проверкой, ждёт выкладки и закрытия"}, finance:{face:"finance"}, vera:{face:"vera"}, watch:{face:"watch"},
+  queue:{name:"Очередь", role:"Карточки, которые сейчас никто не держит"}, offer:{name:"Выдача", role:"Карточку предложили исполнителю, он её ещё не принял"},
+  check:{name:"Сдача", face:"otk"}, ci:{name:"Проверка CI", role:"GitHub проверяет текущую версию. Красная проверка возвращает карточку в работу"},
+  release:{name:"Слияние", role:"Проверено, ждёт слияния в основную ветку"}, deploy:{name:"Выкладка", role:"Слито, сервер сверяет версию на проде"},
+  done:{name:"Готово", role:"Закрыто за последние сутки"}, ask:{name:"Вопросы", role:"Нужен ответ. Карточка остаётся у держателя"},
+  hold:{name:"Ожидание", role:"Ждут срока, ответа или другой карточки. Паузу снимает только владелец"},
+  full:{name:"Фоновый CI", role:"Полный прогон после слияния. Его состояние Офис пока не получает, сбой приходит отдельным входящим"},
+  out:{name:"Исходящие", role:"Письма и сообщения, которые готовят к отправке"}, finance:{face:"finance"}, vera:{face:"vera"}, watch:{face:"watch"},
 };
 export const stationName = id => STATIONS[id].name ?? AGENTS[STATIONS[id].face].name;
 /** Один портрет участка в сцене и панели. Без подтверждённой модели у Веры и Диспетчера виден силуэт. */
@@ -76,28 +81,27 @@ const underFace = (person, word) => h("span", {class:"vo-under"},
   h("span", {class:"vo-tasks"}, ...loadDots(person.cards)));
 
 /** Матрица обозначает семейство модели, а не отдельную сессию или выдуманное присутствие. */
-function developerFace(model) {
+function developerFace(model, id, active) {
   const maker=familyOf(model)?.maker ?? "none";
-  const dots=[];
-  if(maker!=="none")for(let y=9;y<=39;y+=5)for(let x=5;x<=35;x+=5) {
-    const head=(x-20)**2+(y-15.5)**2<42;
-    const body=y>=29 && ((x-20)/14)**2+((y-40)/13)**2<.85;
-    if(head||body)dots.push(svg("circle",{cx:x,cy:y,r:1,class:"vo-matrix-dot"}));
-  }
+  const shape="M24 3a9 9 0 1 1 0 18 9 9 0 1 1 0-18Z M15 24Q24 20 33 24L39 45 33 48 30 36 30 57 34 79 26 79 24 61 22 79 14 79 18 57 18 36 15 48 9 45Z";
+  const clip="vo-matrix-"+Array.from(id).reduce((n,c)=>(Math.imul(n,31)+c.codePointAt(0))>>>0,0).toString(36);
+  const glyphs=maker==="none"||!active?[]:Array.from({length:8},(_,x)=>Array.from({length:15},(_,y)=>
+    svg("text",{x:3+x*6,y:5+y*6,class:"vo-matrix-dot","data-stream":x%3},(x+y)%3===0?"1":"0"))).flat();
   return h("span",{class:"portrait vo-developer","data-maker":maker,"aria-hidden":"true"},
-    silhouette(),svg("svg",{viewBox:"0 0 40 40",class:"vo-matrix"},...dots));
+    svg("svg",{viewBox:"0 0 48 82",class:"vo-figure"},svg("path",{d:shape,class:"vo-figure-base"}),
+      svg("defs",{},svg("clipPath",{id:clip},svg("path",{d:shape}))),
+      svg("g",{"clip-path":"url(#"+clip+")",class:"vo-matrix"},...glyphs)));
 }
 
 /** Рабочее место: под портретом состояние и счётчики, справа только имя и текущая карточка, остальное в панели. */
 export function desk(person, {open, openTask, routes, selected, now, nameOf}) {
   const plate = modelTitle(person.model) ?? "модель " + (person.known.agents ? "не сообщена" : UNKNOWN);
-  return h("li", {"data-key":person.id, "data-seat":seatOf(person.actor)},
-  h("span",{class:"vo-current"},h("span",{class:"vo-current-state",title:joined(wordOf(person, now, nameOf),...person.problems)},wordOf(person, now, nameOf)),cardNumbers(person.cards,openTask,routes)), h("button", {type:"button", class:"vo-person", "data-vo-person":person.id,
-    "data-state":person.state, "aria-expanded":String(selected), onclick:open},
-  h("span", {class:"vo-person-face"}, (person.face ? avatar(person.face, person.model) : developerFace(person.model)), underFace(person, wordOf(person, now, nameOf))),
+  return h("li", {"data-key":person.id, "data-seat":seatOf(person.actor), "data-has-cards":person.cards.length?"":null},
+  h("span",{class:"vo-current"},h("span",{class:"vo-current-state",title:joined(wordOf(person, now, nameOf),...person.problems)},wordOf(person, now, nameOf)),cardNumbers(person.cards,openTask,routes,"desk")), h("button", {type:"button", class:"vo-person", "data-vo-person":person.id,
+    "data-state":person.state, title:joined(person.name,wordOf(person,now,nameOf),plate), "aria-expanded":String(selected), onclick:open},
+  h("span", {class:"vo-person-face"}, (person.face ? avatar(person.face, person.model) : developerFace(person.model,person.id,person.cards.length||person.busy||person.state==="work")), h("span",{class:"vo-plate",title:person.model??plate},plate), underFace(person, wordOf(person, now, nameOf))),
   h("span", {class:"vo-person-text"}, h("b", {}, person.name), h("span", {class:"vo-person-doing"}, doingOf(person, now, nameOf))),
-  h("span", {class:"vo-table", "aria-hidden":"true"}, laptop(), person.cards.length ? stack(person.cards.length) : null,
-    h("span", {class:"vo-plate", title:person.model ?? plate}, plate))));
+  h("span", {class:"vo-table", "aria-hidden":"true"}, laptop(), person.cards.length ? stack(person.cards.length) : null)));
 }
 
 const cardNumber = card => Number.isSafeInteger(card.task_number) && card.task_number > 0 ? "№" + card.task_number : String(card.id);
@@ -105,19 +109,19 @@ const cardTime = value => utcMs(value) === null ? "—" : when(value);
 const cardTiming = card => "Старт " + cardTime(card.held_since) + " · прогноз " + cardTime(card.forecast_at);
 
 /** Создание, срок ожидания и длительность оценки не подтверждают старт или прогноз. */
-const stamp = (label, value) => h("span", {}, label + " ", utcMs(value) === null ? "—"
+const stamp = (label, value) => h("span", {}, h("span",{class:"vo-time-label"},label + " "), utcMs(value) === null ? "—"
   : h("time", {dateTime:new Date(utcMs(value)).toISOString()}, when(value)));
 
 /** Точный адрес действия остаётся прежним при смене номера и времени в свежей доске. */
-export const cardNumbers = (cards, open, routes = []) => {
+export const cardNumbers = (cards, open, routes = [], mode = "tiles") => {
   const visible=cards.filter(card=>card.open || routes.some(r=>r.room===card.room && r.task_id===card.id));
-  return h("span",{class:"vo-card-numbers"},...visible.slice(0,4).map(card =>
+  return h("span",{class:"vo-card-numbers", "data-layout":mode},mode==="desk" && visible.length ? h("span",{class:"vo-timing-head"},h("span",{},"Задача"),h("span",{},"Старт"),h("span",{},"Прогноз")) : null,...(mode==="desk" ? visible : visible.slice(0,4)).map(card =>
   h("button",{type:"button","data-key":JSON.stringify([card.room,card.id]),"data-vo-card":card.id,
     title:[card.room + " " + cardNumber(card),card.word,card.title,cardTiming(card)].filter(Boolean).join(" · "),
     "aria-label":[cardNumber(card),card.title,card.word,cardTiming(card)].filter(Boolean).join(" · "),
     onclick:()=>card.open ? card.open() : open(card.room,card.id)},
     h("b",{},cardNumber(card)),h("small",{class:"vo-card-timing"},stamp("Старт",card.held_since),stamp("Прогноз",card.forecast_at)))),
-  visible.length>4 ? h("small",{},"ещё "+(visible.length-4)) : null);
+  mode!=="desk" && visible.length>4 ? h("small",{},"ещё "+(visible.length-4)) : null);
 };
 
 function movesFact(sent, got) {

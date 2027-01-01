@@ -4,35 +4,12 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
 
+from vera_shared.hub.google_grant import GoogleReadonly
 from vera_shared.hub.names import HubNameError
 
 SITES_URL = "https://www.googleapis.com/webmasters/v3/sites"
-GOOGLE_SEARCH_ISSUER = "https://accounts.google.com"
-GOOGLE_SEARCH_TOKEN = "https://oauth2.googleapis.com/token"  # noqa: S105 - public endpoint
 GOOGLE_SEARCH_SCOPE = "https://www.googleapis.com/auth/webmasters.readonly"
-
-
-def validate_google_search_grant(grant: dict[str, Any]) -> bool:
-    """Use only a durable, read-only Google grant for the configured property."""
-    if not isinstance(grant, dict) or grant.get("issuer") != GOOGLE_SEARCH_ISSUER \
-            or grant.get("token_endpoint") != GOOGLE_SEARCH_TOKEN or grant.get("resource") != "":
-        return False
-    scope, client = grant.get("scope"), grant.get("client")
-    if not isinstance(scope, str) or scope.split() != [GOOGLE_SEARCH_SCOPE] \
-            or not isinstance(client, dict) or client.get("method") != "client_secret_post":
-        return False
-    url = grant.get("search_console_url")
-    if not isinstance(url, str):
-        return False
-    try:
-        property_url(url)
-    except HubNameError:
-        return False
-    credentials = client.get("id"), client.get("secret"), grant.get("access"), grant.get("refresh")
-    timestamps = grant.get("issued_at"), grant.get("renew_at")
-    return all(isinstance(value, str) and value.strip() for value in credentials) and all(
-        type(value) is int and value >= 0 for value in timestamps
-    )
+_READERS = ("siteOwner", "siteFullUser", "siteRestrictedUser")
 
 
 def property_url(value: str) -> str:
@@ -53,3 +30,10 @@ def property_url(value: str) -> str:
     if not valid or any(char.isspace() for char in property_id) or value != f"{SITES_URL}/{quote(property_id, safe='')}":
         raise HubNameError("Search Console property must be a URL-encoded domain or URL prefix")
     return value
+
+
+def _confirms(url: str, body: dict[str, Any]) -> bool:
+    return body.get("permissionLevel") in _READERS and body.get("siteUrl") == unquote(url.removeprefix(SITES_URL + "/"))
+
+
+SEARCH_ACCESS = GoogleReadonly("Search Console", GOOGLE_SEARCH_SCOPE, "search_console_url", property_url, "", _confirms)

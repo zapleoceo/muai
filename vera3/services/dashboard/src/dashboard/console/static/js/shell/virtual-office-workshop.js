@@ -1,8 +1,10 @@
 /** Места сотрудников и лотки. Данные — один снимок уже загруженных источников. */
 import { h } from "../dom.js";
 import { when } from "../format.js";
+import { roleAvatar } from "../portraits.js";
 import { officeDesks, deskTracker } from "./virtual-office-desks.js";
 import { officeCourier } from "./virtual-office-courier.js";
+import { PLAIN } from "./virtual-office-zones.js";
 
 const STATION = {pm:"pm", otk:"check", finance:"finance"};
 const states = {work:"За работой", free:"Спит", waiting:"Ожидает", unknown:"Нет данных"};
@@ -29,8 +31,8 @@ function specialty(role, trays) {
   const status = role.last?.status;
   const time = role.last?.at && when(role.last.at);
   const label = role.running.length > 1 ? " ×" + role.running.length : "";
-  const details = h("details", {class:"vo-role", "data-key":role.seat,"data-seat":role.seat,"data-state":role.state},
-    h("summary",{"aria-label":role.name + ", " + action},h("b",{},role.name),
+  const details = h("details", {class:"vo-role", "data-key":role.seat,"data-seat":role.seat,"data-state":role.state,"data-compact":role.state!=="work" ? "" : null},
+    h("summary",{"aria-label":role.name + ", " + action},roleAvatar(role.id),h("b",{},role.name),
       h("span",{class:"vo-doing",title:action},action + label),
       furniture(role.seat,role.state,trays.get(role.seat),role.id)),
     h("div",{class:"vo-job-info"},h("strong",{},role.name),
@@ -52,7 +54,8 @@ export function arrangeStudio(nodes, desks) {
       const state=node.dataset.state;
       const stack=desks.trays.get(seat);
       seen.add(seat);
-      if(["in","release","queue"].includes(seat)) {
+      if(PLAIN.has(seat))continue;
+      if(["in","queue","out"].includes(seat)) {
         const target=cell.querySelector(".vo-furniture")??cell;
         node.classList.add("vo-equipped");
         target.prepend(h("span",{class:"vo-bench","aria-hidden":"true","data-depot":seat},
@@ -62,7 +65,7 @@ export function arrangeStudio(nodes, desks) {
       const active=!!stack?.opened.length||ACTIVE.has(state)||ACTIVE.has(role?.state)||ACTIVE.has(session?.state);
       const words=[...node.querySelectorAll(".vo-word")];
       for(const word of words)if(word.textContent==="пока без работы")word.remove();
-      const asleep=!active && (session ? session.sleeping : role ? role.sleeping && state==="free" : state==="free");
+      const asleep=!active && (session ? session.sleeping : role ? role.sleeping && state==="free" : false);
       const mode=active?"work":asleep?"free":role?.state==="waiting"?"waiting":"unknown";
       const face=furniture(seat,mode,stack);
       node.classList.add("vo-equipped");
@@ -79,29 +82,26 @@ export function arrangeStudio(nodes, desks) {
     }
   }
   const extra=desks.roles.filter(r=>!seen.has(keyOf(r.id)) && (r.id!=="developer"||r.running.length||r.queued.length));
-  if(extra.length)nodes.push(h("section",{class:"vo-atelier","data-key":"atelier","aria-label":"Сотрудники Студии"},
+  const service=nodes.find(n=>n.dataset.zone==="special")??nodes.map(n=>n.querySelector('[data-zone="special"]')).find(Boolean);
+  if(extra.length&&service)service.append(h("section",{class:"vo-atelier","data-key":"atelier","aria-label":"Сотрудники Студии"},
     ...extra.map(role=>specialty(role,desks.trays))));
   return nodes;
 }
 
-const FRAME = 100/7;
-const position = n => ({backgroundPositionX:(FRAME*n)+"%",easing:"steps(1,end)"});
 export function workshop(floor,{shown,news,media}) {
   const tracker=deskTracker(), playing=new Map();
   function pose(key,action) {
     if(media.matches||!shown())return;
     const target=key.startsWith("role:")?keyOf(key.slice(5)):key;
-    const rig=floor.querySelector('[data-seat="'+CSS.escape(target)+'"] .vo-rig');
-    if(!rig)return;
-    playing.get(rig)?.cancel();
-    const frames=action==="in"?[1,4,5,5,4,1]:action==="out"?[1,6,7,7,6,1]:
-      action==="done"?[2,1,1,0]:[0,1,2,1,3,1,2,1];
-    const arriving=action==="arrive";
-    const entry={backgroundImage:"var(--vo-arrival)",backgroundSize:"1300% 100%"};
-    const run=arriving?rig.animate([{...entry,backgroundPositionX:"0%"},{...entry,backgroundPositionX:"100%"}],
-      {duration:1560,easing:"steps(12,end)"}):rig.animate(frames.map(position), {duration:action==="work"?1080:740});
-    playing.set(rig,run);
-    run.oncancel=run.onfinish=()=>{if(playing.get(rig)===run)playing.delete(rig);};
+    const seat=floor.querySelector('[data-seat="'+CSS.escape(target)+'"]');
+    const port=seat?.querySelector('[data-tray="'+(action==="in"?"in":action==="out"?"out":"work")+'"]');
+    const mark=port?.getClientRects().length?port:seat?.querySelector(".portrait");
+    if(!mark?.getClientRects().length)return;
+    playing.get(mark)?.cancel();
+    const run=mark.animate([{filter:"brightness(1)"},{filter:"brightness(1.8)"},{filter:"brightness(1)"}],
+      {duration:action==="arrive"?960:620,easing:"ease-out"});
+    playing.set(mark,run);
+    run.oncancel=run.onfinish=()=>{if(playing.get(mark)===run)playing.delete(mark);};
   }
   const mail=officeCourier(floor,{shown,news:line=>{news.textContent=line;},onPose:pose});
   function stop() {

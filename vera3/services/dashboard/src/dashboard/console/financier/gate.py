@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from vera_shared.finance.explain_questions import SHOP
 from vera_shared.finance.recipient_name import identifies, numbered
 from vera_shared.inbox.policy import Policy
 from vera_shared.timeutil import utc_naive_now
@@ -37,6 +38,12 @@ def rules_version(policy: Policy) -> str:
     return suggestions.fingerprint(policy.receipt)[:8]
 
 
+def model_group(tx: dict[str, Any], found: Any) -> str | None:
+    """Текст назначения вне покупки по карте требует отдельного решения по операции."""
+    individual = tx.get("op_type") != SHOP and bool(str(tx.get("description") or "").strip())
+    return None if found.evidence or individual else account_group(tx)
+
+
 def by_code(tx: dict[str, Any], found: Any, answered: set[str]) -> str | None:
     """Решение без модели и без памяти о группах, либо None. Одно и то же для прохода и для отчёта `dry_run`."""
     if found.evidence:
@@ -46,6 +53,8 @@ def by_code(tx: dict[str, Any], found: Any, answered: set[str]) -> str | None:
     group = account_group(tx)
     if group is None:
         return NO_DATA
+    if model_group(tx, found) is None:
+        return None
     return ANSWERED if group in answered else None
 
 
@@ -54,7 +63,7 @@ Known = tuple[dict[str, Any] | None, bool]
 
 async def known_group(tx: dict[str, Any], refs: set[str], found: Any) -> Known | None:
     """Группу похожих уже разбирали: о ком ещё можно спросить и отказывался ли владелец отвечать. None — не разбирали."""
-    group = None if found.evidence else account_group(tx)
+    group = model_group(tx, found)
     if not group:
         return None
     memory = await review_memory.seen(group)
@@ -73,7 +82,7 @@ async def by_group(tx: dict[str, Any], refs: set[str], found: Any) -> tuple[str,
         if rest and plain and not await suggestion_groups.group_open(rest):
             return MODEL, rest
         return KNOWN, rest
-    return MODEL, None if found.evidence else await backlog_answers.similar(refs, tx)
+    return MODEL, None if model_group(tx, found) is None else await backlog_answers.similar(refs, tx)
 
 
 def _over(row: dict[str, Any]) -> bool:
@@ -96,7 +105,7 @@ class Engine:
         if known := await known_group(tx, refs, found):
             return KNOWN, known[0]
         # Своё основание у операции (платёж плана, чек, кандидат) — разбирается отдельно, не как часть группы.
-        return MODEL, None if found.evidence or not account_group(tx) else await backlog_answers.similar(refs, tx)
+        return MODEL, None if model_group(tx, found) is None else await backlog_answers.similar(refs, tx)
 
     async def put(self, kind: str, key: str, payload: dict[str, Any]) -> None:
         """Событие ждёт или в работе — оно одно. Закончилось, а вход всё ещё ждёт — его берёт следующее.

@@ -1,6 +1,6 @@
 /** Участки сцены по данным своих источников: число, состояние и последний след. */
 import { utcMs } from "../format.js";
-import { cardsAt } from "./virtual-office-model.js";
+import { cardKey, cardsAt, cardView } from "./virtual-office-model.js";
 import { ago } from "./virtual-office-people.js";
 import { UNKNOWN } from "./virtual-office-state.js";
 
@@ -40,7 +40,12 @@ export function officeStations(s) {
         word:s.state.inbox?"к разбору"+(inbox?.more?" (неполный подсчёт)":""):s.state.inbox===0?"всё разобрано":UNKNOWN,
         note:count(inbox?.waiting)===null?null:"Ждут решения: "+inbox.waiting+(inbox.more?"+":""),counts:inbox?.counts},
       dispatch:{id:"dispatch",...dispatcherView()}, pm:own("pm",leadView(lead,now)), queue:own("queue",{word:""}), check:own("check",checked?{word:checked.what+" "+ago(utcMs(checked.at),now)}:{}),
-      release:own("release",{word:"",note:s.state.closed===null?null:"за сутки закрыто "+s.state.closed}),
+      ci:own("ci",{word:""}), release:own("release",{word:""}), deploy:own("deploy",{word:""}),
+      done:{id:"done",cards:[],count:s.state.closed,state:s.state.closed===null?"unknown":"free",word:s.state.closed===null?"":"за сутки закрыто "+s.state.closed},
+      offer:offersView(board), hold:own("hold",{word:""}), out:own("out",{word:""}),
+      ask:own("ask",{word:""}),
+      // Источника у полного прогона нет: зона говорит об этом прямо.
+      full:{id:"full",cards:[],count:null,state:"unknown",word:"нет данных"},
       finance:own("finance",financeView(finance,now)),
       vera:own("vera",{...count(hub?.connected)===null||count(hub?.ok)===null?{}:{word:`подключений ${hub.ok} из ${hub.connected}`},
         model:veraCall && !veraCall.failed ? veraCall.model : null}),
@@ -49,9 +54,16 @@ export function officeStations(s) {
     };
     if (at.watch.count!==null) at.watch.note=at.watch.count?"под присмотром проблемных: "+at.watch.count:"проблемных карточек нет";
     const from={in:["inbox"],dispatch:["agents"],finance:["board","finance"],vera:["board","hub"],pm:["board","activity","overview"],
-      watch:["board","activity"],check:["board","overview","activity"]};
+      watch:["board","activity"],check:["board","overview","activity"],
+      offer:["board","activity"]};
     for (const id of Object.keys(at)) if (pending(...(from[id]??["board"]))) at[id]={id,cards:[],count:null,state:"loading",word:""};
     return at;
+  }
+  /** Выдача: предложение отправлено и ещё не принято. Карточка при этом стоит на своём месте. */
+  function offersView(board) {
+    if (!board || !safeData("activity")) return {id:"offer",cards:[],count:null,state:"unknown",word:""};
+    const offered=new Set(s.offers), cards=board.items.filter(i=>offered.has(cardKey(i.room,i.task_id))).map(cardView);
+    return {id:"offer",cards,count:cards.length,state:cards.length?"work":"free",word:cards.length?"ждут приёма":""};
   }
   /** Координацию ведёт сессия, которая раздаёт поручения: её имя, модель и время последнего. */
   function leadView(lead,now) {

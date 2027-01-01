@@ -21,6 +21,7 @@ from dashboard.console.department import roles
 from dashboard.console.financier import (
     agent,
     deps_ledger,
+    event_evidence,
     event_review,
     flag,
     pair_agent,
@@ -151,12 +152,48 @@ def _decided(now: event_review.Handover, result: tuple[str, str]) -> roles.Done:
     return roles.Done(event_review.LABELS[result[0]], effect)
 
 
+def _evidence_decided(now: event_review.Handover, result: tuple[str, str], observation: Row) -> roles.Done:
+    async def effect() -> None:
+        receipt = {"input": event_evidence.input_key(now.row, now.policy),
+                   "status": observation.get("status"), "source": observation.get("source"),
+                   "confirmed": observation.get("confirmed"),
+                   **({"provenance": observation["provenance"]} if observation.get("provenance") else {})}
+        await event_review.save(now.row, now.policy, now.previous, result, evidence=receipt)
+    return roles.Done(event_review.LABELS[result[0]], effect)
+
+
+def _project_decided(now: event_review.Handover, project: str | None) -> roles.Done:
+    async def effect() -> None:
+        await event_review.save_project(now, project)
+    return roles.Done("Маршрут проекта определён" if project else "Проект остался не определён", effect)
+
+
 async def _prepare_event(row: Row, ctx: tools.Ctx) -> roles.Request | roles.Done:
     data = row["data"]["payload"]
     now = await event_review.handover(data["event_id"])
     if now is None or now.decided:
         return roles.Done(KNOWN)
-    asked = await event_review.question(now.row, now.policy, ctx)
+    # A previous-version or ordinary queued event must not spend a second model
+    # turn on the new evidence contract; only its exact new job may do so.
+    if ((now.evidence or data.get("evidence_input") is not None)
+            and (not now.evidence or data.get("evidence_input") != now.input)):
+        return roles.Done("Контракт проверки свидетельства изменился")
+    if now.routing:
+        prompt = await event_review.project_question(now.row)
+        return (_request(row, prompt, {"input": now.input, "project_route": True})
+                if prompt is not None else _project_decided(now, None))
+    if now.repair and now.row.get("terminal_question") == "resolved":
+        return _decided(now, ("clarify", now.previous.get("reason") or event_review._NO_SUM))
+    asked = await event_review.question(now.row, now.policy, ctx, evidence=True) if now.evidence else await event_review.question(now.row, now.policy, ctx)
+    if now.evidence:
+        if not isinstance(asked, list):
+            return _evidence_decided(now, ("clarify", event_evidence.MISSING), {"status": "unavailable"})
+        memo = row.get("memo") or {}
+        if memo.get("evidence") == "final" and memo.get("input") == now.input:
+            return _request(row, event_evidence.final_prompt(asked, memo["observation"]), memo)
+        # Replace the original no-tools protocol with exactly one route selection.
+        return _request(row, [{"role": "system", "content": asked[0]["content"] + "\n" + event_evidence.GUIDE}, *asked[1:]],
+                        {"input": now.input, "evidence": "lookup"})
     if asked is None:
         return roles.Done(GONE)
     if isinstance(asked, tuple):
@@ -164,10 +201,44 @@ async def _prepare_event(row: Row, ctx: tools.Ctx) -> roles.Request | roles.Done
     return _request(row, asked, {"input": now.input})
 
 
-async def _apply_event(row: Row, text: str) -> roles.Done | roles.Again:
+async def _apply_event(row: Row, text: str, ctx: tools.Ctx | None = None) -> roles.Done | roles.Again:
     now = await event_review.handover(row["data"]["payload"]["event_id"])
     if now is None or now.decided or now.input != row["memo"]["input"]:
         return roles.Done("Событие изменилось, проход поставит его заново")
+    if row["memo"].get("project_route"):
+        if not now.routing:
+            return roles.Done("Маршрут проекта уже определён")
+        return _project_decided(now, event_review.project_verdict(text, now.row["route_candidates"]))
+    if now.routing:
+        return roles.Done("Требуется отдельный выбор проекта")
+    stage = row["memo"].get("evidence")
+    if stage and not now.evidence:
+        return roles.Done("Свидетельства уже проверены")
+    if stage and ctx is None:
+        ctx = await service.context(datetime.now(UTC))
+    if stage == "lookup":
+        assert ctx is not None
+        choice = agent.parse(text)
+        observation = await event_evidence.lookup(now.row, now.policy, ctx, choice or {})
+        if observation["status"] in {"unavailable", "denied", "invalid", "not_found"}:
+            return _evidence_decided(now, ("clarify", now.previous.get("reason") or event_evidence.MISSING), observation)
+        return roles.Again("Проверить найденное свидетельство",
+                           memo={"input": now.input, "evidence": "final", "observation": tools.plain(observation)})
+    if stage == "final":
+        assert ctx is not None
+        observation = row["memo"]["observation"]
+        try:
+            decision, reason = event_review.verdict(text)
+            if decision != "clarify":
+                proof = (agent.parse(text) or {}).get("evidence")
+                if not observation.get("confirmed") or proof != observation["confirmed"]:
+                    return _evidence_decided(now, ("clarify", event_evidence.MISSING), observation)
+                if not await event_evidence.verify(now.row, now.policy, ctx, proof):
+                    return _evidence_decided(now, ("clarify", event_evidence.MISSING),
+                                             {**observation, "status": "stale", "confirmed": None})
+            return _evidence_decided(now, (decision, reason), observation)
+        except (TypeError, ValueError):
+            return _evidence_decided(now, ("clarify", event_evidence.MISSING), observation)
     try:
         return _decided(now, event_review.verdict(text))
     except (TypeError, ValueError):
@@ -186,7 +257,7 @@ async def apply(row: Row, answer: roles.Answer) -> Any:
         return await pair_agent.apply(row, answer)
     ctx = await service.context(datetime.now(UTC))
     if row["kind"] == EVENT:
-        return await _apply_event(row, answer.text)
+        return await _apply_event(row, answer.text, ctx)
     return await _apply_operation(row, answer.text, ctx)
 
 

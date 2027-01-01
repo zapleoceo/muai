@@ -21,6 +21,7 @@ from test_office_self_pickup import _card
 from vera_shared.db.models_room import RoomTaskEventRow
 from vera_shared.room.privacy import mark_card
 from vera_shared.timeutil import utc_naive_now
+from view_hold import hold_in_view
 
 pytestmark = pytest.mark.asyncio
 served = browser.served
@@ -152,6 +153,7 @@ async def test_every_screen_counts_the_same(served, chromium, sqlite_db, on, wid
     page, errors = await browser.open_console(chromium, served, width)
     try:
         gantt = page.get_by_role("region", name="Диаграмма Ганта")
+        await hold_in_view(gantt)
         for key, bars, phrase in (("st-1", 2, "получил задачу, но не начал"), ("st-2", 1, "получил задачу, ещё не начал"),
                                   ("st-3", 1, "получил задачу, ещё не начал")):
             lane = gantt.locator(".gantt-lane", has_text=TITLES[key])

@@ -206,6 +206,13 @@ async def open_console(browser, base: str, width: int, fragment: str = "#summary
     return page, problems
 
 
+async def scroll_to(page, selector: str) -> None:
+    """Блоки ниже экрана не читаются, а полотно Офиса над ними растёт, пока загружается: ждём его и прокручиваем."""
+    await page.locator("#launcher .vo-office [data-vo-station]").first.wait_for(state="attached")
+    await page.wait_for_function("() => !document.querySelector('#launcher .vo-office [data-state=loading]')")
+    await page.locator(selector).first.scroll_into_view_if_needed()
+
+
 async def shot(page, name: str) -> None:
     if folder := os.environ.get("CONSOLE_SHOTS"):
         await page.screenshot(path=str(Path(folder) / f"{name}.png"))
@@ -728,6 +735,7 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     assert await page.locator("#bar [data-live-status]").count() == 1
     assert await page.locator("b:text('задача')").count() == 0
     assert not await page.locator("#launcher .desk-metrics").get_by_text("Поток событий", exact=True).count()
+    await scroll_to(page, "#launcher .desk-metrics")  # ниже экрана плитки не читаются
     await page.locator("#launcher .desk-metrics").get_by_text("1,00 $", exact=True).wait_for()
     assert await page.locator("#launcher .desk-metric").count() == 5
     inbox_sla = page.locator("#launcher .desk-metric").filter(has_text="Входящие")
@@ -1821,6 +1829,7 @@ async def test_broker_owner_usage(served, chromium, width):
     await page.route("**/*", intercept)
     await page.goto(base + "/console/")
     widget = page.locator(".desk-metric").filter(has_text="API · Все проекты")
+    await scroll_to(page, ".desk-metrics")  # ниже экрана плитка не читается
     await widget.get_by_text("12,00 $", exact=True).wait_for()
     assert "15,00 $ за месяц" in await widget.inner_text()
     assert requests[0][1]["cookie"] == "synthetic=only-broker" and requests[0][1]["origin"] == base
@@ -1862,6 +1871,8 @@ async def test_broker_owner_usage(served, chromium, width):
     assert await login.get_attribute("href") == "https://aib.zapleo.com/login"
     assert await login.get_attribute("rel") == "noopener noreferrer"
     await go(page, "office", "summary")
+    await page.reload()  # стол перечитывает расходы раз в минуту
+    await scroll_to(page, ".desk-metrics")
     await page.locator(".desk-metric").filter(has_text="API · Вера").get_by_text("1,00 $", exact=True).wait_for()
     await shot(page, f"{width}-project-widget")
     assert not errors
@@ -2395,19 +2406,28 @@ async def test_background_patch_keeps_board_card_and_cursor(served, chromium, wi
     assert await page.evaluate("topBefore > 0")
     title = "Устарело"
     await page.evaluate("emit('change', 12)")
-    await asyncio.wait_for(paused.wait(), 8)
+    covered = width == 375  # карточка на весь экран: доска за ней не читается и догоняет при возврате
+    if not covered:
+        await asyncio.wait_for(paused.wait(), 8)
     title = "После"
     await page.evaluate("streams[0].onerror(); streams[0].onerror()")
     await page.locator("body[data-streams='2']").wait_for(state="attached")
     assert await page.evaluate("streams[0].closed && streams[1].url === 'api/stream?after=12'")
-    async with page.expect_response("**/api/queue/board"):
+    calls.clear()
+    async with page.expect_response("**/api/tasks/main/T-held" if covered else "**/api/queue/board"):
         await page.evaluate("emit('hello', 12); emit('resync', 14); emit('change', 14)")
-    await board.locator("[data-task=T-1]").get_by_text("После", exact=True).wait_for(state="attached")
-    async with page.expect_response("**/api/queue/board"):
+    if covered:
         resume.set()
+    else:
+        await board.locator("[data-task=T-1]").get_by_text("После", exact=True).wait_for(state="attached")
+        async with page.expect_response("**/api/queue/board"):
+            resume.set()
     await page.wait_for_load_state("networkidle")
-    assert await board.locator("[data-task=T-1] .title").inner_text() == "После"
-    assert await card.locator("h1").inner_text() == "После"
+    if covered:
+        assert not [c for c in calls if c.startswith("queue")]
+    else:
+        assert await board.locator("[data-task=T-1] .title").inner_text() == "После"
+    await card.get_by_role("heading", name="После", exact=True).wait_for()
     assert await field.input_value() == "Черновик"
     assert await field.evaluate("""el => el === field && document.activeElement === el &&
       el.selectionStart === 2 && el.selectionEnd === 4 && elFor('[data-card] details').open &&

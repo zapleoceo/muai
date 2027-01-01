@@ -9,6 +9,7 @@ import { div } from "./finance-ui.js";
 export function calendarPage(s, act){
   if(s.calendar)return [s.calendar.centered,s.calendar.view,s.calendar.debts];
   const centered=centeredBalance(s,finance);
+  centered.onSelection=()=>act.reload({skipCentered:true});
   s.calendar={centered,view:financeCalendar({finance,today:s.data.today,rowActions:act.rowActions,edit:row=>act.edit(row),add:act.add,
     plan:e=>act.edit({id:crypto.randomUUID(),kind:"bill",repeat:"monthly",day:e.day,title:e.title,account:e.account,
       amount:e.amount,currency:e.currency})}),debts:debtsPanel(s)};

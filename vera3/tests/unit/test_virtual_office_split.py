@@ -1,4 +1,4 @@
-"""Виртуальный офис разделён на части: внешние функции прежние, состояние в одном модуле, таймер снимается при закрытии."""
+"""Виртуальный офис разделён на части: внешние функции прежние, состояние в одном модуле, своих таймеров у сцены нет."""
 from __future__ import annotations
 
 import re
@@ -56,8 +56,7 @@ def test_mutable_state_is_declared_in_one_module():
     # Единственный `let` — срок одного запроса внутри `withDeadline`, он живёт один вызов.
     assert lets == {name: (["timer"] if name == "virtual-office-reads.js" else []) for name in PARTS}
     state = _text("virtual-office-state.js")
-    for field in ("selected", "people", "data", "settled", "requestRun", "activeRequest", "inboxRequest", "unsub", "retry",
-                  "boardRead", "first", "opened"):
+    for field in ("selected", "people", "data", "settled", "first", "opened", "visible"):
         assert re.search(rf"\b{field}:", state), field
     assert "officeState()" in _text("virtual-office.js")
 
@@ -82,7 +81,7 @@ def test_document_names_every_part():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [390, 1280])
-async def test_closed_office_stops_its_timer_and_keeps_its_face(served, chromium, width):
+async def test_office_keeps_its_face_and_has_no_timer_of_its_own(served, chromium, width):
     context = await chromium.new_context(viewport={"width": width, "height": 840})
     await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": browser.console_token(), "url": served}])
     await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
@@ -93,27 +92,21 @@ async def test_closed_office_stops_its_timer_and_keeps_its_face(served, chromium
         await page.goto(f"{served}/console/", wait_until="domcontentloaded")
         found = await page.evaluate("""async url => {
           const module = await import(url);
-          const set = window.setInterval, clear = window.clearInterval, timers = [], cleared = [];
-          window.setInterval = (fn, ms) => { const id = set(() => {}, 1e9); timers.push({fn, ms, id}); return id; };
-          window.clearInterval = id => { cleared.push(id); clear(id); };
+          const set = window.setInterval, timers = [];
+          window.setInterval = (...args) => { timers.push(args[1]); return set(...args); };
           let office;
-          try { office = module.virtualOffice({task() {}, open() {}}, () => true); }
-          finally { window.setInterval = set; }
-          const ticks = timers.filter(t => t.ms === 30000);
-          document.body.append(office.root);
+          try {
+            office = module.virtualOffice({task() {}, open() {}});
+            document.body.append(office.root);
+            await office.first;
+          } finally { window.setInterval = set; }
           const controls = [...office.root.querySelectorAll('[data-vo-control]')].map(b => b.textContent);
           office.root.remove();
-          ticks[0].fn();
-          const stopped = cleared.includes(ticks[0].id);
-          window.clearInterval = clear;
-          for (const t of timers) clear(t.id);
-          return {exports: Object.keys(module), returned: Object.keys(office), ticks: ticks.length, stopped, controls,
-            kinds: Object.values(office).map(v => typeof v === 'function' ? v.constructor.name : v.tagName),
-            afterClose: String(await office.refresh())};
+          return {exports: Object.keys(module), returned: Object.keys(office), timers, controls};
         }""", f"./static/{pages.STATIC_VERSION}/js/shell/virtual-office.js")
-        assert found == {"exports": ["virtualOffice"], "returned": ["root", "refresh", "presenceChanged", "arrivals", "first", "renamed"], "ticks": 1,
-                         "stopped": True, "controls": ["События", "Обновить", "Свернуть", "Закрыть"],
-                         "kinds": ["SECTION", "AsyncFunction", "AsyncFunction", None, None, "Function"], "afterClose": "undefined"}
+        # Чтение по видимости и его остановку проверяет test_console_visible_reads_browser.py.
+        assert found == {"exports": ["virtualOffice"], "returned": ["root", "first", "renamed"], "timers": [],
+                         "controls": ["События", "Демо", "Обновить", "Свернуть", "Закрыть"]}
         assert not errors
     finally:
         await page.context.close()

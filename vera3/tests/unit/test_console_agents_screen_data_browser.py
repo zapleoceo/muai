@@ -38,7 +38,8 @@ async def test_calculations_without_dom(served, chromium) -> None:
             ago: [ago(null, 0), ago('2026-12-26T11:50:00', Date.parse('2026-12-26T12:00:00Z'))],
             backlogEmpty: backlogFacts(null),
             backlog: backlogFacts({at: '2026-12-26T11:00:00', done: 3, total: 5, unknown: 2, asked: 1, left: 2,
-              reasons: {new: 1, strange: 1}, result: {reviewed: 3}, rules_version: 'v7'}).map(([k, v]) => [k, v]),
+              reasons: {new: 1, strange: 1}, result: {reviewed: 3}, rules_version: 'v7',
+              events: {total: 5,done: 2,waiting_owner: 0,left: 3,reviewer_outcomes: {candidate: 1,unresolved: 1,verified_already_recorded: 1}}}).map(([k, v]) => [k, v]),
             people: people.map(p => [p.label, p.status, p.cards_in_work ?? null, p.presence]),
           };
         }""")
@@ -57,6 +58,8 @@ async def test_calculations_without_dom(served, chromium) -> None:
         assert backlog["Осталось"] == "2 · ещё не разбирались: 1, strange: 1"
         assert backlog["Последний проход очереди"].endswith(" · разобрано моделью: 3")
         assert backlog["Версия правил"] == "v7"
+        assert backlog["Сверка DOT/Duet"] == "кандидат, не подтверждён: 1, не хватает доказательства: 1, уже учтено (подтверждено): 1"
+        assert "решено 2 из 5" in backlog["Финансовые события"]
         # Сессия с неоднозначной регистрацией и сессия не на связи в список не попадают.
         assert found["people"] == [["Альфа", "instance_only", None, "working"], ["Бета", "busy", 1, "working"]]
         assert errors == []

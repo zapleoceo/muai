@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from email.utils import parseaddr
 from typing import Any, Literal
@@ -17,14 +18,21 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_console import ConsolePrefRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Doc
+from vera_shared.inbox.instructions import (
+    AGENT_RULES_KIND,
+    COMMON_KIND,
+    STAFF_KIND,
+    collect,
+    telegram_chat,
+    titled,
+)
 from vera_shared.inbox.project_prompts import default_project_prompt
 from vera_shared.inbox.project_rules import PROJECT_RULES_KIND, inbox_project_key, same_project
 from vera_shared.office.routing.project_key import project_key_or_none
-from vera_shared.projects.rules import BEER_AI, PROJECTS, chat_key
+from vera_shared.projects.rules import BEER_AI, PROJECTS
 from vera_shared.projects.source_identity import is_sepay_sender, is_veranda_mail
 from vera_shared.projects.telegram_binding import OWNER_SOURCE, primary_group
 
-AGENT_RULES_KIND = "inbox_agent_rules"
 EVENT_KIND = "inbox_project_answer"
 SOURCE_KIND = "inbox_project_source"
 KNOWN = (set(PROJECTS) - {"other"}) | {"vera", "office", "sim", "aibroker", "sniffer", "sinos"}
@@ -80,6 +88,8 @@ class Policy:
     agent: str | None
     project_rules: str
     agent_rules: str
+    #: rules of narrower keys, such as the memo of the chat, with their own headings
+    extra: str = ""
 
     @property
     def allowed(self) -> bool:
@@ -90,30 +100,31 @@ class Policy:
         if not self.allowed:
             return "Уточни проект и исполнителя до любого действия."
         return (f"{BOTH}\nПравила проекта {self.project}{same_project(self.project or "")}:\n{self.project_rules}\n"
-                f"Правила агента {self.agent}:\n{self.agent_rules}")
+                f"Правила агента {self.agent}:\n{self.agent_rules}" + (f"\n{self.extra}" if self.extra else ""))
 
     @property
     def receipt(self) -> dict[str, str | None]:
+        # Without narrower rules the receipt keeps its earlier form, so saved decisions stay valid.
         return {"project": self.project, "agent": self.agent,
-                "project_version": _digest(self.project_rules)[:16], "agent_version": _digest(self.agent_rules)[:16]}
+                "project_version": _digest(self.project_rules)[:16], "agent_version": _digest(self.agent_rules)[:16],
+                **({"extra_version": _digest(self.extra)[:16]} if self.extra else {})}
 
 
-async def load_policy(project: str | None, agent: str, session: AsyncSession | None = None) -> Policy:
+async def load_policy(project: str | None, agent: str, session: AsyncSession | None = None, *,
+                      event: Mapping[str, Any] | None = None) -> Policy:
+    """`event` is the message being handled (`source`, `meta`): only it brings the memo of its chat."""
     key = inbox_project_key(project)
     role = project_key_or_none(agent)
     if not key or not role or key in {"unknown", "none", "unclassified"}:
         return Policy(None, role, "", "")
     if session is None:
         async with get_session() as db:
-            return await load_policy(key, role, db)
-    pairs = [(PROJECT_RULES_KIND, key), (AGENT_RULES_KIND, role), ("policy", role)]
-    if role == "dispatcher":
-        pairs.append(("inbox", "rules"))
-    rows = await session.execute(select(Doc.kind, Doc.body).where(tuple_(Doc.kind, Doc.id).in_(pairs)))
-    texts = {kind: (body.get("rules" if kind == "policy" else "text") or "").strip() for kind, body in rows}
+            return await load_policy(key, role, db, event=event)
+    found = await collect({"project": key, "agent": role, "event": event}, session)
+    texts = {rule.kind: rule.text for rule in found if not rule.title}
     common = ""
     if role == "dispatcher":
-        common = texts.get("inbox", "")
+        common = texts.get(COMMON_KIND, "")
         if not common:
             pref = await session.get(ConsolePrefRow, "dispatcher.rules")
             value = pref.value if pref else None
@@ -126,8 +137,8 @@ async def load_policy(project: str | None, agent: str, session: AsyncSession | N
         fallback = ("Действуй в пределах полномочий. При неопределённости проверь доступные источники "
                     "и правила проекта. Передай вопрос профильному исполнителю по маршруту своей роли. "
                     "У владельца уточняй только решение, которое зависит от него.")
-    agent_rules = (common, texts.get("policy"), texts.get(AGENT_RULES_KIND) or fallback)
-    return Policy(key, role, rules, "\n".join(filter(None, agent_rules)))
+    agent_rules = (common, texts.get(STAFF_KIND), texts.get(AGENT_RULES_KIND) or fallback)
+    return Policy(key, role, rules, "\n".join(filter(None, agent_rules)), titled(found))
 
 
 @dataclass(frozen=True)
@@ -156,12 +167,6 @@ def _key(name: str) -> str | None:
     return inbox_project_key(ALIASES.get(name.strip().casefold(), name))
 
 
-def _chat(row: dict[str, Any]) -> str | None:
-    """The membership key of a Telegram chat. ValueError or TypeError when the id is broken."""
-    chat = (row.get("meta") or {}).get("chat_id")
-    return str(chat_key(chat)) if row.get("source") == "telegram" and chat else None
-
-
 def _refs(row: dict[str, Any]) -> list[tuple[str, str]]:
     identity = source_identity(row.get("source") or "", row.get("account") or "", row.get("meta") or {})
     return [(EVENT_KIND, str(row.get("id"))), *([(SOURCE_KIND, identity)] if identity else [])]
@@ -173,7 +178,7 @@ async def _bindings(rows: list[dict[str, Any]],
     chats: set[str] = set()
     for row in rows:
         try:
-            chats.add(_chat(row) or "")
+            chats.add(telegram_chat(row) or "")
         except (ValueError, TypeError):
             continue
     members: dict[str, list[str]] = {}
@@ -197,7 +202,7 @@ def _verified(row: dict[str, Any], members: dict[str, list[str]],
     if is_veranda_mail(source, account, meta) or is_sepay_sender(source, meta):
         verified["connector"] = "veranda"
     try:
-        chat = _chat(row)
+        chat = telegram_chat(row)
     except (ValueError, TypeError):
         return ProjectChoice(None, "invalid_chat", QUESTION, [])
     for name in sorted(members.get(chat or "", ())):
@@ -218,13 +223,27 @@ def _verified(row: dict[str, Any], members: dict[str, list[str]],
     return ProjectChoice(next(iter(verified.values())), "verified", None, sorted(verified))
 
 
-async def verified_projects(rows: list[dict[str, Any]], session: AsyncSession) -> dict[int, ProjectChoice]:
-    """Same trusted signs as `resolve_project`, for a page of events."""
+async def verified_choices(rows: list[dict[str, Any]], session: AsyncSession) -> dict[int, ProjectChoice]:
+    """Trusted project evidence, including conflicts that forbid an inferred choice."""
     if not rows:
         return {}
     members, docs = await _bindings(rows, session)
-    return {row["id"]: choice for row in rows
-            if (choice := _verified(row, members, docs)) and choice.reason == "verified"}
+    return {row["id"]: choice for row in rows if (choice := _verified(row, members, docs))}
+
+
+async def verified_projects(rows: list[dict[str, Any]], session: AsyncSession) -> dict[int, ProjectChoice]:
+    """Same trusted signs as `resolve_project`, for a page of events."""
+    return {ident: choice for ident, choice in (await verified_choices(rows, session)).items()
+            if choice.reason == "verified"}
+
+
+async def configured_project_keys(session: AsyncSession) -> frozenset[str]:
+    """The same canonical vocabulary as owner binding, plus explicitly configured project rules.
+
+    A suggested key is routing evidence, not an owner rule or access grant.
+    """
+    configured = await session.scalars(select(Doc.id).where(Doc.kind == PROJECT_RULES_KIND))
+    return frozenset(KNOWN | {key for name in configured if (key := _key(name))})
 
 
 async def resolve_project(row: dict[str, Any], session: AsyncSession | None = None) -> ProjectChoice:

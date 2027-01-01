@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 class Element {
-  constructor(tag) {this.tag=tag;this.children=[];this.style={};this.attributes={};this.clientWidth=0;}
+  constructor(tag) {this.tag=tag;this.children=[];this.style={setProperty(key,value) {this[key]=value;}};this.attributes={};this.clientWidth=0;}
   append(...nodes) {this.children.push(...nodes);}
   setAttribute(key,value) {this.attributes[key]=value;}
   scrollTo(x,y) {this.scroll=[x,y];}
 }
-globalThis.document={createElement:tag=>new Element(tag)};
+globalThis.document={documentElement:{dataset:{controls:"installed"}},createElement:tag=>new Element(tag)};
 const observers=[];
 globalThis.ResizeObserver=class {
   constructor(fn) {this.fn=fn;this.observed=[];observers.push(this);}
@@ -18,6 +18,7 @@ const base="../../services/dashboard/src/dashboard/console/static/js/shell/";
 const {officeViewport}=await import(base+"virtual-office-viewport.js");
 const {sceneBox,localRect}=await import(base+"virtual-office-geometry.js");
 const {sceneCorridor}=await import(base+"virtual-office-routing.js");
+const {flightOffsets}=await import(base+"virtual-office-flight.js");
 
 test("fit, zoom, resizing and scene growth retain a single map and bounded controls",()=>{
   const map=new Element("map");map.offsetHeight=600;
@@ -44,6 +45,23 @@ test("fit, zoom, resizing and scene growth retain a single map and bounded contr
   view.destroy();assert.deepEqual(observers.at(-1).observed,[]);
 });
 
+test("automatic fit to more cards does not reset an already observed journal",()=>{
+  const map=new Element("map");map.offsetHeight=600;
+  let stopped=0;
+  const view=officeViewport(map,{changed:()=>stopped++});
+  view.root.clientWidth=1363;view.root.offsetWidth=1363;
+  view.hold(false,true);
+  const before=stopped, oldScale=map.style.transform;
+  map.offsetHeight=1250;observers.at(-1).fn();
+  assert.notEqual(map.style.transform,oldScale);
+  assert.equal(stopped,before);
+  view.root.clientWidth=1348;view.update();
+  assert.equal(stopped,before,"Scrollbar does not resize natural layout or reset the event log");
+  view.controls.children[2].onclick();
+  assert.ok(stopped>before,"Explicit zoom may stop stale visual motion");
+  view.destroy();
+});
+
 test("scaled, scrolled DOM keeps forward and reverse corridors in scene coordinates",()=>{
   for(const scale of [.25,.5,1,2]) {
     const left=-100,top=-40;
@@ -62,5 +80,16 @@ test("scaled, scrolled DOM keeps forward and reverse corridors in scene coordina
       assert.deepEqual(route.points[0],a);assert.deepEqual(route.points.at(-1),b);
       assert.ok(route.points.some(p=>p[1]===128));
     }
+  }
+});
+
+test("fractional scaled paths always give monotonic valid Web Animation offsets",()=>{
+  for(const points of [
+    [[31.99,43.2],[31.99,100.10000000000002],[420.1333333333333,100.10000000000002],[420.1333333333333,40.10000000000001]],
+    [[1.0000000000000002,2],[1.0000000000000002,2],[900.0000000000001,2],[900.0000000000001,999.3333333333334]],
+  ]) {
+    const offsets=flightOffsets(points).map(p=>p.offset);
+    assert.equal(offsets[0],0);assert.equal(offsets.at(-1),1);
+    assert.ok(offsets.every((n,i)=>n>=0&&n<=1&&(!i||n>=offsets[i-1])));
   }
 });

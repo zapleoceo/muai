@@ -43,7 +43,7 @@ class ObligationEdit(BaseModel):
     status: Literal["active", "paused", "closed"] | None = None
     total_amount: Money | None = None
     remaining_amount: Money | None = None
-    schedule: dict[str, Any] | None = None
+    schedule: dict[str, Any] | None = Field(default=None, description="once: due_on or due_earliest/due_latest; monthly: day or window=month, start, amount")
 
 
 class PlanEdit(BaseModel):
@@ -83,7 +83,7 @@ class ObligationCreate(BaseModel):
     total_amount: Money | None = None
     remaining_amount: Money | None = None
     terms: str | None = Field(default=None, max_length=2000)
-    schedule: dict[str, Any] | None = None
+    schedule: dict[str, Any] | None = Field(default=None, description="once: due_on or due_earliest/due_latest; monthly: day or window=month, start, amount")
     origin_ref: str = Field(min_length=1, max_length=200, pattern=r"^[A-Za-z0-9][A-Za-z0-9:._-]*$")
     event_ids: list[Annotated[int, Field(ge=1, le=2**62)]] = Field(default_factory=list, max_length=20)
 

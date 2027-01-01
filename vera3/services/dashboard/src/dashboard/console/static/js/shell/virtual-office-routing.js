@@ -95,16 +95,17 @@ export function corridorPath({from,to,obstacles=[],source=null,target=null,width
 
 /** Координаты текущей сцены, без сохранения DOM или данных карточки. Нет прохода — нет выдуманного обхода. */
 export function sceneCorridor(scene,box,from,to,source,target) {
-  const host=n=>n.closest('.vo-place')??n.closest('[data-seat]');
+  const host=n=>n.closest('.vo-place')??n.closest('[data-seat]')??n;
   const start=host(source),end=host(target),nodes=new Set([start,end,
-    ...scene.querySelectorAll('.vo-place, [data-seat], .vo-hall > h3, .vo-group-title')]);
+    ...scene.querySelectorAll('.vo-place, [data-seat], .vo-hall > h3, .vo-service > h3, .vo-group-title')]);
   const rects=new Map();
   for(const n of nodes) {
     if(!n||[...nodes].some(parent=>parent&&parent!==n&&parent.contains(n)))continue;
     const r=localRect(n,box);
     if(!r.width||!r.height)continue;
-    rects.set(n,{left:r.left-8,right:r.right+8,
-      top:r.top-8,bottom:r.bottom+8});
+    const margin=n.hasAttribute?.("data-compact")?2:n.matches?.(".vo-desks > li[data-seat]")?5:8;
+    rects.set(n,{left:r.left-margin,right:r.right+margin,
+      top:r.top-margin,bottom:r.bottom+margin});
   }
   return corridorPath({from,to,source:rects.get(start),target:rects.get(end),
     obstacles:[...rects.values()],width:box.width,height:box.height});

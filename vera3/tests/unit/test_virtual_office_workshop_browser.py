@@ -44,12 +44,10 @@ async def test_workshop_reports_life_and_loss_of_data(served, chromium, width):
         await expect(widget.locator('[data-seat="role:analyst"] summary')).to_contain_text("Спит")
         await expect(widget.locator("[data-depot]")).to_have_count(3)
         assert await office.browser.no_sideways_scroll(page)
-        assert await editor.evaluate("""async e => {
-          const photo = new Image();
-          photo.src = getComputedStyle(e.querySelector('.vo-rig')).backgroundImage.split('"')[1];
-          await photo.decode();
-          return photo.naturalWidth === 8 * 352;
-        }""")
+        await expect(editor.locator(".vo-rig")).to_be_hidden()
+        await expect(editor.locator("summary .portrait")).to_be_visible()
+        assert await editor.evaluate("e => e.offsetWidth === 216")
+        await expect(widget.locator('[data-seat="role:analyst"]')).to_have_attribute("data-compact", "")
         await editor.locator("summary").click()
         await expect(editor.locator(".vo-job-info")).to_contain_text("В работе · 1")
         await page.emulate_media(reduced_motion="reduce")

@@ -1192,28 +1192,22 @@ ACL профиля и защита секретов не меняются.
 
 ### Отдельные коннекторы аналитики
 
-Для GA4 используйте [официальный Google Analytics MCP](https://github.com/googleanalytics/google-analytics-mcp)
-с Analytics Admin API и Analytics Data API в штатном Cloud project.
-Сначала сверяйте уже выданные scopes; недостающий analytics.readonly требует
-отдельного согласия. Поддерживаются stdio с серверными credentials и HTTP с
-OAuth. Выбор транспорта зависит от существующего размещения и callback;
-не создавайте второй OAuth client без проверки первого. Закрепите проверенную
-версию пакета или образа перед выпуском. Флаг --allow-write не включать,
-analytics.edit не запрашивать; доступные инструменты сверить после запуска.
+Для GA4 настройте отдельный `personal/analytics` с правом `analytics.readonly`.
+Адрес: `https://analyticsdata.googleapis.com/v1beta/properties/<номер свойства>`,
+тип ключа «OAuth». Клиент Google и адрес возврата те же, что у Search Console,
+отдельных переменных нет. В проекте клиента должен быть включён Google Analytics
+Data API. Согласие отдельное: Gmail и Search Console не расширяются. Перед
+сохранением Вера читает метаданные выбранного свойства, поэтому аккаунту нужна
+хотя бы роль Viewer. Более широкие scopes отвергаются при входе и обновлении,
+смена свойства требует нового входа. У коннектора два инструмента:
 
-Для Analytics MCP 1.1.1 проверены локальные discovery, регистрация клиента и
-формирование запроса PKCE штатным Hub. Для живого сервера оператор настраивает
-HTTPS issuer, сверяет Google callback самого Analytics MCP и добавляет callback
-Веры в точный список разрешённых redirect URI Analytics MCP. Поставщик хранит
-регистрации и токены в памяти процесса, поэтому после перезапуска может
-потребоваться повторный вход. Грант Hub не заменяет роль Viewer на нужном
-свойстве. [Режим HTTP и OAuth у Google](https://developers.google.com/analytics/devguides/MCP#remote-multi-tenant-http-server).
+- `report_fields` показывает имена измерений и показателей свойства;
+- `run_report` читает [сводный отчёт](https://developers.google.com/analytics/devguides/reporting/data/v1/basics)
+  за период: до 9 измерений, до 10 показателей, до 10 000 строк за вызов и смещение.
 
-Альтернатива OAuth — service account с ролью Viewer только нужного GA4 property,
-а не административной ролью Cloud project. Это не даёт доступа к GSC:
-для того же principal отдельно проверяется разрешение на точный GSC site.
-Credentials и refresh tokens остаются только в vault штатного подключения.
-Hub grant на аналитику выдаётся отдельно; право Gmail не расширяется.
+Агент не выбирает свойство в аргументах. Права `*` и `personal` коннектор не
+открывают, нужно точное право `personal/analytics`. Официальный Google Analytics
+MCP не используем: ему нужна отдельная служба, а вход теряется при перезапуске.
 
 Для Search Console настройте отдельный `personal/searchconsole` с правом
 `webmasters.readonly`. Выберите свойство из [авторизованного списка sites](https://developers.google.com/webmaster-tools/v1/sites/list)
@@ -1274,7 +1268,7 @@ offline consent и PKCE. Перед сохранением Вера провер
 | Drive / Docs / Sheets | Текущие подключения клиента и Hub отдельно; для metadata достаточно разрешения Drive metadata, чтение содержимого и запись требуют своих scopes и API |
 | Contacts | Существующее подключение и People API; contacts.readonly не следует из Gmail или Calendar |
 | Google Sites | [Classic Sites API](https://developers.google.com/workspace/sites) не поддерживает новый редактор; проверять доступную Drive metadata, редактирование — через UI с отдельным поручением |
-| Google Ads / Keyword Planner | [Google Ads OAuth](https://developers.google.com/google-ads/api/docs/oauth/overview), включённый API, developer token с подходящим уровнем и право на конкретный customer; GA4/GSC этих прав не дают |
+| Google Ads / Keyword Planner | [Право Google Ads](https://developers.google.com/google-ads/api/docs/oauth/internals) одно, `adwords`, с изменением кампаний; права только на чтение в документации нет. [Developer token](https://developers.google.com/google-ads/api/docs/get-started/dev-token) с 09.09.2026 не нужен, уровень доступа получает Cloud project; GA4/GSC этих прав не дают. Коннектора нет, решает владелец |
 | Cloudflare | Состояние существующего подключения и отдельное право чтения аналитики зоны; не менять DNS и не считать его заменой GA4/GSC |
 
 При нехватке доступа координатор передаёт один запрос владельцу ресурса по

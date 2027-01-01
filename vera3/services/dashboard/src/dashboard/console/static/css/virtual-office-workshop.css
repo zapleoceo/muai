@@ -40,9 +40,8 @@
 .vo-scene [data-folder][data-depth="2"],.vo-scene [data-folder][data-depth="3"] { box-shadow:0 1px #ad996b,0 3px #eee3c7,0 4px 3px #4930006b }
 .vo-scene [data-tray=work] [data-folder] { rotate:-7deg; background-color:#fff; }
 .vo-atelier {
-  grid-area:atelier; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,137px),1fr));
-  align-items:start; gap:var(--vo-corridor-row) var(--vo-corridor); padding:20px; border-top:1px solid var(--line);
-  background:linear-gradient(#38280f05,transparent 14px);
+  grid-column:1/-1; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,112px),1fr));
+  align-items:start; gap:var(--vo-corridor-row) var(--vo-corridor); padding:0;
 }
 .vo-role { position:relative; min-width:0; max-width:100%; }
 .vo-role summary { cursor:pointer; display:grid; grid-template-rows:auto auto 1fr; text-align:center; list-style:none; border-radius:10px; padding:3px; }
@@ -85,7 +84,7 @@
 .vo-bench[data-depot] {background-size:contain; background-repeat:no-repeat;}
 .vo-bench[data-depot="in"] {background-image:url("../img/depot-in.webp")}
 .vo-bench[data-depot="queue"] {background-image:url("../img/depot-queue.webp")}
-.vo-bench[data-depot="release"] {background-image:url("../img/depot-release.webp")}
+.vo-bench[data-depot="out"] {background-image:url("../img/depot-release.webp")}
 .vo-office .vo-equipped .vo-furniture .vo-stack {display:none}
 .vo-bench[data-depot]::before {z-index:-1}
 .vo-bench[data-actor="0"] .vo-rig {--vo-arrival:url("../img/arrival-0.webp")}
@@ -106,27 +105,32 @@
   7%,13%,48%,62%,68% {background-position-x:42.857143%}
 }
 
+/* Полотно из 17 зон. Ширину даёт сама карта, а не окно: увеличение не меняет раскладку. */
+.vo-map {container-type:inline-size;}
 .vo-office .vo-scene {
- grid-template-columns:repeat(6,minmax(0,1fr));grid-template-rows:auto;
- grid-template-areas:"in dispatch pm queue check release" "hall hall hall service service service" "atelier atelier atelier atelier atelier atelier";
  --vo-corridor:32px; --vo-corridor-row:48px; gap:var(--vo-corridor-row) var(--vo-corridor); padding:20px;
+ grid-template-rows:auto; grid-template-columns:repeat(2,minmax(0,1fr));
+ grid-template-areas:"in dispatch" "pm queue" "offer ask" "hold watch" "hall hall" "check ci" "release deploy" "done full" "out out" "service service";
+}
+@container (min-width:620px) {
+ .vo-office .vo-scene {grid-template-columns:repeat(3,minmax(0,1fr));
+  grid-template-areas:"in dispatch pm" "ask queue offer" "hold hall hall" "watch hall hall" "check ci release" "full deploy done" "out service service";}
+}
+@container (min-width:820px) {
+ .vo-office .vo-scene {grid-template-columns:minmax(0,1.9fr) minmax(190px,.62fr) minmax(0,1fr);
+  grid-template-areas:"in dispatch pm" "ask queue hold" "hall offer service" "hall check service" "hall ci service"
+   "hall release service" "watch deploy full" "out done full";}
 }
 .vo-office .vo-scene .vo-hall {width:100%; justify-self:center; align-self:stretch; padding:20px}
 .vo-office .vo-scene .vo-hall h3 {margin-bottom:20px}
 .vo-office .vo-scene .vo-service {gap:var(--vo-corridor-row) var(--vo-corridor); padding:20px; border-top:1px solid var(--line); }
-.vo-office .vo-way,.vo-office .vo-plant {display:none}
 .vo-office .vo-card-numbers {justify-content:center}
 .vo-office .vo-activity-label {min-height:1.4em;}
 .vo-office .vo-scene .vo-equipped {align-content:start}
-@media(max-width:940px) {
- .vo-office .vo-scene {grid-template-columns:repeat(3,minmax(0,1fr)); grid-template-areas:"in dispatch pm" "queue check release" "hall hall hall" "service service service" "atelier atelier atelier"; }
-}
 @media(max-width:620px) {
- .vo-office .vo-scene {grid-template-columns:repeat(2,minmax(0,1fr)); grid-template-areas:"in dispatch" "pm queue" "check release" "hall hall" "service service" "atelier atelier";}
  .vo-office .vo-scene .vo-place .vo-station {display:flex; flex-direction:column; align-items:center;text-align:center;}
  .vo-office .vo-scene .vo-place .vo-plaque {margin:0;}
  .vo-office .vo-scene .vo-service {grid-template-columns:repeat(2,minmax(0,1fr));}
- .vo-office .vo-scene .vo-desks {grid-template-columns:repeat(auto-fit,minmax(min(134px,100%),1fr)); }
 }
 
 .vo-office .vo-scene .vo-station .vo-furniture {width:100%;max-width:164px}
@@ -138,15 +142,8 @@
 .vo-office .vo-person.vo-equipped .vo-person-doing {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .vo-office .vo-scene .vo-service {align-content:center; border-radius:10px; background:linear-gradient(130deg,#c49b6220,#ab864d09)}
 .vo-office .vo-equipped .vo-table {max-width:100%}
-.vo-office .vo-hall:has(.vo-desks li:nth-child(4)) {grid-column:1/-1}
-.vo-office .vo-scene:has(.vo-desks li:nth-child(4)) {grid-template-areas:"in dispatch pm queue check release" "hall hall hall hall hall hall" "service service service service service service" "atelier atelier atelier atelier atelier atelier"}
-@media(max-width:940px) {
- .vo-office .vo-scene:has(.vo-desks li:nth-child(4)) {grid-template-areas:"in dispatch pm" "queue check release" "hall hall hall" "service service service" "atelier atelier atelier"}
-}
 @media(max-width:620px) {
- .vo-office .vo-scene:has(.vo-desks li:nth-child(4)) {grid-template-areas:"in dispatch" "pm queue" "check release" "hall hall" "service service" "atelier atelier"}
  .vo-office .vo-person.vo-equipped {grid-template-columns:1fr; justify-items:center; text-align:center}
- .vo-office .vo-scene .vo-service [data-place=watch] {grid-column:1/-1}
 }
 .vo-office .vo-scene .vo-place > .vo-card-numbers {display:flex;min-height:24px}
 .vo-office .vo-scene .vo-place > .vo-station {min-height:0}
@@ -158,4 +155,235 @@
 .vo-scene [data-tray=out] [data-folder] {
   inset:auto 0 0; border-left:3px solid #cb9951; background:#f4e9d6; font-size:7px; line-height:1.2;
   box-shadow:0 1px 1px #39281244; padding-inline:2px;
+}
+
+/* Зоны: у каждой своя плита и ответственный. Простым зонам хватает таблички. */
+.vo-place[data-zone="in"] {grid-area:in;}
+.vo-place[data-zone="dispatch"] {grid-area:dispatch;}
+.vo-place[data-zone="pm"] {grid-area:pm;}
+.vo-place[data-zone="queue"] {grid-area:queue;}
+.vo-place[data-zone="offer"] {grid-area:offer;}
+.vo-place[data-zone="ask"] {grid-area:ask;}
+.vo-place[data-zone="hold"] {grid-area:hold;}
+.vo-place[data-zone="watch"] {grid-area:watch;}
+.vo-place[data-zone="check"] {grid-area:check;}
+.vo-place[data-zone="ci"] {grid-area:ci;}
+.vo-place[data-zone="release"] {grid-area:release;}
+.vo-place[data-zone="deploy"] {grid-area:deploy;}
+.vo-place[data-zone="done"] {grid-area:done;}
+.vo-place[data-zone="full"] {grid-area:full;}
+.vo-place[data-zone="out"] {grid-area:out;}
+.vo-office .vo-scene > .vo-place {
+ align-self:center; padding:8px 10px; border:1px solid var(--line); border-radius:10px;
+ background:color-mix(in srgb,var(--elevated) 72%,transparent);
+}
+.vo-office .vo-owner {color:var(--muted); font-size:var(--fs-xs); font-weight:400; line-height:1.3; overflow-wrap:anywhere;}
+.vo-office .vo-scene :is(.vo-hall,.vo-service) h3 {display:flex; flex-wrap:wrap; gap:2px 8px; align-items:baseline; font-size:var(--fs-s);}
+.vo-office .vo-scene .vo-service {align-self:stretch; grid-template-columns:repeat(2,minmax(0,1fr)); align-content:start;}
+.vo-office .vo-service > h3 {grid-column:1/-1;}
+.vo-office [data-plain] .vo-station {padding:0;}
+.vo-office .vo-scene .vo-place[data-plain] > .vo-card-numbers {min-height:0;}
+.vo-office .vo-scene .vo-place[data-plain] .vo-tasks {min-height:0;}
+.vo-office .vo-place[data-plain]:has(.vo-station[data-state="unknown"]) {border-style:dashed;}
+
+.vo-office .vo-scene > :is([data-zone="in"],[data-zone="dispatch"],[data-zone="pm"]) {align-self:stretch;}
+.vo-office .vo-scene .vo-desks {grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));}
+@media(max-width:620px) {.vo-office .vo-scene .vo-hall {padding:14px;} .vo-office .vo-scene .vo-desks {grid-template-columns:repeat(auto-fit,minmax(min(116px,100%),1fr)); }}
+.vo-office .vo-scene .vo-bench {max-width:118px;}
+.vo-office .vo-scene .vo-station .vo-furniture {max-width:118px;}
+.vo-office .vo-card-timing {color:inherit;}
+
+/* План хода работы: линия лежит на полу под зонами и ничего не сообщает о передачах. */
+.vo-lanes {position:absolute; inset:0; z-index:0; width:100%; height:100%; pointer-events:none;}
+.vo-lanes path {fill:none; stroke:color-mix(in srgb,var(--accent) 38%,transparent); stroke-width:3; stroke-linejoin:round; stroke-linecap:round;}
+.vo-sheet[data-back] {background:var(--serious); color:#fff;}
+.vo-sheet[data-demo] {outline:1px dashed var(--accent); outline-offset:2px;}
+
+/* Самый узкий телефон: поля уступают место подписям, коридор остаётся проходимым. */
+@container (max-width:340px) {
+ .vo-office .vo-scene {--vo-corridor:24px; padding:12px;}
+ .vo-office .vo-scene > .vo-place {padding-inline:3px;}
+}
+
+/* Высота до прихода данных: её считает virtual-office-viewport.js, после загрузки она снимается. */
+.vo-office .vo-scene {min-height:var(--vo-reserve,0);}
+
+/* V7: one panorama, independently sized columns and compact people instead of furniture. */
+.vo-office {width:min(1580px,100%); scroll-margin-top:52px; --vo-seat-w:216px;
+ --vo-panel:color-mix(in srgb,var(--elevated) 88%,var(--accent));
+ --vo-floor:color-mix(in srgb,var(--pane) 93%,var(--accent));}
+body.dark .vo-office {--vo-panel:#142a32; --vo-floor:#102128;}
+.vo-office .vo-scene {
+ --vo-corridor:48px; --vo-corridor-row:24px;
+ background:radial-gradient(color-mix(in srgb,var(--muted) 17%,transparent) .7px,transparent .7px) 0 0/17px 17px,var(--vo-floor);
+ grid-template-columns:minmax(0,1fr);
+ grid-template-areas:"in" "dispatch" "pm" "queue" "offer" "hall" "check" "ci" "release" "deploy" "done" "ask" "hold" "watch" "service" "full" "out";
+ align-items:start; gap:20px; padding:18px 14px 20px 28px;
+ min-height:var(--vo-reserve,0); border-radius:var(--radius-card);
+}
+.vo-office .vo-column {display:contents;}
+.vo-office .vo-scene :is(.vo-place[data-zone],.vo-hall,.vo-service) {
+ align-self:start; min-width:0; width:100%; max-width:100%; padding:7px 9px;
+ background:var(--vo-panel); border:1px solid color-mix(in srgb,var(--line-strong) 65%,transparent);
+ border-radius:7px; box-shadow:0 2px 7px #0001;
+}
+.vo-office .vo-scene .vo-place[data-zone]:has(.vo-station[data-state="work"]) {
+ border-top-color:var(--vo-work); background:color-mix(in srgb,var(--vo-panel) 86%,var(--vo-work));
+}
+.vo-office .vo-scene .vo-place[data-zone]:has(.vo-station[data-state="stuck"]) {border-top-color:var(--vo-stuck);}
+.vo-office .vo-scene .vo-hall h3,.vo-office .vo-scene .vo-service h3 {margin:0 0 5px; font-size:var(--fs-s);}
+.vo-office .vo-scene .vo-place .vo-station {
+ display:grid; grid-template-columns:minmax(0,1fr) auto; justify-items:start; align-items:start; gap:2px 6px;
+ text-align:left; padding:0; min-height:0; width:100%; border:0; box-shadow:none;
+}
+.vo-office .vo-scene .vo-station:is(:hover,[aria-expanded="true"]) {background:color-mix(in srgb,var(--tint) 55%,transparent);}
+.vo-office .vo-scene .vo-station .vo-plaque {grid-column:1/-1; justify-content:space-between; width:100%; gap:5px;}
+.vo-office .vo-scene .vo-station .vo-plaque b {white-space:nowrap;text-overflow:ellipsis;overflow:hidden;}
+.vo-office .vo-scene .vo-plaque strong {font-size:var(--fs-s);}
+.vo-office .vo-scene .vo-station:has(>.vo-furniture) .vo-plaque {grid-column:1;}
+.vo-office .vo-scene .vo-station > :is(.vo-owner,.vo-word,.vo-tasks,.vo-sla,.vo-trays,.vo-activity-label) {
+ grid-column:1/-1; min-height:0; min-width:0; font-size:var(--fs-xs); margin:0; text-align:left;
+}
+.vo-office .vo-scene .vo-station .vo-trays {display:flex;flex-wrap:wrap; gap:3px 7px;}
+.vo-office .vo-scene .vo-station :is(.vo-owner,.vo-word,.vo-activity-label) {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;}
+.vo-office .vo-scene .vo-station .vo-furniture {
+ grid-column:2; grid-row:1/span 2; display:flex; align-items:center; justify-content:end;
+ position:relative; width:42px; height:23px; margin:0; max-width:42px; --portrait:22px;
+}
+.vo-office .vo-scene .vo-furniture .portrait {position:static; width:22px; height:22px; opacity:1;}
+.vo-office .vo-scene :is(.vo-art,.vo-laptop,.vo-stack,.vo-rig) {display:none;}
+.vo-office .vo-scene .vo-bench {
+ position:relative; display:block; width:28px; height:10px; margin:0; aspect-ratio:auto;
+ background:none; background-image:none; box-shadow:none; max-width:none; border-radius:4px;
+}
+.vo-office .vo-scene .vo-bench::before,.vo-office .vo-scene .vo-bench::after {display:none;}
+.vo-office .vo-scene .vo-furniture > .vo-bench {position:absolute; right:0; bottom:-6px;}
+.vo-office .vo-scene [data-tray] {
+ width:7px; height:7px; left:0; top:1px; background:color-mix(in srgb,var(--accent) 40%,transparent); border:1px solid var(--line-strong); border-radius:2px;
+}
+.vo-office .vo-scene [data-tray="work"] {left:10px;}
+.vo-office .vo-scene [data-tray="out"] {left:20px;}
+.vo-office .vo-scene [data-folder] {display:none;}
+.vo-office .vo-scene .vo-place > .vo-card-numbers {min-height:0; justify-content:flex-start; margin-top:4px;}
+.vo-office .vo-scene .vo-place > .vo-card-numbers:empty {display:none;}
+.vo-office .vo-scene .vo-place > .vo-card-numbers button {
+ display:inline-flex; background:color-mix(in srgb,var(--accent) 20%,var(--vo-panel)); color:var(--ink);
+ border-color:transparent; border-radius:4px; padding:2px 5px;
+}
+.vo-office .vo-scene .vo-place > .vo-card-numbers .vo-card-timing {display:none;}
+.vo-office .vo-scene .vo-desks {display:flex; flex-wrap:wrap; justify-content:flex-start; align-items:flex-start; gap:18px 12px; margin:0;}
+.vo-office .vo-scene .vo-desks > .vo-group-title {flex:0 0 100%; max-width:100%; margin:0 -1px -12px;}
+.vo-office .vo-scene .vo-group-title {display:flex;flex-wrap:wrap;gap:2px 9px;align-items:baseline;}
+.vo-office .vo-scene .vo-group-title h4 {margin:0; line-height:1.3;}
+.vo-office .vo-scene .vo-presence-note h4 {font-weight:400;}
+.vo-office .vo-desks > li:not(.vo-group-title):not([data-compact]) {
+ position:relative; display:grid; grid-template-columns:45px minmax(0,1fr); grid-template-rows:auto 1fr; align-items:start; min-height:84px;
+ flex:0 0 var(--vo-seat-w); width:var(--vo-seat-w); max-width:var(--vo-seat-w); min-width:var(--vo-seat-w);
+ padding:5px; gap:3px; border:1px solid color-mix(in srgb,var(--accent) 24%,transparent);
+ border-radius:5px; background:color-mix(in srgb,var(--vo-panel) 85%,var(--accent));
+}
+.vo-office .vo-desks > li.vo-blank {min-height:56px;}
+.vo-office .vo-scene .vo-desks .vo-person {
+ position:relative; grid-column:1/-1; grid-row:1; display:grid; grid-template-columns:43px minmax(0,1fr); width:100%; height:auto; min-height:16px; overflow:visible;
+ gap:3px; align-content:start; align-items:start; justify-items:stretch; padding:0; text-align:left; --portrait:36px;
+}
+.vo-office .vo-desks .vo-person-face {position:absolute;left:0;top:0;width:43px; min-width:0; gap:2px; align-content:start;}
+.vo-office .vo-desks .vo-person-text {grid-column:2;gap:2px; min-width:0;}
+.vo-office .vo-desks .vo-person-text b {font-size:var(--fs-xs); line-height:1.3; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;}
+.vo-office .vo-desks .vo-person-doing {font-size:var(--fs-xs); line-height:1.3;}
+.vo-office .vo-desks [data-has-cards] .vo-person-doing {display:none;}
+.vo-office .vo-desks > li:not([data-compact]) .vo-person-doing {max-height:27px;}
+.vo-office .vo-desks .vo-person-face .vo-plate {position:static; translate:none; width:auto; max-width:43px; padding:0; background:none; color:var(--muted); font:8px/1.15 ui-monospace,monospace; white-space:normal; overflow-wrap:anywhere; text-align:center;}
+.vo-office .vo-desks .vo-under {gap:2px; justify-items:center;}
+.vo-office .vo-desks .vo-under .vo-state::before {width:6px;height:6px;}
+.vo-office .vo-desks .vo-under .vo-tasks {display:none;}
+.vo-office .vo-scene .vo-person .vo-table {
+ position:absolute; width:28px; height:10px; min-height:0; padding:0; margin:0; inset:64px auto auto 8px;
+ background:none; display:block; border:0; box-shadow:none;
+}
+.vo-office .vo-person .vo-table::before,.vo-office .vo-person .vo-table::after {display:none;}
+.vo-office .vo-scene .vo-current {grid-column:2;grid-row:2; margin:0; min-height:0; justify-items:start; gap:2px; padding:0; color:var(--muted);}
+.vo-office .vo-scene [data-has-cards] .vo-current {grid-row:2; z-index:2; pointer-events:none;}
+.vo-office .vo-scene [data-has-cards] .vo-current button {pointer-events:auto;}
+.vo-office .vo-scene [data-has-cards] .vo-person {min-height:16px;}
+.vo-office .vo-current-state {font-size:var(--fs-xs); line-height:1.2; min-width:0; overflow-wrap:anywhere;}
+.vo-office .vo-card-numbers[data-layout="desk"] {display:grid;gap:1px; width:100%; min-width:0;}
+.vo-office .vo-card-numbers[data-layout="desk"] .vo-timing-head,
+.vo-office .vo-card-numbers[data-layout="desk"] button {
+ display:grid; grid-template-columns:minmax(48px,1fr) 70px; gap:2px; width:100%; min-width:0; text-align:left; border:0;
+ padding:1px 0; min-height:0; height:auto; color:var(--ink); background:none; font:10px/1.2 ui-monospace,monospace;
+}
+.vo-office .vo-card-numbers[data-layout="desk"] .vo-timing-head {grid-template-columns:minmax(48px,1fr) 34px 34px;font-size:8px;color:var(--muted);}
+.vo-office .vo-card-numbers[data-layout="desk"] .vo-card-timing {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:2px;}
+.vo-office .vo-card-numbers[data-layout="desk"] :is(.vo-time-label) {display:none;}
+.vo-office .vo-card-numbers[data-layout="desk"] time {overflow-wrap:anywhere; font-size:9px; line-height:1.15;}
+.vo-office .vo-card-numbers[data-layout="desk"] b {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.vo-office .vo-card-numbers[data-layout="desk"] button:hover {background:var(--tint);}
+.vo-office .vo-desks > [data-compact] {
+ display:block; flex:0 1 auto; width:auto; max-width:100%; min-width:0; padding:0;
+ border:none; border-radius:14px; background:color-mix(in srgb,var(--vo-panel) 77%,var(--muted));
+}
+.vo-office .vo-desks > [data-compact] .vo-person {display:flex;width:auto; align-items:center; gap:4px; height:25px; padding:1px 7px 1px 3px;}
+.vo-office .vo-desks > [data-compact] .vo-person-face {position:static;display:flex; width:auto; gap:3px; min-width:0;}
+.vo-office .vo-desks > [data-compact] :is(.vo-current,.vo-plate,.vo-person-doing,.vo-activity-label) {display:none;}
+.vo-office .vo-desks > [data-compact] .vo-person .portrait {width:18px;height:18px;}
+.vo-office .vo-desks > [data-compact] .vo-person .vo-table {inset:auto 4px 1px auto;width:14px;height:5px;opacity:.5;}
+.vo-office .vo-desks > [data-compact] .vo-person .vo-bench {width:14px;height:5px;}
+.vo-office .vo-desks > [data-compact] .vo-person [data-tray] {width:4px;height:4px;}
+.vo-office .vo-desks > [data-compact] .vo-person [data-tray="work"] {left:5px;}
+.vo-office .vo-desks > [data-compact] .vo-person [data-tray="out"] {left:10px;}
+.vo-office .vo-desks > [data-compact] .vo-person-text {width:auto;}
+.vo-office .vo-desks > [data-compact] .vo-person-text b {font-size:10px;max-width:112px;}
+.vo-office .vo-desks > [data-compact][data-presence="unknown"] {opacity:.72;}
+.vo-office .vo-desks > [data-compact][data-presence="sleep"] {opacity:.63;}
+.vo-office .vo-developer.portrait {
+ width:35px; height:57px; aspect-ratio:auto; border-radius:0; background:transparent;
+ color:var(--vo-matrix-color,var(--face)); filter:drop-shadow(0 0 3px color-mix(in srgb,currentColor 48%,transparent));
+}
+.vo-office .vo-developer[data-maker="gpt"] {--vo-matrix-color:#65ffc2;}
+.vo-office .vo-developer[data-maker="claude"] {--vo-matrix-color:#ff9e54;}
+.vo-office .vo-developer[data-maker="gemini"] {--vo-matrix-color:#83baff;}
+.vo-office .vo-developer .vo-figure-base {fill:currentColor;opacity:.27;stroke:currentColor;stroke-width:.65;}
+.vo-office .vo-developer .vo-matrix {fill:currentColor;}
+.vo-office .vo-matrix-dot {opacity:.65; font:6px ui-monospace,monospace;}
+.vo-office .vo-desks > [data-compact] .vo-developer {width:18px;height:18px;filter:none;}
+@media(prefers-reduced-motion:no-preference) {
+ .vo-office [data-state="work"] .vo-matrix-dot {animation:vo-matrix-stream 1.4s steps(4,end) infinite;}
+ .vo-office [data-state="work"] .vo-matrix-dot[data-stream="1"] {animation-delay:-.5s;}
+ .vo-office [data-state="work"] .vo-matrix-dot[data-stream="2"] {animation-delay:-1s;}
+}
+@keyframes vo-matrix-stream {0%{transform:translateY(-6px);opacity:.45} 100%{transform:translateY(6px);opacity:1}}
+.vo-office .vo-scene .vo-service {display:flex;flex-wrap:wrap; gap:18px; align-items:flex-start; align-content:start;}
+.vo-office .vo-scene .vo-service > h3 {flex:0 0 100%;}
+.vo-office .vo-scene .vo-service > .vo-place {flex:1 1 112px; min-width:0;}
+.vo-office .vo-scene .vo-atelier {display:flex;flex-wrap:wrap;align-content:flex-start;gap:8px;flex:0 0 100%;}
+.vo-office .vo-scene .vo-role {flex:0 1 auto; max-width:100%; min-width:0;}
+.vo-office .vo-scene .vo-role:not([data-compact]) {flex:0 0 var(--vo-seat-w);width:var(--vo-seat-w);min-width:var(--vo-seat-w);}
+.vo-office .vo-scene .vo-role summary {display:flex; flex-wrap:wrap; align-items:center; gap:4px; padding:3px 6px; text-align:left;
+ border-radius:14px; background:color-mix(in srgb,var(--vo-panel) 82%,var(--muted));}
+.vo-office .vo-scene .vo-role summary .portrait {width:18px;height:18px;}
+.vo-office .vo-scene .vo-role summary b {font-size:10px;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.vo-office .vo-scene .vo-role summary .vo-doing {font-size:10px;max-width:100%;white-space:nowrap;}
+.vo-office .vo-scene .vo-role[data-compact] summary .vo-doing {max-width:85px;}
+.vo-office .vo-scene .vo-role[data-state="unknown"] summary {opacity:.73;}
+.vo-office .vo-scene .vo-role[data-state="work"] summary {background:color-mix(in srgb,var(--vo-panel) 69%,var(--vo-work));border-radius:5px;}
+.vo-office .vo-scene .vo-role .vo-bench {position:relative; width:28px; height:10px; margin:0;}
+.vo-office .vo-scene .vo-role[data-compact] .vo-bench {width:14px;height:5px;}
+.vo-office .vo-scene .vo-role[data-compact] [data-tray] {width:4px;height:4px;}
+.vo-office .vo-scene .vo-role[data-compact] [data-tray="work"] {left:5px;}
+.vo-office .vo-scene .vo-role[data-compact] [data-tray="out"] {left:10px;}
+.vo-office .vo-lanes path {stroke:color-mix(in srgb,var(--accent) 70%,var(--muted));stroke-width:2;stroke-linecap:round;opacity:.85;}
+.vo-office .vo-lanes circle {fill:var(--vo-floor);stroke:color-mix(in srgb,var(--accent) 75%,var(--muted));stroke-width:1.5;}
+.vo-office .vo-extent {margin-inline:auto;}
+@container (min-width:820px) {
+ .vo-office .vo-scene {grid-template-columns:minmax(0,1.05fr) minmax(236px,.52fr) minmax(0,1.05fr);
+  grid-template-areas:"top top top" "left mid right";gap:36px 48px;padding:18px 20px 20px;}
+ .vo-office .vo-column {display:flex;flex-direction:column;align-items:stretch;gap:22px;min-width:0;}
+ .vo-office .vo-top {grid-area:top;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px;align-items:start;}
+ .vo-office .vo-left {grid-area:left;}
+ .vo-office .vo-mid {grid-area:mid;gap:24px;}
+ .vo-office .vo-right {grid-area:right;}
+ .vo-office .vo-column > :is(.vo-place,.vo-hall,.vo-service) {grid-area:auto;align-self:start;}
+ .vo-office .vo-scene .vo-desks {gap:12px 10px;}
+ .vo-office .vo-scene .vo-desks > .vo-group-title {margin-bottom:-6px;}
 }

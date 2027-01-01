@@ -143,8 +143,8 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
         await expect(lead.locator(".vo-person-doing")).to_have_text("Собрать отчёт по сверке операций…")
         await expect(lead.locator(".vo-tasks [title^='в работе: 2']")).to_have_count(1)
         # Справа от портрета только имя и карточка; состояние точкой под ним, модель и отметки в панели.
-        assert (await lead.locator(".vo-person-text").inner_text()).split("\n") == [
-            "Claude-A", "Собрать отчёт по сверке операций…"]
+        assert (await lead.locator(".vo-person-text").inner_text()).strip() == "Claude-A"
+        await expect(lead.locator(".vo-person-doing")).to_be_hidden()
         await expect(lead.locator(".vo-under .vo-state")).to_have_attribute("title", re.compile("^работает"))
         # The scroll or scene may move between two Playwright calls.
         assert await lead.evaluate("""el => {
@@ -153,14 +153,13 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
           return dot.top >= face.bottom;
         }""")
         await expect(lead.locator(".vo-tasks b")).to_have_text("2")
-        # Все четыре вида счётчиков с двузначными числами остаются внутри карточки участника.
+        # Полный смысл остаётся в панели; на фиксированном месте видны только номера и времена.
         assert await lead.evaluate("""el => {
-          const row = el.querySelector('.vo-tasks'), kept = row.innerHTML, box = el.getBoundingClientRect();
-          row.replaceChildren(...Array.from({length:4}, () => row.querySelector('span').cloneNode(true)));
-          for (const n of row.querySelectorAll('b')) n.textContent = '28';
-          const fits = [...row.children].every(s => { const r = s.getBoundingClientRect(); return r.left >= box.left && r.right <= box.right; });
-          row.innerHTML = kept;
-          return fits;
+          const seat=el.closest('[data-seat]');
+          const box=seat.getBoundingClientRect();
+          return seat.offsetWidth===216 && [...seat.querySelectorAll('[data-vo-card]')].every(s=>{
+            const r=s.getBoundingClientRect(); return r.left>=box.left-1 && r.right<=box.right+1;
+          });
         }""")
         await expect(person("Claude-B")).to_contain_text("пауза по квоте")
         await expect(person("Duet-1")).to_have_attribute("data-state", "stuck")
@@ -440,16 +439,56 @@ async def test_quiet_office_still_shows_who_works_with_whom_and_whose_limit_is_o
         await expect(office.locator(".vo-sheet, [data-arrived]")).to_have_count(0)
         await page.wait_for_function("""() => {
           const stage=document.querySelector('#launcher .vo-office .vo-stage');
-          return stage && stage.getAnimations({subtree:true}).every(a => a.animationName === 'vo-typing');
-        }""", timeout=2000)
+          return stage && stage.getAnimations({subtree:true}).every(a => a.animationName === 'vo-matrix-stream' && a.effect.target.closest('[data-state=work]'));
+        }""", timeout=6000)  # В тихой сцене матрица движется только у подтверждённо работающего.
         assert await office.locator(".vo-stage").evaluate("""el => el.getAnimations({subtree:true})
-          .filter(a => a.animationName !== 'vo-typing')
+          .filter(a => a.animationName !== 'vo-matrix-stream' || !a.effect.target.closest('[data-state=work]'))
           .map(a => [a.animationName, a.effect.target.className, a.transitionProperty])""") == []
         await browser.shot(page, "virtual-office-links-1280")
         await person("Claude-A").click()
         await expect(office.locator("#vo-dept-detail dt:text-is('Задачу передал') + dd")).to_contain_text("Duet-1")
         assert not errors
     finally:
+        await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 768, 1280])
+async def test_blocks_below_stay_in_place_while_the_canvas_fills(served, chromium, width):
+    """Место под полотно занято до ответа источников: при первом входе примерно, дальше по прошлой высоте."""
+    gate = asyncio.Event()
+
+    def held(handler):
+        async def wait(route):
+            await gate.wait()
+            await handler(route)
+        return wait
+
+    page, errors = await _open(chromium, served, width, {
+        "inbox_error": False, "routes": {pattern: held(handler) for pattern, handler in _routes().items()}})
+    office, people = page.locator("#launcher .vo-office"), page.locator("#launcher .vo-hall .vo-person")
+
+    async def below():
+        return await office.evaluate("el => el.nextElementSibling.getBoundingClientRect().top - el.getBoundingClientRect().top")
+
+    async def shift():
+        gate.clear()
+        await expect(office.locator(".vo-blank")).to_have_count(4)
+        before = await below()
+        gate.set()
+        await expect(people).to_have_count(11)
+        await expect(office.locator("[data-state=loading]")).to_have_count(0)
+        await page.wait_for_timeout(500)
+        return abs(await below() - before)
+
+    try:
+        first = await shift()
+        gate.clear()
+        await page.reload()
+        again = await shift()
+        assert first < 400 and again < 40, (first, again)
+        assert not errors
+    finally:
+        gate.set()
         await page.context.close()
 
 
@@ -466,7 +505,8 @@ async def test_missing_portrait_is_asked_once_and_leaves_a_fallback(served, chro
         office = page.locator("#launcher .vo-office")
         await expect(office.locator(".vo-person")).to_have_count(11)
         await expect(office.locator(".vo-person", has_text="Claude-A").locator(".vo-matrix-dot").first).to_be_visible()
-        await expect(office.locator(".vo-person", has_text="Codex-A").locator(".portrait svg")).to_have_count(2)
+        await expect(office.locator(".vo-person", has_text="Codex-A").locator(".portrait svg")).to_have_count(1)
+        await expect(office.locator(".vo-person", has_text="Codex-A").locator(".vo-matrix-dot")).to_have_count(0)
         await office.locator("[data-vo-control=refresh]").click()
         await expect(office.locator("[data-vo-control=refresh]")).to_be_enabled()
         await expect(office.locator(".portrait img")).to_have_count(0)
@@ -635,7 +675,7 @@ async def test_unknown_is_never_shown_as_confirmed(served, chromium, fault):
         people = office.locator(".vo-hall .vo-person")
         lead = people.filter(has=page.locator("b", has_text=re.compile("^Claude-A$")))
         numbers = {key: office.locator(f"[data-vo-metric={key}] strong") for key in ("total", "problems")}
-        entry, release = (office.locator(f"[data-vo-station={key}]") for key in ("in", "release"))
+        entry, release = (office.locator(f"[data-vo-station={key}]") for key in ("in", "done"))
         panel = office.locator("#vo-dept-detail")
 
         async def healthy():
@@ -764,7 +804,7 @@ async def test_first_load_is_a_calm_blank_and_stations_name_real_work(served, ch
     try:
         office = page.locator("#launcher .vo-office")
         await expect(office.locator(".vo-blank")).to_have_count(4)
-        await expect(office.locator("[data-vo-station][data-state=loading]")).to_have_count(9)
+        await expect(office.locator("[data-vo-station][data-state=loading]")).to_have_count(17)
         await expect(office.locator(".vo-group-title")).to_have_count(0)
         await expect(office).not_to_contain_text(re.compile("неизвестно|нет данных|без работы", re.I))
         gate.set()

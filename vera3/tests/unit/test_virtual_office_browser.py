@@ -19,7 +19,7 @@ pytestmark = pytest.mark.asyncio
 
 
 async def _open(chromium, served, width, fixtures, clock=None):
-    context = await chromium.new_context(viewport={"width": width, "height": 840}, reduced_motion="no-preference")
+    context = await chromium.new_context(viewport={"width": width, "height": fixtures.get("height", 840)}, reduced_motion="no-preference")
     await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": browser.console_token(),
                                 "url": served}])
     await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
@@ -125,7 +125,7 @@ async def test_virtual_office_desktop_navigation_and_empty_queue(served, chromiu
         await expect(office).to_be_visible()
         await expect(office.locator(".vo-wall, .vo-window")).to_have_count(0)
         assert await office.locator(".vo-scene").evaluate("""el => {
-          const first = el.querySelector('[data-vo-station="in"]').getBoundingClientRect();
+          const first = el.querySelector('[data-zone="in"]').getBoundingClientRect();
           return first.top - el.getBoundingClientRect().top < 24;
         }""")
         await expect(_station(office, "in").locator("strong")).to_have_text("0")
@@ -246,7 +246,7 @@ async def test_virtual_office_moves_only_on_a_new_journal_entry(served, chromium
         fixtures["new_event"] = {"id": "synthetic-done", "kind": "done", "label": "Задача выполнена", "title": "Готовая работа",
                                  "task_id": "FIXTURE-DUET", "source": {"agent": "finance"}, "target": None}
         await refresh.click()
-        await expect(office.locator("[data-seat=release][data-arrived]")).to_have_count(1)
+        await expect(office.locator("[data-seat=done][data-arrived]")).to_have_count(1)
         await expect(news).to_contain_text("Финансист закончил задачу: «Готовая работа»")
         await expect(office.locator("[data-vo-metric=total] strong")).to_have_text("4")
         assert not errors
@@ -426,8 +426,8 @@ async def test_virtual_office_lists_unclaimed_and_closed_cards(served, chromium,
         await expect(panel.locator(".vo-card")).to_have_count(1)
         await expect(panel.locator(".vo-card")).to_contain_text("DUET_ROW_SENTINEL")
 
-        await _station(office, "release").click()
-        panel = office.locator("[data-vo-department-detail=release]")
+        await _station(office, "done").click()
+        panel = office.locator("[data-vo-department-detail=done]")
         cards = panel.locator(".vo-card")
         await expect(cards).to_have_count(8)
         await expect(panel.get_by_label("Найти карточку")).to_have_value("")
@@ -451,8 +451,8 @@ async def test_virtual_office_lists_unclaimed_and_closed_cards(served, chromium,
 
         # Список короче числа сводки только с явным пояснением.
         total_closed[0] = 130
-        await _station(office, "release").click()
-        await _station(office, "release").click()
+        await _station(office, "done").click()
+        await _station(office, "done").click()
         await expect(panel).to_contain_text("Показаны последние 40 из 130")
         assert not errors
     finally:

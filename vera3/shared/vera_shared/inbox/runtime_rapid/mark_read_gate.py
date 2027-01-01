@@ -90,6 +90,7 @@ RUN_SUBJECT = re.compile(r"\[[^\]]+\] (?:PR )?[Rr]un failed(?: at startup)?: .+ 
 
 def _final(receipt: Row) -> bool:
     reaction = receipt.get("dispatcher_reaction")
+    resolved = reaction == "no_action" and receipt.get("review") is False
     return (receipt.get("decision") in ("memory", "noise")
             and reaction in (None, "no_action", "spam")
             # The owner closed a reply prompt, not the source letter. A queued mark-read
@@ -99,7 +100,8 @@ def _final(receipt: Row) -> bool:
             and (receipt.get("reaction") in _QUIET_REACTIONS
                  or receipt.get("reaction") == "ask" and reaction == "no_action")
             and not any(receipt.get(key) for key in OPEN
-                        if not (key == "project_rule" and receipt.get(key) in _ROUTING_RULES)))
+                        if not (key == "clarification" and resolved)
+                        and not (key == "project_rule" and receipt.get(key) in _ROUTING_RULES)))
 
 
 def _low(value: object) -> bool:
@@ -146,7 +148,7 @@ def _equal_amounts(content: str) -> bool:
     return set(found) == {"principal", "recipient"} and found["principal"] == found["recipient"]
 
 
-def _high_bank_receipt(row: Row, subject: str) -> bool:
+def _bank_receipt(row: Row, subject: str) -> bool:
     """A finished transfer notice of the verified bank, whatever importance the triage gave it.
 
     The triage rates a real receipt high (50-100), so importance cannot be the test. Instead every
@@ -157,7 +159,7 @@ def _high_bank_receipt(row: Row, subject: str) -> bool:
     """
     triage, importance = row["triage"], row.get("importance")
     signals, topics = triage.get("signals"), triage.get("topics")
-    if not (type(importance) is int and _LOW <= importance <= _HIGHEST) or triage.get("needs_action") is not False:
+    if not (type(importance) is int and 0 <= importance <= _HIGHEST) or triage.get("needs_action") is not False:
         return False
     if not isinstance(signals, list) or not isinstance(topics, list) or not signals:
         return False
@@ -166,9 +168,7 @@ def _high_bank_receipt(row: Row, subject: str) -> bool:
     statuses = _BANK_STATUS.findall(content)
     completed = (all(status.strip().casefold() in _BANK_COMPLETED for status in statuses)
                  if statuses else bool(_BANK_SUCCESS_HEADING.search(content)))
-    return (bool(_BANK_RECEIPT.fullmatch(subject.strip()))
-            and str(row["meta"].get("sender_verified") or "").casefold() == _BANK_DOMAIN
-            and all(_past_event(s) for s in signals)
+    return (all(_past_event(s) for s in signals)
             and not names & _BANK_TOPICS_HELD
             and not any(_BANK_TOPIC_WORDS.search(n) for n in names)
             and not any(pattern.search(subject) for pattern, _ in security.SUBJECTS)
@@ -190,8 +190,9 @@ def _unimportant(row: Row) -> bool:
         return False
     original_subject = str(meta["subject"])
     importance = row.get("importance")
-    if _high_bank_receipt(row, original_subject):
-        return True
+    if (_BANK_RECEIPT.fullmatch(original_subject.strip())
+            and str(meta.get("sender_verified") or "").casefold() == _BANK_DOMAIN):
+        return _bank_receipt(row, original_subject)
     # Footers of every mailing speak of passwords, prices and terms.
     subject = _URL.sub(" ", original_subject)
     kept =_TOPICS & {str(t).casefold() for t in topics}

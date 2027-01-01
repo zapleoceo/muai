@@ -64,6 +64,7 @@ def test_the_finance_service_starts_without_dashboard_login_settings():
 async def test_console_reads_bybit_history_only_by_its_flag(monkeypatch, mode, flag, runs):
     monkeypatch.setenv("FINANCE_SYNC", mode)
     monkeypatch.setenv("FINANCIER", "off")
+    monkeypatch.setenv("FINANCE_BYBIT_FUNDING_PAY", "off")
     if flag is None:
         monkeypatch.delenv("FINANCE_BYBIT_LEDGER", raising=False)
     else:
@@ -84,6 +85,27 @@ async def test_console_reads_bybit_history_only_by_its_flag(monkeypatch, mode, f
         assert ("history" in started) is runs
         assert ("card" in started) is (mode == "inproc")  # история не занимает место цикла карты
     assert all(t.get_name() != "finance-bybit-ledger" for t in asyncio.all_tasks())
+
+
+@pytest.mark.parametrize(("ledger", "funding", "tasks"), [
+    (None, None, 1), (None, "off", 0), ("on", None, 1), ("on", "on", 1), ("off", "on", 1), ("off", "off", 0),
+])
+def test_one_history_task_for_funding_pay_and_the_ledger(monkeypatch, ledger, funding, tasks):
+    for name, value in (("FINANCE_BYBIT_LEDGER", ledger), ("FINANCE_BYBIT_FUNDING_PAY", funding)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    monkeypatch.setenv("FINANCE_SYNC", "inproc")
+    monkeypatch.setenv("FINANCIER", "off")
+    found = [s for s in background.specs(asyncio.Event()) if s.name == "finance-bybit-ledger"]
+    assert len(found) == tasks
+
+
+def test_compose_passes_funding_pay_on_by_default():
+    compose = (Path(__file__).parents[2] / "infra/docker-compose.yml").read_text(encoding="utf8")
+    block = compose.split("\n  dashboard:\n", 1)[1].split("\n\n", 1)[0]
+    assert 'FINANCE_BYBIT_FUNDING_PAY: "${FINANCE_BYBIT_FUNDING_PAY:-on}"' in block
 
 
 def test_compose_keeps_bybit_history_off_by_default():

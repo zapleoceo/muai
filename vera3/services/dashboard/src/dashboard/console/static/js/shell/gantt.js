@@ -171,6 +171,7 @@ export function gantt(ctx) {
       }
       note.hidden = false;
       note.textContent = currentData ? "Обновление не удалось. Показаны последние данные." : "Журнал временно недоступен.";
+      return false;
     } finally {
       if (request === current) delete root.dataset.loading;
     }

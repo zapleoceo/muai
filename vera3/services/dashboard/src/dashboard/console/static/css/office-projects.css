@@ -43,6 +43,11 @@
 .pr-head > .pr-field { display:flex; flex-wrap:wrap; align-items:center; font-size:var(--fs-m); }
 .pr-head .pr-field select { font-size:var(--fs-base); }
 .pr-info { margin-block:0; }
+.pr-chats { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; border-top:1px solid var(--line); padding-block:16px 20px; }
+.pr-chats[hidden] { display:none; }
+.pr-chats h3 { margin:0; font-size:var(--fs-base); }
+.pr-chats p { margin:0; font-size:var(--fs-m); }
+.pr-chats .pr-actions { position:static; }
 @container (max-width:620px) {
   .pr-form { gap:12px; }
   .pr-head .pr-field { width:100%; justify-content:space-between; }

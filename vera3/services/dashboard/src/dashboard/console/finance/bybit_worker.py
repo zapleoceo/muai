@@ -27,6 +27,8 @@ LEDGER_EVERY = 900
 LEDGER_BUDGET = 240
 LEDGER_DELAY = 60
 LEDGER_FLAG = "FINANCE_BYBIT_LEDGER"
+FUNDING_FLAG = "FINANCE_BYBIT_FUNDING_PAY"
+FUNDING_PAY = "funding_pay"
 
 
 async def _run(scope: str, month: str, interval: int) -> int:
@@ -68,17 +70,22 @@ async def tick() -> int:
         return delay
 
 
+def all_sources() -> bool:
+    """The full history: by the ledger flag, or always in vera3-finance (FINANCE_SYNC=service)."""
+    return flags.on(LEDGER_FLAG) or flags.mode("FINANCE_SYNC") == "service"
+
+
 async def ledger_tick() -> None:
     async with bybit_setup.active(), asyncio.timeout(LEDGER_BUDGET):
         try:
-            await bybit_ledger.sync()
+            await bybit_ledger.sync(None if all_sources() else frozenset({FUNDING_PAY}))
         except bybit_guard.Busy:
             log.warning("Bybit ledger: the key or the position is busy, the next pass continues")
 
 
 def ledger_enabled() -> bool:
-    """off (default) keeps the console away from the exchange history; any value but `on` is off."""
-    return flags.on(LEDGER_FLAG)
+    """One history task in the console: the full ledger, or Bybit Pay alone (on by default, explicit off stops it)."""
+    return flags.on(LEDGER_FLAG) or flags.on(FUNDING_FLAG)
 
 
 async def ledger_loop() -> None:

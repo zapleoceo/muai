@@ -68,7 +68,7 @@ def test_zero_weeks_contribute_to_median_and_range() -> None:
 
 @pytest.mark.parametrize("fields", [
     {"kind": "transfer"}, {"kind": "payable"}, {"kind": "refund"},
-    {"category": ""}, {"account": ""}, {"payer": "other"}, {"account_owner": "other"},
+    {"account": ""}, {"payer": "other"}, {"account_owner": "other"},
     {"outside_owner": True}, {"copy": True}, {"origin": "candidate", "confirmed": False},
     {"review": "pending"}, {"classification": "hold"},
     {"status": "own_transfer"}, {"repeat": "monthly"},
@@ -118,3 +118,12 @@ def test_linked_obligation_payments_are_excluded() -> None:
         row["txs"] = [{"id": ident, "counterparty": row["title"], "description": "", "explanation": ""}]
         paid[ident] = Link("owed:fixture")
     assert irregular.read(rows, [], "2027-01", TODAY, paid=paid) == []
+
+
+def test_uncategorised_spending_counts_and_an_uncategorised_plan_does_not_hide_it() -> None:
+    rows = [{**r, "category": ""} for r in history()]
+    plan = {"day": "2027-01-15", "direction": "out", "currency": "USD", "outside": False, "unconfirmed": False,
+            "title": "Другой платёж", "record": {"account": "Карта", "category": ""}}
+    result = forecast(rows, [plan])
+    assert {e["title"] for e in result} == {irregular.UNNAMED}
+    assert sum(Decimal(e["amount"]) for e in result) == Decimal(310)

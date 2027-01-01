@@ -14,7 +14,7 @@ from vera_shared import flags
 from vera_shared.finance import bybit_history, repo
 from vera_shared.finance.repo import SyncPosition, SyncResult
 
-from dashboard.console.finance import bybit, bybit_guard, bybit_ops
+from dashboard.console.finance import bybit, bybit_guard, bybit_ops, bybit_pay
 from dashboard.console.finance.bybit_ops import Parser
 
 log = logging.getLogger(__name__)
@@ -43,6 +43,8 @@ class Endpoint:
     paging: str = "cursor"
     params: dict[str, int | str] = field(default_factory=dict)
     filters: tuple[str, ...] = ()  # coin parameters: the only way to cut a list without dates into short ones
+    seconds: bool = False  # Funding history uses Unix seconds, not V5 millisecond windows
+    recent: bool = False  # the newest window is read first; the same cursor then walks the older history
 
 
 ENDPOINTS = (
@@ -57,6 +59,8 @@ ENDPOINTS = (
              "Assets: Read", span=29 * DAY, params={"withdrawType": 2}),
     Endpoint("transfer", "/v5/asset/transfer/query-inter-transfer-list", "list", bybit_ops.transfer,
              "Assets: Read"),
+    Endpoint("funding_pay", "/v5/asset/fundinghistory", "list", bybit_pay.parse,
+             "Assets: Read", limit=100, seconds=True, recent=True),
     Endpoint("convert", "/v5/asset/exchange/query-convert-history", "list", bybit_ops.convert,
              "Assets: Read", span=None, limit=100, paging="index"),
     Endpoint("exchange", "/v5/asset/exchange/order-record", "orderBody", bybit_ops.convert,
@@ -78,7 +82,10 @@ async def _request(reader: object, scope: str, spec: Endpoint, params: dict[str,
 def _params(spec: Endpoint, window: dict[str, Any]) -> dict[str, int | str]:
     params: dict[str, int | str] = {**spec.params, "limit": spec.limit}
     if spec.span is not None:
-        params.update(startTime=window["start"], endTime=window["end"])
+        if spec.seconds:
+            params.update(createTimeFrom=str(window["start"] // 1000), createTimeTo=str(window["end"] // 1000))
+        else:
+            params.update(startTime=window["start"], endTime=window["end"])
     if window["token"]:
         params["index" if spec.paging == "index" else "cursor"] = window["token"]
     if part := window.get("filter"):
@@ -89,7 +96,7 @@ def _params(spec: Endpoint, window: dict[str, Any]) -> dict[str, int | str]:
 def _next_token(spec: Endpoint, window: dict[str, Any], data: dict, rows: int) -> int | str | None:
     if spec.paging == "index":
         return window["token"] + 1 if rows >= spec.limit else None
-    return str(data.get("nextPageCursor") or "") or None if rows else None
+    return (str(data.get("nextPageCursor") or "") or None) if rows or spec.seconds else None
 
 
 def _open(spec: Endpoint, cursor: int | None, now_ms: int) -> dict[str, Any]:
@@ -144,6 +151,8 @@ async def _pages(reader: object, scope: str, account: int, spec: Endpoint,
         window = position.resume or {}
         try:
             data = await _request(reader, scope, spec, _params(spec, window))
+            if spec.seconds and not isinstance(data.get(spec.list_key), list):
+                raise ValueError("funding history list unavailable")
             rows = data.get(spec.list_key) or []
             token = _next_token(spec, window, data, len(rows))
             if token and token == window["token"]:
@@ -156,7 +165,7 @@ async def _pages(reader: object, scope: str, account: int, spec: Endpoint,
             if window["token"] not in ("", 1):
                 await _save(scope, spec, _refused(spec, position, window, exc.code))
             raise
-        imported += await repo.upsert_operations(account, [spec.parse(row) for row in rows])
+        imported += await repo.upsert_operations(account, [op for row in rows if (op := spec.parse(row)) is not None])
         if token is None:
             return imported, await _save(scope, spec, _closed(spec, position, window))
         position = await _save(scope, spec, replace(position, resume={**window, "token": token}))
@@ -170,13 +179,18 @@ async def _newest(reader: object, scope: str, account: int, spec: Endpoint, posi
     imported, window = 0, _open(spec, None, now_ms)
     for _ in range(MAX_PAGES):
         data = await _request(reader, scope, spec, _params(spec, window))
-        ops = [spec.parse(row) for row in data.get(spec.list_key) or []]
+        if spec.seconds and not isinstance(data.get(spec.list_key), list):
+            raise ValueError("funding history list unavailable")
+        rows = data.get(spec.list_key) or []
+        ops = [op for row in rows if (op := spec.parse(row)) is not None]
         news = len(ops) - await bybit_history.stored([op.external_hash for op in ops])
         imported += await repo.upsert_operations(account, ops)
-        token = _next_token(spec, window, data, len(ops))
+        token = _next_token(spec, window, data, len(rows))
         if token is None:  # the whole list in one go: the end is seen, the gap is closed
             return imported, await _save(scope, spec, _closed(spec, position, window))
-        if not news or token == window["token"]:
+        if token == window["token"] and spec.seconds:
+            raise bybit.BybitError(spec.path, -1, "the page cursor does not move")
+        if (not news and not spec.seconds) or token == window["token"]:
             break
         window = {**window, "token": token}
         await asyncio.sleep(PAUSE)
@@ -206,11 +220,31 @@ async def _with_gap(reader: object, scope: str, account: int, spec: Endpoint, po
     return SyncResult(ok=True, imported=imported, cursor_ms=position.cursor_ms)
 
 
+async def _recent(reader: object, scope: str, account: int, spec: Endpoint, now_ms: int) -> int:
+    """The newest window first, without touching the cursor: rows are deduplicated, the old history follows."""
+    window = {"start": now_ms - (spec.span or 0), "end": now_ms, "opened": now_ms, "token": ""}
+    imported = 0
+    for _ in range(MAX_PAGES):
+        data = await _request(reader, scope, spec, _params(spec, window))
+        if not isinstance(data.get(spec.list_key), list):
+            raise ValueError("funding history list unavailable")
+        rows = data[spec.list_key]
+        imported += await repo.upsert_operations(account, [op for row in rows if (op := spec.parse(row)) is not None])
+        token = _next_token(spec, window, data, len(rows))
+        if token is None or token == window["token"]:
+            break
+        window = {**window, "token": token}
+        await asyncio.sleep(PAUSE)
+    return imported
+
+
 async def _endpoint(reader: object, scope: str, account: int, spec: Endpoint, now_ms: int) -> SyncResult:
     position = await repo.sync_position("bybit", scope, spec.key)
     if position.gap:
         return await _with_gap(reader, scope, account, spec, position, now_ms)
     imported = 0
+    if spec.recent and position.cursor_ms is None and not position.resume:
+        imported += await _recent(reader, scope, account, spec, now_ms)
     for _ in range(MAX_WINDOWS):
         window = position.resume or _open(spec, position.cursor_ms, now_ms)
         count, position = await _pages(reader, scope, account, spec, replace(position, resume=window))
@@ -232,8 +266,9 @@ async def _guarded(reader: object, scope: str, account: int, spec: Endpoint, now
         return SyncResult(ok=False, ret_msg=type(exc).__name__)
 
 
-async def sync() -> dict[str, SyncResult]:
-    """One pass over every endpoint; the caller holds bybit_setup.active(). Busy ends the pass, the position stays."""
+async def sync(only: frozenset[str] | None = None) -> dict[str, SyncResult]:
+    """One pass over every endpoint (or only the named ones); the caller holds bybit_setup.active().
+    Busy ends the pass, the position stays."""
     scope = bybit.account_scope()
     if not scope:
         return {}
@@ -241,6 +276,8 @@ async def sync() -> dict[str, SyncResult]:
     results: dict[str, SyncResult] = {}
     async with bybit.reader() as reader:
         for spec in ENDPOINTS:
+            if only is not None and spec.key not in only:
+                continue
             result = await _guarded(reader, scope, account, spec, int(time.time() * 1000))
             await repo.record_sync("bybit", scope, spec.key, result)
             log.info("Bybit ledger %s: ok=%s imported=%s retCode=%s missing=%s", spec.key, result.ok,

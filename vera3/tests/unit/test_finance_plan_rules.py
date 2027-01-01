@@ -81,3 +81,21 @@ def test_rule_change_updates_open_rows_and_revives_cancelled():
     assert merge([_item(7, old, "due")], [new], TODAY).update == [(7, new, "planned")]
     assert merge([_item(7, new, "cancelled")], [new], TODAY).update == [(7, new, "planned")]
     assert merge([_item(7, new, "cancelled", by="owner")], [new], TODAY).empty
+
+
+def test_explicit_month_wide_schedule_has_no_exact_payment_day():
+    slots = desired({"period": "monthly", "window": "month", "start": "2027-01",
+                     "until": "2027-02", "amount": "100"}, None, TODAY)
+    assert [(slot.due_on, slot.due_latest, slot.amount) for slot in slots] == [
+        (None, date(2027, 1, 31), Decimal("100")),
+        (None, date(2027, 2, 28), Decimal("100"))]
+    [once] = desired({"period": "once", "due_earliest": "2027-01-01",
+                      "due_latest": "2027-01-31", "amount": "200"}, None, TODAY)
+    assert once.due_on is None and once.due_latest == date(2027, 1, 31)
+    existing = [_item(1, slots[0], "paid"), _item(2, slots[1])]
+    assert merge(existing, slots, TODAY).empty
+
+    with pytest.raises(ValueError):
+        desired({"period": "once", "due_earliest": "2027-02-01", "due_latest": "2027-01-31"}, None, TODAY)
+    with pytest.raises(ValueError):
+        desired({"period": "monthly", "window": "month", "day": 15, "start": "2027-01"}, None, TODAY)

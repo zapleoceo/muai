@@ -77,7 +77,6 @@ export function recovery(root, ctx) {
       request = null;
     }
   }
-  refresh();
   return {refresh, destroy() {
     destroyed = true;
     request?.abort();

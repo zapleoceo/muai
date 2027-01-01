@@ -12,8 +12,11 @@ The calendar keeps the complete total unknown when a selected account has
 no confirmed balance or cannot be converted at a supported rate. A dotted
 «Известная часть» series shows the fixed subset with balances confirmed today
 and usable rates, labeled with the number of included accounts. Historical
-gaps in that subset stay blank. Its forecast includes plans for those accounts
-only. The Balance page and the journal keep their existing behavior.
+gaps in that subset stay blank. Its forecast starts from that balance and adds the
+expected movements of every included account, also those without a known balance,
+because they change the same money; `partial.without_balance` counts them. Movements
+without an identified account are added only when no source or account filter is set.
+Movements without an exchange rate are left out. The Balance page and the journal keep their existing behavior.
 
 ## Cash flow and monthly activity
 
@@ -95,7 +98,8 @@ large shop stays. Partial future weeks are prorated by day and clipped to the se
 month; today and past days receive no estimate. The range describes historical
 dispersion, not a confidence interval or a guarantee.
 
-Only confirmed expenses with a named category and account qualify. Existing duplicate,
+Only confirmed expenses with a named account qualify. Expenses without a category form
+their own «Без категории» group. Existing duplicate,
 foreign-account and matched-transfer exclusions apply. Unmatched transfer hints,
 linked obligation payments, monthly plans and detected recurring series are excluded.
 An explicit outgoing plan in the same category, account and currency suppresses that
@@ -170,3 +174,50 @@ Every forecast position in `items` carries `estimate`, its amount, range and con
 Each forecast day also has `plan`, the balance with owner plans only; it is `null`
 without plans. An account with a known balance and nothing modelled continues flat, and
 the coverage line says that future spending is not included. An unknown balance stays unknown.
+
+The centered forecast uses a separate **as-of estimate** when today's exact
+balance is unavailable: for each priced account only its last dated, confirmed
+observation can seed the projection. No earlier value is inserted into today's
+factual series; the count and oldest carried date are shown. Unknown balances and
+unusable FX remain outside the anchor. The footer counts the single displayed
+full or partial forecast's priced entries, including unattached entries only when
+the partial projection actually includes them. Account-selection changes refresh
+the top summary as well as the centered chart.
+
+A café dividend estimate requires live, owned, positive payout reference evidence
+with verified full-payee proof or separately confirmed purpose. At least three
+positively evidenced months among the prior twelve completed months, with the
+latest no more than three months before the forecast month, give a low-confidence
+monthly window with a zero lower bound, not a cash posting. Unobserved months
+do not mean zero and coverage/recency are disclosed. A plausible duplicate
+bank/ledger income or dividend forecast, or an already observed payout in the
+target month, suppresses the extra estimate. Poster retains a comment digest, not the
+original comment; a generic ownership decision is not payment-purpose evidence.
+The chart shows the number of unresolved payout references and active receivables
+without structured due items. Free-text obligation terms are not interpreted as
+precise dates or amounts. The established schedule/plan-item path remains the
+only basis for actual dated obligation amounts; a missing schedule is visible,
+never invented.
+
+For an explicit owner-confirmed dividend designation use the existing
+`finance/poster/review` decision with `mine: true, purpose: "dividend"` and the
+fresh source fingerprint/turn token returned by its read. It is only accepted on
+a live positive café dividend entry. This separate purpose decision is invalidated
+by any source change; it enables forecast evidence but does not alter the reference
+row's actual income/expense, balances or ledger. The ordinary ownership decision
+does not set it. Existing owner review can undo the designation.
+
+The existing obligation schedule can express a confirmed window without assigning
+a payment date: `period: "once", due_earliest: YYYY-MM-DD, due_latest: YYYY-MM-DD`
+or `period: "monthly", window: "month", start: YYYY-MM` with the confirmed amount
+(and account if known). The generated plan item keeps `due_on` null; the forecast
+has an explicit early/late timing envelope and an estimated center for display only.
+An old floating deadline without a confirmed lower bound and undated text remain
+unpredicted. No existing terms are parsed into a schedule automatically.
+
+Historical `history_as_of` is a separate known-portion estimate. Each day uses only
+confirmed observations at or before that day (including an earlier opening or
+closing observation); missing FX remains excluded, unobserved accounts are not
+zero-filled. The UI names priced account coverage and carried observations per
+date, retains the exact fact points unchanged, and breaks the estimate line
+when the coverage changes. This does not alter today's anchor or future plans.

@@ -4,9 +4,11 @@ from __future__ import annotations
 import asyncio
 from contextlib import nullcontext
 from dataclasses import replace
+from datetime import UTC, datetime
+from decimal import Decimal
 
 import pytest
-from dashboard.console.finance import bybit_guard, bybit_ledger
+from dashboard.console.finance import bybit_guard, bybit_ledger, bybit_pay
 from test_finance_tables_pg import SCOPE, _migrated, _test_url
 from vera_shared.db.engine import close_engine, init_engine
 from vera_shared.finance import repo
@@ -170,6 +172,54 @@ async def test_unconfirmed_history_is_visible_to_readers_until_the_list_is_read_
         lost.clear()
         monkeypatch.setattr(bybit_ledger, "MAX_PAGES", 10)
         assert (await state())["through"] is not None
+    finally:
+        await conn.close()
+        await close_engine()
+
+
+@pytest.mark.asyncio
+async def test_funding_pay_evidence_stays_out_of_postings_and_is_scope_bound(pg_schema_reset, monkeypatch):
+    conn, account = await _prepare(pg_schema_reset, monkeypatch)
+    monkeypatch.setattr(bybit_ledger.bybit, "account_scope", lambda: SCOPE)
+    spec = next(e for e in bybit_ledger.ENDPOINTS if e.key == "funding_pay")
+    await repo.save_position("bybit", SCOPE, spec.key, repo.SyncPosition(cursor_ms=NOW - DAY))
+    purchase = {"showBusiType": "fundingAccountRecordBybitpay", "showBusiTypeEn": "Bybit Pay",
+                "descriptionEn": "Purchase", "ioDirection": "O", "currcCursor": "fixture-pay",
+                "currency": "USDT", "txnAmt": "8.125", "createTime": str(NOW // 1000 - 20)}
+    earn = {**purchase, "showBusiType": "fundingAccountRecordEarn", "showBusiTypeEn": "Earn",
+            "descriptionEn": "Redemption", "ioDirection": "I", "currcCursor": "fixture-earn"}
+    class Funding:
+        async def query(self, path, **params):
+            return {"list": [purchase, earn, purchase]}
+    try:
+        statement = ("SELECT external_hash, op_type, amount, currency FROM fin_transactions"
+                     " WHERE account_id=$1 ORDER BY external_hash")
+        before = {r["external_hash"]: r for r in await conn.fetch(statement, account)}
+        postings_before = await conn.fetchval("SELECT count(*) FROM fin_postings WHERE account_id=$1", account)
+        assert postings_before == 1  # migration fixture already mirrors one card payment
+        result = await bybit_ledger._endpoint(Funding(), SCOPE, account, spec, NOW)
+        assert result.ok
+        await bybit_ledger._endpoint(Funding(), SCOPE, account, spec, NOW + 60000)
+        stored = {r["external_hash"]: r for r in await conn.fetch(statement, account)}
+        assert {key: stored[key] for key in before} == before
+        row, = (r for key, r in stored.items() if key not in before)
+        assert row["op_type"] == "transaction_log" and row["amount"] == Decimal("-8.125") and row["currency"] == "USDT"
+        assert await conn.fetchval("SELECT count(*) FROM fin_postings WHERE account_id=$1", account) == postings_before
+        key = bybit_pay.KEY + row["external_hash"].removeprefix(bybit_pay.PREFIX)
+        candidate = await bybit_pay.proposal(key)
+        assert candidate["classification"] == "unverified" and candidate["kind"] == "unknown"
+        assert Decimal(candidate["amount"]) == Decimal("8.125") and candidate["currency"] == "USDT"
+        assert "fixture-pay" not in str(candidate) and "status" not in candidate
+        month = datetime.fromtimestamp(NOW / 1000, UTC).strftime("%Y-%m")
+        page = {"items": [], "channels": [], "coverage": []}
+        await bybit_pay.append_review(page, month, [], SCOPE)
+        assert [item["id"] for item in page["items"]] == [key]
+        archived = {"items": [], "channels": [], "coverage": []}
+        await bybit_pay.append_review(archived, month, [{**candidate, "archived": True, "reopened": False}], SCOPE)
+        assert not archived["items"]
+        monkeypatch.setattr(bybit_ledger.bybit, "account_scope", lambda: "another-scope")
+        assert await bybit_pay.proposal(key) is None
+        assert await conn.fetchval("SELECT count(*) FROM fin_postings WHERE account_id=$1", account) == postings_before
     finally:
         await conn.close()
         await close_engine()

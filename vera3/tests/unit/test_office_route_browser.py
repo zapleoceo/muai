@@ -108,7 +108,7 @@ async def test_compact_scene_keeps_station_label_and_count_readable(served, chro
           range.selectNodeContents(label);
           const station = el.closest('.vo-station').getBoundingClientRect();
           const columns = getComputedStyle(el.closest('.vo-scene')).gridTemplateColumns.split(' ').length;
-          return columns === 2 && range.getClientRects().length === 1 && [label, count].every(node => {
+          return columns === 1 && range.getClientRects().length === 1 && [label, count].every(node => {
             const rect = node.getBoundingClientRect();
             return rect.left >= station.left - 1 && rect.right <= station.right + 1;
           });
@@ -319,8 +319,8 @@ async def test_shared_route_uses_privacy_mark_in_server_projection(served, chrom
         await expect(browser.view(page, "inbox")).to_be_visible()
 
         await page.evaluate("location.hash='summary'")
-        await office.locator("[data-vo-station=release]").click()
-        await office.locator("[data-vo-dept-window=release]").click()
+        await office.locator("[data-vo-station=done]").click()
+        await office.locator("[data-vo-dept-window=done]").click()
         await page.wait_for_url("**/#tasks")
         await expect(browser.view(page, "tasks").locator('[data-column="done"]')).to_be_visible()
         await page.wait_for_function("""() => {

@@ -37,6 +37,7 @@
 | Входящие | `GET inbox/feed` | `POST inbox/{event_id}/clarification` |
 | Проекты | `GET office-projects` | `PUT office-projects/{key}` |
 | Правила | `GET inbox/rules` | `PUT inbox/rules` |
+| Памятки чатов | `GET inbox/rules/chats` с `query.project` | `PUT inbox/rules` с `body.chat` и `body.text` |
 | Офис | `GET tasks/{room}/{task_id}` | `POST tasks/{room}/{task_id}/answer` |
 | Предложения правил | `GET prompt-proposals`, `GET prompt-proposals/accepted` | `POST prompt-proposals/{ident}` |
 | Финансы | `GET finance/obligations` | `POST finance/obligations/{obligation_id}/edit` |
@@ -102,6 +103,9 @@ Use [the two-keeper onboarding and live acceptance runbook](./studio-root-keeper
    Для подтверждённого внешнего возмещения расходов на свой депозит передай также
    `purpose: "external_reimbursement"` при `mine: true`. Допустимо только положительное пополнение
    в состоянии `charged`. `purpose: "own_transfer"` или отсутствие поля означает свои деньги.
+   Для конкретной положительной выплаты дивидендов с отдельно подтверждённым владельцем назначением
+   передай `purpose: "dividend"` и `mine: true` с новым `seen`. Это подтверждение для прогноза,
+   не проводка; принадлежность выплаты сама по себе назначение не подтверждает. Не применяй ко всем своим выплатам.
    Назначение видно в `decision.purpose`; внешнее возмещение возвращается как `kind: refund`,
    `poster_direction: income`, `status: received`, без второй стороны перевода. Для смены назначения сначала получи свежий `seen`.
 4. Прочитай операцию снова: `decision` показывает действующее решение и кто его записал, `null` означает, что решения нет.
@@ -140,6 +144,16 @@ Use [the two-keeper onboarding and live acceptance runbook](./studio-root-keeper
 Проверь `tools/list` у владельца и в Room. Вызови `pult_catalog` и чтение `GET studio/settings`, `GET office-projects`, `GET agents/prompts` с разрешённого клиента. Зафиксируй статусы и количество записей, без содержимого. Проверки правок, отказов и конфликтов в `tests/unit/test_pult_mcp.py` работают с локальными данными.
 
 Проверка контракта внешнего возмещения после выпуска: запроси схему
-`POST finance/poster/review` через `pult_catalog` и проверь оба значения `purpose` и
+`POST finance/poster/review` через `pult_catalog` и проверь значения `purpose` и
 значение по умолчанию `own_transfer`. Это чтение схемы без доступа к персональным операциям.
 Применение решения к реальной операции выполняет DOT отдельно по подтверждению владельца.
+
+
+Сверка уже отвеченного финансового входящего (только подписанный приватный
+DOT/Duet с существующим допуском): `GET finance/financier/evidence-reviews`,
+затем `event_get` указанного входящего, после сверки —
+`POST finance/financier/evidence-reviews/{event_id}` по точной схеме
+`pult_catalog` со `snapshot` из GET. Это не ответ владельца и не проводка;
+следующий естественный проход проверит квитанцию, не запуская модель.
+`GET finance/financier/evidence-reviews/{event_id}` показывает итог.
+Кандидат и недостающий факт остаются неподтверждёнными.
