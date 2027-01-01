@@ -118,10 +118,13 @@ const cardTiming = card => "Старт " + cardTime(card.held_since) + " · пр
 const stamp = (label, value) => h("span", {}, h("span",{class:"vo-time-label"},label + " "), utcMs(value) === null ? "—"
   : h("time", {dateTime:new Date(utcMs(value)).toISOString()}, when(value)));
 
+/** Вторая шапка видна, только когда карточки стоят в два столбца. */
+const timingHead = () => h("span",{class:"vo-timing-head"},h("span",{},"Задача"),h("span",{},"Старт"),h("span",{},"Прогноз"));
+
 /** Точный адрес действия остаётся прежним при смене номера и времени в свежей доске. */
 export const cardNumbers = (cards, open, routes = [], mode = "tiles") => {
   const visible=cards.filter(card=>card.open || routes.some(r=>r.room===card.room && r.task_id===card.id));
-  return h("span",{class:"vo-card-numbers", "data-layout":mode},mode==="desk" && visible.length ? h("span",{class:"vo-timing-head"},h("span",{},"Задача"),h("span",{},"Старт"),h("span",{},"Прогноз")) : null,...(mode==="desk" ? visible : visible.slice(0,4)).map(card =>
+  return h("span",{class:"vo-card-numbers", "data-layout":mode},...(mode==="desk" ? visible.slice(0,2).map(timingHead) : []),...(mode==="desk" ? visible : visible.slice(0,4)).map(card =>
   h("button",{type:"button","data-key":JSON.stringify([card.room,card.id]),"data-vo-card":card.id,
     title:[card.room + " " + cardNumber(card),card.word,card.title,cardTiming(card)].filter(Boolean).join(" · "),
     "aria-label":[cardNumber(card),card.title,card.word,cardTiming(card)].filter(Boolean).join(" · "),
