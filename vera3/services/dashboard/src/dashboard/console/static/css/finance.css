@@ -305,6 +305,9 @@ body.dark {
 .fin-centered-future { stroke-dasharray:5 4; }
 .fin-centered-key > .plan::before { border-top-color:var(--line-strong); }
 .fin-centered-plan { fill:none; stroke:var(--line-strong); stroke-width:1.5; vector-effect:non-scaling-stroke; }
+.fin-centered-key > .history::before { border-top:2px dashed var(--line-strong); }
+.fin-centered-history { fill:none; stroke:var(--line-strong); stroke-width:2; stroke-dasharray:6 3; vector-effect:non-scaling-stroke; }
+.fin-centered-history-point { fill:var(--line-strong); }
 .fin-centered-key > .partial::before { border-top-style:dotted; }
 .fin-centered-actual.fin-centered-partial { stroke-dasharray:2 4; }
 .fin-centered-future.fin-centered-partial { stroke-dasharray:7 3 2 3; }

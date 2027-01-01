@@ -214,3 +214,10 @@ or `period: "monthly", window: "month", start: YYYY-MM` with the confirmed amoun
 has an explicit early/late timing envelope and an estimated center for display only.
 An old floating deadline without a confirmed lower bound and undated text remain
 unpredicted. No existing terms are parsed into a schedule automatically.
+
+Historical `history_as_of` is a separate known-portion estimate. Each day uses only
+confirmed observations at or before that day (including an earlier opening or
+closing observation); missing FX remains excluded, unobserved accounts are not
+zero-filled. The UI names priced account coverage and carried observations per
+date, retains the exact fact points unchanged, and breaks the estimate line
+when the coverage changes. This does not alter today's anchor or future plans.

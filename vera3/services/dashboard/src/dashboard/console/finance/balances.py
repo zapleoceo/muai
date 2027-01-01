@@ -76,6 +76,7 @@ class AccountDays:
         uncertain = False
         last_known: Decimal | None = None
         last_known_day: date | None = None
+        as_of = []
         requested = set(days)
         points_only = confirmed and self.name.strip().casefold() == "bidv"
         changes = anchors | self.movements.keys() | self.unresolved
@@ -100,10 +101,14 @@ class AccountDays:
             if day in requested:
                 estimated.append(uncertain)
                 values.append(format(value, "f") if value is not None else None)
+                if latest:
+                    as_of.append({"value": format(last_known, "f") if last_known is not None else None,
+                                  "day": last_known_day.isoformat() if last_known_day else None})
         return {"account": self.name, "excluded": excluded, "values": values,
                 "estimated": estimated, "observed_at": self.times, "anchors": [d.isoformat() for d in sorted(anchors)],
                 **({"latest_confirmed": format(last_known, "f") if last_known is not None else None,
-                   "latest_confirmed_day": last_known_day.isoformat() if last_known_day else None} if latest else {})}
+                   "latest_confirmed_day": last_known_day.isoformat() if last_known_day else None,
+                   "confirmed_as_of": as_of} if latest else {})}
 
 
 def _total(accounts: list[dict], index: int) -> str | None:

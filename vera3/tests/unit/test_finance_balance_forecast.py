@@ -108,6 +108,33 @@ def test_partial_balance_keeps_a_fixed_group_and_subtracts_every_known_movement(
     assert [point["center"] for point in selected["forecast"]] == ["20", "14"] and selected["partial"] is None
 
 
+def test_history_as_of_has_causal_pre_window_observations_and_keeps_exact_and_forecast_unchanged():
+    first, second = TODAY - timedelta(days=2), TODAY - timedelta(days=1)
+    days = [first, second, TODAY]
+    # BIDV snapshots are exact only on the actual observed day. Pre-window value
+    # can seed past estimates, but the newer observation cannot leak backwards.
+    a = balances.AccountDays("BIDV", closing={first-timedelta(days=2): Decimal("100"), TODAY: Decimal("90")})
+    b = balances.AccountDays("Other", closing={second: Decimal("20")})
+    assert a.series(days, False, True, latest=True)["confirmed_as_of"] == [
+        {"value": "100", "day": "2026-12-27"}, {"value": "100", "day": "2026-12-27"},
+        {"value": "90", "day": "2026-12-31"}]
+    data = overview((account("a", "BIDV")[0], a.series(days, False, True, latest=True)),
+                    (account("b", "Other")[0], b.series(days, False, True, latest=True)),
+                    account("e", "No FX", currency="EUR", values=("1000", "1000", "1000")),
+                    account("u", "Never observed", values=(None, None, None)))
+    result = chart(data, [payment("Future")])
+    assert result["actual"] == [None, None, None]
+    assert result["partial"]["actual"] == [None, None, None]
+    assert result["partial"]["anchor"] == "110" and result["partial"]["forecast"][-1]["center"] == "104"
+    assert result["history_as_of"] == [
+        {"amount": "100", "count": 1, "carried": 1, "oldest_carried": "2026-12-27"},
+        {"amount": "120", "count": 2, "carried": 1, "oldest_carried": "2026-12-27"},
+        {"amount": "110", "count": 2, "carried": 1, "oldest_carried": "2026-12-30"}]
+    filtered = chart(data, account_ids=frozenset({"b"}))
+    assert filtered["history_as_of"][0]["amount"] is None  # no future backfill
+    assert filtered["history_as_of"][1]["amount"] == "20"
+
+
 def test_partial_forecast_counts_unidentified_accounts_only_without_filters_and_skips_missing_rates():
     data = overview(account("a", "Счёт A"), account("b", "Счёт B", values=(None, None, None)),
                     account("e", "Евро", currency="EUR", values=(None, None, None)))
@@ -406,7 +433,7 @@ const {centeredBalance} = await import(process.argv[1]);
 const {portfolio} = await import(new URL("finance-portfolio.js", process.argv[1]));
 const calls=[];
 const state={};
-let usePartial=false;
+let usePartial=false, history=false, changedScope=false;
 const read=async (url,body)=>{
   calls.push(url);
   if(url==='/balances/selection') assert.equal(body.month,'2026-12');
@@ -419,6 +446,14 @@ const read=async (url,body)=>{
     payload.actual=[null,null];
     payload.forecast=[{low:null,center:null,high:null,items:[{kind:'План',title:'Другой счёт'}],item_count:1}];
     payload.coverage.selected=2;
+  }
+  if (history) {
+    payload.partial.actual=[null,null];
+    payload.partial.anchor='100';
+    payload.partial.carried=1;
+    payload.forecast_scope='partial';
+    payload.history_as_of=[{amount:'90',count:1,carried:1,oldest_carried:'2026-12-29'},
+      {amount:'100',count:changedScope ? 2 : 1,carried:1,oldest_carried:'2026-12-29'}];
   }
   return payload;
 };
@@ -453,6 +488,17 @@ const partialDetail=by(n=>n.id==='fin-centered-detail');
 assert.match(partialDetail.textContent,/Известная часть · 1 из 2 счетов.*Прогноз.*94/);
 assert.equal(by(n=>n.attrs['aria-label']==='Позиции прогноза на день').children[0].children[0],'План · Тест');
 assert.equal(calls.length,2);
+history=true;
+await root.reload();
+assert.ok(by(n=>n.attrs.class==='fin-centered-history'));
+assert.equal(by(n=>n.attrs.class==='fin-centered-actual fin-centered-partial'),undefined);
+by(n=>n.className==='fin-lines-plot').onpointerdown({type:'pointerdown',pointerType:'mouse',clientX:0});
+assert.match(by(n=>n.id==='fin-centered-detail').textContent,/1 из 2 счетов.*Оценка прошлого.*90.*перенесено остатков: 1/);
+changedScope=true;
+await root.reload();
+assert.equal(by(n=>n.attrs.class==='fin-centered-history'),undefined);
+assert.equal(nodes(root).filter(n=>n.attrs.class==='fin-centered-history-point').length,2);
+
 let refreshed=0;
 root.onSelection=async()=>{refreshed++;};
 const form=by(n=>n.tag==='form');
@@ -460,8 +506,8 @@ form.querySelectorAll=()=>[];
 globalThis.FormData=class {getAll(){return [];} get(k){return k==="days"?"14":"ALL";}};
 await form.onsubmit({preventDefault(){}});
 assert.equal(refreshed,1);
-assert.equal(calls[2],'/balances/selection');
-assert.equal(calls[3],'/balance/centered?days=14&currency=ALL');
+assert.equal(calls[4],'/balances/selection');
+assert.equal(calls[5],'/balance/centered?days=14&currency=ALL');
 const fixture=(id, amount)=>({account:id,account_id:id,values:[amount],estimated:[false],anchors:[]});
 const entries=[fixture('idle','0'),fixture('movement','0'),fixture('unknown',null),fixture('debt','-5')];
 const wallet=portfolio({balances:{days:['2026-12-31'],currencies:{USD:{accounts:entries,lines:{accounts:[]}}}}},

@@ -101,6 +101,27 @@ def series(selected: list[dict], included: list[dict], dates: list[str], radius:
             "actual_coverage": [sum(v is not None for v in day) for day in observations]}
 
 
+def history_as_of(selected: list[dict], days: list[str], rates: dict[str, Decimal | None]) -> list[dict]:
+    """Historical known portion only: use evidence at or before each date, never today's anchor backwards."""
+    known: dict[str, tuple[str, Decimal]] = {}
+    priced = [account for account in selected if rates.get(account["currency"]) is not None]
+    result = []
+    for day in days:
+        for account in priced:
+            key = account["id"]
+            observed = account["facts"].get(day)
+            if observed is not None:
+                known[key] = (day, observed)
+            elif (point := account.get("as_of", {}).get(day)) and point[0] <= day:
+                known[key] = point
+        available = [account for account in priced if account["id"] in known]
+        carried = [known[a["id"]][0] for a in available if known[a["id"]][0] < day]
+        amount = _point([known[a["id"]][1] for a in available], available, rates)
+        result.append({"amount": _plain(amount), "count": len(available), "carried": len(carried),
+                       "oldest_carried": min(carried, default=None)})
+    return result
+
+
 def partial(selected: list[dict], included: list[dict], dates: list[str], radius: int,
             rates: dict[str, Decimal | None]) -> dict | None:
     anchor = dates[radius]
