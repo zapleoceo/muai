@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office import cloud_quota
 from vera_shared.office.cloud_marks import KIND, due_at, taken
 from vera_shared.office.dispatch.offers_repo import can_receive_offer
 from vera_shared.office.dispatch.retry_repo import free_brokers
@@ -100,7 +101,10 @@ async def reserve(room: str, task_id: str, launchers: list[str]) -> str | None:
                 or not await can_receive_offer(s, task, now, CLOUD)
                 or await _server_takes(s, task, now)):
             return None
-        name = await _least_used(s, room, launchers)
+        able = [name for name in launchers if not await cloud_quota.spent(s, room, name, now)]
+        if not able:
+            return None
+        name = await _least_used(s, room, able)
         event = await record_event(
             s, room=room, task_id=task_id, kind="progress", agent=AUTHOR,
             text="На сервере карточку взять некому. Запускаем облачную сессию «" + name + "», один раз.",

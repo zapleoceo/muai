@@ -79,7 +79,7 @@ async def test_dispatch_to_live_session(sqlite_db, monkeypatch, project):
         await room_task_next(ctx(), instance=handle, session=name)
         async with sqlite_db() as db:
             task = await db.get(Task, ("main", "work"))
-            assert bool(task.lease_holder) == (project == "academy")
+            assert task.holder_session == name and task.lease_holder
             if project == "academy":
                 item = await db.get(Item, ("inbox_delivery", "1"))
                 await delivery._advance(db, item, task, utc_naive_now(), server_dispatcher=True)

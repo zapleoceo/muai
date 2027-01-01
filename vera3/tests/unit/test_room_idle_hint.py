@@ -91,12 +91,12 @@ async def test_unread_messages_do_not_hide_available_work(sqlite_db, monkeypatch
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("project", ["personal", "family"])
-async def test_hint_is_silent_about_a_card_the_caller_may_not_take(sqlite_db, monkeypatch, project):
+async def test_personal_work_gives_the_same_content_free_hint(sqlite_db, monkeypatch, project):
     with writing_as(AGENT):
         handle = await _register(monkeypatch)
         await _unread(sqlite_db, project=project)
         result = await room_inbox_wait(ctx(), instance=handle, session=SESSION, timeout_s=5)
-        assert result["messages"] and "work_hint" not in result and "next_step" not in result
+        assert result["messages"] and result["work_hint"] and result["next_step"] == "room_task_next"
         assert "private contents" not in str(result) and "hidden-key" not in str(result)
 
 

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,7 +14,7 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import common_pool, fitness, pm_access, pm_presence
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
-from vera_shared.office.pick.rank import limits_exhausted
+from vera_shared.office.pick import reserve
 from vera_shared.room.personal import is_personal, private_recipient
 
 # A name that nobody has used for a day is a typo or a closed session, not an address.
@@ -62,9 +62,9 @@ async def _name(db: AsyncSession, task: Task) -> str | None:
     return task.responsible if last or task.created_by != "office_dashboard" else None
 
 
-def _paused(reg: Reg | None, now: datetime) -> bool:
+def _paused(reg: Reg | None, now: datetime, percent: float) -> bool:
     return bool(reg and (reg.status == "disabled" or reg.paused_until and reg.paused_until > now
-                         or limits_exhausted(reg.quota_state, reg.limits or (), now.replace(tzinfo=UTC))))
+                         or reserve.below(reg, now, percent)))
 
 
 @dataclass(frozen=True)
@@ -99,12 +99,13 @@ async def _alive(db: AsyncSession, task: Task, name: str, now: datetime) -> list
 
 async def _sessions(db: AsyncSession, task: Task, name: str, now: datetime, needs: fitness.Needs) -> list[_Session]:
     known = []
+    percent = (await reserve.current(db)).percent
     for entry in await _alive(db, task, name, now):
         inst, heard, seen = entry.inst, entry.heard, entry.seen
         if await pm_access.server_barred(db, task.project, inst.principal, inst.instance_id, now):
             continue
         known.append(_Session(inst, entry.label, (heard, seen),
-                              not _paused(entry.reg, now) and (heard or seen >= now - _FRESH),
+                              not _paused(entry.reg, now, percent) and (heard or seen >= now - _FRESH),
                               await fitness.missing(db, inst.instance_id, needs)))
     return [entry for entry in known if entry.label == name] or [entry for entry in known if entry.inst.principal == name]
 

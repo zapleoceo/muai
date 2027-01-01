@@ -949,7 +949,7 @@ async def test_drain_takes_nothing_new_and_publishes_one_card_without_an_executo
 
 
 @pytest.mark.parametrize("project", ["personal", "family"])
-async def test_private_brief_without_executor_stays_private(broker, project, monkeypatch):
+async def test_personal_brief_without_executor_can_be_taken_from_the_queue(broker, project, monkeypatch):
     from vera_shared.room.personal import is_personal
     from vera_shared.room.privacy import reader, reading_as
 
@@ -964,10 +964,8 @@ async def test_private_brief_without_executor_stays_private(broker, project, mon
     who = await _worker("Free")
     with reading_as(await reader(who["agent"], who["instance"])):
         assert not await queue_list.list_tasks(room="main", status=None, limit=10)
-    assert await _next(who) is None
-    with pytest.raises(tasks.TaskBusy):
-        await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
-    assert await _next(await _worker("DOT")) == "c"
+    assert await _next(who) == "c"
+    assert await _next(await _worker("DOT")) is None
 
 
 async def test_a_late_reply_of_the_model_changes_nothing_after_the_handover(broker, monkeypatch):
@@ -1052,11 +1050,6 @@ async def test_a_trusted_brief_without_estimate_is_taken_only_by_name(broker, pr
         assert (card.responsible, card.auto_pickup, card.status) == (office_pm.PM_WAITING_ASSIGNEE, False, "open")
         assert not list(await db.scalars(select(RoomMessageRow)))  # nobody is told to wait
     who = await _worker("Free")
-    if project == "personal":
-        assert await _next(who) is None
-        with pytest.raises(tasks.TaskBusy):
-            await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
-        who = await _worker("DOT")
     if by_id:  # the queue keeps the waiting card, a named claim is not refused for the missing estimate
         held = await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
         assert held["task_id"] == "c" and held["status"] == "in_progress"
