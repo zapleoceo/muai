@@ -25,7 +25,7 @@ from vera_shared.office import (
 )
 from vera_shared.office.absence import presence_of
 from vera_shared.office.areas import area_of, load_rules
-from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
+from vera_shared.office.dispatcher_names import DISPATCHERS, SERVER_DISPATCHER
 from vera_shared.office.files_in_work import related_hands
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pick.rank import price_class
@@ -120,9 +120,11 @@ async def _without_short(db, active: dict[str, str], now: datetime) -> dict[str,
     return {name: principal for name, principal in active.items() if (name, principal) not in short}
 
 
-async def name_short(db, label: str, now: datetime) -> bool:
-    """Every measured session under this name has less than the threshold left. A coordinator only hands cards out."""
-    if label in pm_reach.COORDINATORS:
+async def name_short(db, label: str | None, now: datetime) -> bool:
+    """Every measured session under this name has less than the threshold left.
+
+    A dispatcher is a queue and a coordinator only hands cards out: neither is ever short."""
+    if not label or label in pm_reach.COORDINATORS or label in DISPATCHERS:
         return False
     registrations = {x.executor_id: x for x in await registry_repo.current_executors(db)}
     profiles = await pm_executor_profiles.profiles(db, now, unknown=True)
@@ -131,6 +133,17 @@ async def name_short(db, label: str, now: datetime) -> bool:
             if name.casefold() == label.casefold()
             and (label not in pool_rules.DIRECTORY or pool_rules.in_directory(principal, label))}
     return bool(mine) and mine <= short
+
+
+async def held_for_quota(db, item: Item, task: Task, now: datetime) -> bool:
+    """A card addressed to a name without quota, also by PM or the owner, keeps the name and waits.
+
+    The ticket keeps the old target, so a changed one is still asked once its window resets."""
+    if not await name_short(db, task.responsible, now):
+        return False
+    jobs.finish(item, "waiting_executor", due=now + timedelta(seconds=30),
+                reason=f"У {task.responsible} остаток лимита меньше порога: карточка ждёт.")
+    return True
 
 
 async def _account(db, room: str, label: str, now: datetime) -> str:
