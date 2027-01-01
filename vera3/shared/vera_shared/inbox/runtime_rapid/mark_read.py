@@ -13,6 +13,7 @@ from vera_shared.inbox.read_policy import Row
 from vera_shared.inbox.runtime_rapid.ci import ci_notice
 from vera_shared.inbox.runtime_rapid.mark_read_ci import admitted
 from vera_shared.inbox.runtime_rapid.mark_read_timing import (
+    NEW,
     ORDINARY_TRIAGE_WAITS,
     TRIAGE_WAITS,
     WINDOW,
@@ -24,8 +25,8 @@ from vera_shared.ingest.gmail_ids import message_id
 from vera_shared.office.mail_intake import ci_service
 
 log = logging.getLogger(__name__)
-# History, retries by hand and answered questions are never marked.
-_NOT_NEW = ("tail", "manual_retry", "clarification", "revisit")
+# History and retries by hand are never marked.
+_NOT_NEW = ("tail", "manual_retry", "revisit")
 _WAITING = ("pending", "processing", "media_pending")
 _running: set[asyncio.Task] = set()
 
@@ -103,8 +104,11 @@ def _start(ident: int) -> asyncio.Task:
 
 def after_decision(ticket: Row, row: Row) -> asyncio.Task | None:
     """Runs in the background so the decision budget is not spent on Gmail. Off means no call."""
+    answered = ticket.get("clarification") and row.get("owner_answer")
     if (not enabled() or row.get("source") != "gmail"
-            or any(ticket.get(key) for key in _NOT_NEW) or not fresh(row)
+            or any(ticket.get(key) for key in _NOT_NEW)
+            or ticket.get("clarification") and not answered
+            or not fresh(row, WINDOW if answered else NEW)
             # With the Office mail intake on a CI letter is only pending here, see after_ci.
             or ci_notice(row) and ci_service.mode() == "on"):
         return None

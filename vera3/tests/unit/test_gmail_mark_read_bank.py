@@ -21,7 +21,7 @@ def check(**changes):
     return may_mark_read(*letter(**{**RECEIPT, **changes}))
 
 
-@pytest.mark.parametrize("importance", [50, 70, 80, 85, 100])
+@pytest.mark.parametrize("importance", [10, 35, 50, 70, 80, 85, 100])
 def test_finished_receipt_is_marked_at_any_importance(importance):
     assert check(importance=importance)
 
@@ -96,6 +96,7 @@ def test_held_topics_keep_the_receipt(topics):
     {"receipt__task_id": "card"},
     {"receipt__dispatcher_reaction": "needs_owner"},
     {"meta__direction": "sent"},
+    {"importance": 10, "content": BODY.replace(STATUS, "Transaction status: Failed")},
     {"importance": 101},
     {"importance": None},
     {"importance": True},

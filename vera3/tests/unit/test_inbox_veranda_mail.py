@@ -1,4 +1,6 @@
 """Входящее Veranda остаётся в памяти, пока владелец сам не дал поручение."""
+from unittest.mock import AsyncMock, Mock
+
 import pytest
 from dashboard.console.inbox import feed, worker
 from dashboard.console.studio_team import state as st
@@ -38,11 +40,14 @@ async def test_veranda_before_model_and_security_kept(sqlite_db, monkeypatch, mo
     async def unexpected(*args, **kw):
         pytest.fail("No model call for verified Veranda input")
 
-    def mark_read(*args, **kw):
-        pytest.fail("Veranda input must not modify Gmail")
+    monkeypatch.setenv("GMAIL_MARK_READ", "on")
+    monkeypatch.delenv("GMAIL_MARK_READ_EXACT", raising=False)
+    admission = AsyncMock(wraps=rapid.mark_read.admitted)
+    client = Mock()
+    monkeypatch.setattr(rapid.mark_read, "admitted", admission)
+    monkeypatch.setattr(rapid.mark_read, "_client", client)
 
     monkeypatch.setattr(decide_row, "decide", unexpected)
-    monkeypatch.setattr(rapid.mark_read, "after_decision", mark_read)
     security = kind in {"signed_security", "unsigned_security"}
     meta = {"to": f"Project <{ADDRESS}>", "from": "noreply@bybit.com",
             "subject": "New login" if security else "Payment received", "direction": "received"}
@@ -66,6 +71,13 @@ async def test_veranda_before_model_and_security_kept(sqlite_db, monkeypatch, mo
         await live._process(ticket, unexpected, process_event=rapid.process_event)
     else:
         await rapid.process_event(ticket, agent=unexpected)
+    for task in tuple(rapid.mark_read._running):
+        await task
+    if kind in {"mapped_mail", "telegram"}:
+        admission.assert_not_awaited()
+    else:
+        admission.assert_awaited_once()
+    client.assert_not_called()
     result = await st.find(repo.RECEIPT, "17")
     assert result["decision"] == "memory" and result["project"] == "veranda"
     expected_rule = "veranda_record_only" if kind in {"telegram", "mapped_mail"} else "veranda_mail"
