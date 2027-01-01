@@ -14,10 +14,9 @@ from vera_shared import flags
 from vera_shared.crypto import is_encrypted
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_hub import HubAgentRow
-from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.hub.names import split_tool_name, tool_allowed
 from vera_shared.hub.secrets import HubKeyMissing, seal, token_hash, unseal
-from vera_shared.timeutil import utc_naive_now
+from vera_shared.office.assignment_lease import assignment_active
 
 from vera_hub.auth import AgentCtx
 from vera_hub.calls import record_call
@@ -48,13 +47,13 @@ async def assignment(account: AgentCtx, digest: str) -> Scope | None:
     if not grant or grant["account"] != account.name:
         return None
     async with get_session() as db:
-        task = await db.get(RoomTaskRow, (grant["room"], grant["task"]))
-        if (task is None or task.status != "in_progress" or task.lease_until is None
-                or task.lease_until <= utc_naive_now() or task.project != grant["project"]
-                or task.fencing_token != grant["fence"] or task.lease_holder != grant["role"]):
+        if not await assignment_active(
+            db, room=grant["room"], task_id=grant["task"], project=grant["project"],
+            role=grant["role"], fence=grant["fence"],
+        ):
             return None
         row = await db.scalar(select(HubAgentRow).where(
-            HubAgentRow.name == task.lease_holder, HubAgentRow.enabled.is_(True)))
+            HubAgentRow.name == grant["role"], HubAgentRow.enabled.is_(True)))
         login = await db.get(HubAgentRow, account.id)
         if row is None or login is None or not login.enabled or login.name != account.name:
             return None
