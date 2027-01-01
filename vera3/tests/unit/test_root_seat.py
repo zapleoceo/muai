@@ -56,7 +56,7 @@ def _deployed(service: str, name: str) -> str:
 def test_the_release_prepares_duet_oauth_without_activating_the_keepers(monkeypatch):
     assert _deployed("mcp", "ROOM_OAUTH_REDIRECT_HOSTS") == "chatgpt.com,claude.ai"
     assert _deployed("mcp", "ROOM_ROOT_SEAT") == ""
-    actors = "claude-duet,dot,claude-cloud"
+    actors = "claude-duet,dot,claude-cloud,codex-cloud"
     assert _deployed("mcp", "HUB_OAUTH_ACTORS") == actors
     assert _deployed("mcp-hub", "HUB_OAUTH_ACTORS") == actors
     monkeypatch.setenv("ROOM_ROOT_SEAT", BOTH)

@@ -11,6 +11,7 @@ from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.office.agent_names import UNKNOWN
 from vera_shared.office.batch_capacity import invited
+from vera_shared.office.cloud_launchers import CLOUD_AGENTS
 from vera_shared.office.name_book import registered_name
 from vera_shared.room.lease_check import instance_profile
 from vera_shared.room.lease_instances import register_instance
@@ -56,7 +57,7 @@ def _strict(actor: str) -> bool:
     names = {
         item.strip() for item in flags.text("ROOM_RULES_REQUIRED_ACTORS").split(",")
     }
-    return actor == "claude-cloud" or actor in names or "*" in names
+    return actor in CLOUD_AGENTS or actor in names or "*" in names
 
 
 def reported(info: dict[str, Any]) -> bool:
