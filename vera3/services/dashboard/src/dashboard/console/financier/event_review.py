@@ -159,6 +159,7 @@ async def question(row: dict, policy: Policy, ctx: Ctx, *, evidence: bool = Fals
             payload["possible_transaction"] = tx_fields(found[0], receipt=False)
     if evidence:
         payload["evidence_facts"] = event_evidence.facts(row)
+        payload["legacy_answer_facts"] = row.get("legacy_answer_facts", [])
     note = f"\n{answer_rule.AGENT_NOTE}" if payload.get("agent_answer") else ""
     if row.get("terminal_question") == "answered":
         note += f"\n{_ANSWER_GUIDE}"
@@ -209,10 +210,12 @@ async def save(row: dict, policy: Policy, previous: dict, result: tuple[str, str
             return False
         if (await load_policy(row["project"], "finance", db)).receipt != policy.receipt:
             return False
+        if evidence is not None and evidence.get("input") != event_evidence.input_key(current[0], policy):
+            return False
         if (await repo.get_body(db, KIND, str(ident), lock=True) or {}) != previous:
             return False
         body = {key: value for key, value in row.items() if key not in (
-            "money", "terminal_question", "terminal_prompt", "route_input", "route_pending", "route_candidates", "route_answer_kind")}
+            "money", "legacy_answer_facts", "legacy_context", "terminal_question", "terminal_prompt", "route_input", "route_pending", "route_candidates", "route_answer_kind")}
         body.update(policy=policy.receipt, at=utc_naive_now().isoformat())
         if result:
             decision, reason = result

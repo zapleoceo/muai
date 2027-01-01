@@ -15,7 +15,7 @@ from vera_shared.inbox.policy import Policy
 from vera_shared.llm.redact_boundary import masked_json
 from vera_shared.redact_view import redact_view
 
-from dashboard.console.financier import deps_ledger, deps_plan
+from dashboard.console.financier import deps_ledger, deps_plan, legacy_evidence
 from dashboard.console.financier.minimal import obligation_fields, tx_fields
 from dashboard.console.financier.suggestions import fingerprint
 from dashboard.console.financier.tools import Ctx
@@ -31,6 +31,8 @@ GUIDE = (
     'или {"tool":"tx.search_fact","args":{"fact":"ключ из evidence_facts","counterparty":"имя из ответа"}}. '
     'Для типизированного факта сервер сам подставит дату события, сумму и валюту; дата события не доказывает дату оплаты. '
     'Если показана possible_transaction, можно выбрать {"tool":"tx.candidate","args":{}}: только кандидат. '
+    'Для уже погашенного старого долга выбери {"tool":"legacy.find","args":{"fact":"ключ из legacy_answer_facts"}}. '
+    'Сервер сверит исходную сумму/валюту, полное имя из банковского источника и существующую дату погашения; только кандидат. '
     'Обычный tx.search допустим лишь при буквальном ISO-дне, сумме и валюте в ответе. '
     'если подходящего маршрута нет, {"tool":null}. Не придумывай реквизиты.'
 )
@@ -44,6 +46,8 @@ MISSING = "Нет однозначного подтверждения по до�
 
 
 def input_key(row: dict, policy: Policy) -> str:
+    if row.get("legacy_answer_facts"):
+        return fingerprint(VERSION, row["revision"], policy.receipt, row["legacy_answer_facts"], row.get("legacy_context"))
     return fingerprint(VERSION, row["revision"], policy.receipt)
 
 
@@ -63,7 +67,7 @@ def pending(row: dict, policy: Policy, previous: dict) -> bool:
     if prior.get("input") == fingerprint(_PREVIOUS_VERSION, row["revision"], policy.receipt):
         # The new contract adds a source-grounded route, not a blanket repeat of
         # completed searches. A prior failure is eligible only with new usable navigation.
-        return prior.get("status") in {"invalid", "unavailable"} and bool(facts(row) or row.get("operation"))
+        return prior.get("status") in {"invalid", "unavailable"} and bool(facts(row) or row.get("operation") or row.get("legacy_answer_facts"))
     return prior.get("input") != input_key(row, policy)
 
 
@@ -145,6 +149,17 @@ async def lookup(row: dict, policy: Policy, ctx: Ctx, choice: dict) -> dict:
             found = await deps_ledger.transactions(ctx.refs, tx_id=row["tx_id"], limit=1)
             return _result(route, [tx_fields(item, receipt=True) for item in found],
                            f"tx:{row['tx_id']}" if found else None)
+        if route == "legacy.find" and set(args) == {"fact"}:
+            # Re-derive the server-owned search token from the same scoped answered question.
+            tokens = legacy_evidence.answer_facts(row["event_id"], answer, said.get("answer_agent"))
+            source = next((m for m in tokens if m["key"] == args["fact"] and m in row.get("legacy_answer_facts", [])), None)
+            if source is None:
+                return {"status": "invalid"}
+            result = await legacy_evidence.lookup(row.get("legacy_context"), source)
+            refs = [{k: item[k] for k in ("id", "source_event", "settled_on", "issuer_proof_verified", "current_event_link")}
+                    for item in result.get("rows", ())]
+            return {"source": route, **result, "provenance": {"source": "completed_answer", "key": source["key"],
+                                                              "author_kind": source["author_kind"], "candidates": refs}}
         if route == "tx.candidate" and not args and row.get("operation") is not None:
             found = await deps_ledger.transactions(ctx.refs, tx_id=row["operation"], limit=1)
             return _result(route, [tx_fields(item, receipt=False) for item in found])

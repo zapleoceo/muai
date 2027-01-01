@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from unittest.mock import AsyncMock
 
 import httpx
@@ -1096,3 +1097,75 @@ async def test_v2_eligibility_does_not_replay_old_candidate_or_failure_without_s
     assert not event_evidence.pending(typed, policy, {**previous, "evidence_pass": {**previous["evidence_pass"], "status": "candidate"}})
     assert not event_evidence.pending(typed, policy, {**previous, "evidence_pass": {"input": event_evidence.input_key(typed, policy), "status": "invalid"}})
     assert not event_evidence.pending({**typed, "project": "veranda"}, Policy("veranda", "finance", "fixture", "fixture"), previous)
+
+
+async def test_legacy_settled_debt_from_distinct_bank_source_is_candidate_only(sqlite_db, broker, monkeypatch):
+    from dashboard.console.finance import bidv, ledger, letter_extract
+    from dashboard.console.financier import event_evidence, legacy_evidence
+    from dashboard.console.inbox import clarifications
+    from dashboard.console.studio_team import state as st
+    from test_finance_bidv import BETWEEN, SENDER, transfer
+    from vera_shared.db.models import EventRow
+    from vera_shared.db.models_inbox import InboxItemRow
+
+    monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["telegram","fixture-chat"],["gmail","fixture"]]')
+    await _seed(sqlite_db, project="other", money=False)
+    opened = datetime(2026, 12, 17, 5)
+    body = transfer(at="17/12/2026 12:00:00", source="MINE1", target="OUTSIDE1", to="TEST RECIPIENT")
+    own = bidv.fingerprint("fixture", "MINE1")
+    original = {"id": 82, "source": "gmail", "project": "veranda", "account": "fixture", "at": opened,
+                "meta": {"subject": BETWEEN, "from": SENDER}, "content": body, "triage": {}}
+    bank, = letter_extract.extract(original, set(), frozenset({own}))
+    async with sqlite_db() as db:
+        current = await db.get(EventRow, 81)
+        current.account = "fixture-chat"
+        current.content_text = "--- recognized photo ---\nSuccessful transfer 250 000 VND; sender TEST RECIPIENT; 19 December 2026."
+        current.metadata_ = {"media_kind": "photo", "direction": "received"}
+        # The existing admitted Finance handoff, not a change of the stored original project.
+        receipt = await db.get(InboxItemRow, 1)
+        receipt.kv_receipt = {"project": "personal"}
+        db.add(EventRow(id=82, source="gmail", account="fixture", source_event_id="original", project="veranda",
+                        occurred_at=opened, triage_status="done", content_text=body, metadata_=original["meta"]))
+    record = {**ledger.Record(rev=0, kind="receivable", day=date(2026, 12, 17), settled=date(2026, 12, 19),
+                     title="Original loan", account="BIDV", amount="250000.00", currency="VND").clean(),
+              "source": bank["source"], "proof": bank["proof"], "account_key": own}
+    await st.edit(ledger.STORE, bank["id"], 0, record)
+    before = await st.require(ledger.STORE, bank["id"])
+    # Explicitly foreign record never appears even if every monetary field matches.
+    await st.edit(ledger.STORE, "evt-83-0", 0, {**record, "payer": "other", "title": "Foreign loan"})
+    assert await _review() == ((1, 0), set())
+    assert (await clarifications.answer(81, {"answer": "Тест вернул 250 000 VND девятнадцатого декабря"}))["accepted"]
+    broker.replies = ['{"decision":"clarify","reason":"Проверить основание"}']
+    assert await _review() == ((0, 0), {81})
+    await _tick(2)
+    now = await event_review.handover(81)
+    assert now.evidence and now.row["money"] == [] and now.row["tx_id"] is None and not now.row.get("operation")
+    fact, = now.row["legacy_answer_facts"]
+    assert fact["currency"] == "VND" and Decimal(fact["amount"]) == Decimal("250000")
+    choice = {"tool": "legacy.find", "args": {"fact": fact["key"]}}
+    probe = await event_evidence.lookup(now.row, now.policy, CTX, choice)
+    assert probe["status"] == "candidate" and probe["confirmed"] is None
+    candidate, = probe["rows"]
+    assert candidate["settled_on"] == "2026-12-19" and candidate["source_event"] == 82
+    assert candidate["issuer_proof_verified"] and candidate["full_party_in_current_source"] and not candidate["current_event_link"]
+    assert await event_evidence.lookup(now.row, now.policy, CTX, {"tool": "legacy.find", "args": {"fact": "foreign-key"}}) == {"status": "invalid"}
+    assert (await legacy_evidence.lookup("Test paid 250 000 VND", fact))["status"] == "not_found"
+    assert (await legacy_evidence.lookup("TEST RECIPIENT paid 250 001 VND", fact))["status"] == "not_found"
+    assert legacy_evidence.current_context({"source": "telegram", "account": "fixture-chat", "status": "done", "meta": {}, "content": "test"}, "veranda", set()) is None
+    prior = {**now.previous, "evidence_pass": {"input": suggestions.fingerprint("event-evidence-v1", now.row["revision"], now.policy.receipt), "status": "invalid"}}
+    assert event_evidence.pending(now.row, now.policy, prior)
+    assert not event_evidence.pending({**now.row, "legacy_answer_facts": []}, now.policy, prior)
+    broker.replies = [json.dumps(choice), '{"decision":"exclude","reason":"Уже учтено","evidence":"legacy:evt-82-0"}']
+    assert await _review() == ((0, 0), {81})
+    assert await _review() == ((0, 0), {81})
+    await _tick(6)
+    result = await _body(sqlite_db)
+    assert result["decision"] == "clarify" and result["evidence_pass"]["status"] == "candidate"
+    assert result["evidence_pass"]["provenance"]["candidates"] == [{"id": bank["id"], "source_event": 82,
+        "settled_on": "2026-12-19", "issuer_proof_verified": True, "current_event_link": False}]
+    assert "legacy_context" not in result and "legacy_answer_facts" not in result
+    assert "TEST RECIPIENT" not in str(broker.posts) and "Foreign loan" not in str(broker.posts)
+    assert await st.require(ledger.STORE, bank["id"]) == before
+    assert await sql(sqlite_db, "SELECT count(*) FROM fin_tx_links") == [(0,)]
+    assert await sql(sqlite_db, "SELECT count(*) FROM fin_transactions") == [(0,)]
+    assert await _review() == ((0, 0), set()) and len(broker.posts) == 3

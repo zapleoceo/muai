@@ -21,7 +21,7 @@ from vera_shared.db.models import EventRow as Event
 from vera_shared.db.models_console import ConsoleStudioItemRow as Doc
 from vera_shared.db.models_inbox import InboxItemRow as Item
 from vera_shared.db.models_money import EventMoneyRow as Money
-from vera_shared.inbox import business
+from vera_shared.inbox import business, event_repo
 from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.clarification import answer_fields, is_answered
 from vera_shared.inbox.policy import (
@@ -38,7 +38,7 @@ from vera_shared.projects.source_identity import is_sepay_sender, is_veranda_mai
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.financier import flag, media_wait
+from dashboard.console.financier import flag, legacy_evidence, media_wait
 from dashboard.console.financier.suggestions import fingerprint
 from dashboard.console.inbox import clarifications
 
@@ -144,7 +144,7 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool, *,
         await db.execute(select(Event.id).where(Event.id.in_(ids)).with_for_update())
         query = query.with_for_update(of=Item)
     rows = await db.execute(query.order_by(Item.id.desc()))
-    batch, events = [], []
+    batch, events, actual_projects = [], [], {}
     for item, ident, project, source, account, meta, nature, triage, status, content, at in rows:
         receipt = item.kv_receipt or {}
         if (is_sepay_sender(source, meta) or is_veranda_mail(source, account, meta)
@@ -154,6 +154,7 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool, *,
         batch.append({"event_id": ident, "item_id": item.id, "source": source,
                       "project": inbox_project_key(receipt.get("project") or project),
                       "tx_id": item.tx_id})
+        actual_projects[ident] = project
         events.append({"id": ident, "source": source, "account": account, "meta": meta, "nature": nature,
                        "triage": triage, "status": status, "content": content, "at": at})
     if not batch:
@@ -188,6 +189,7 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool, *,
               if (route := old.get("project_route") or {}).get("denied_project") in candidates}
     denied_policies = {key: await load_policy(key, "finance", db) for key in sorted(denied)}
     media = {event["id"]: event for event in events}
+    chats = None
     for row in batch:
         before = saved.get(row["event_id"], {})
         if before.get("operation"):  # a new input, so the message is reviewed again
@@ -207,6 +209,18 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool, *,
                                       trusted.get(row["event_id"]), candidates, revision, denied_policies)
         # Read-side state only: never persist the question or its answer in the finance review.
         row["terminal_question"] = terminal_question(question, row["event_id"])
+        if row["terminal_question"] == "answered" and row["project"] == "personal":
+            event = media[row["event_id"]]
+            actual = actual_projects[row["event_id"]]
+            if legacy_evidence.eligible(event, actual):
+                said = answer_fields(question)
+                facts = legacy_evidence.answer_facts(row["event_id"], said.get("owner_answer"), said.get("answer_agent"))
+                if facts:
+                    if chats is None:
+                        chats = await event_repo.work_chats()
+                    if (context := legacy_evidence.current_context(event, actual, chats)) and (matched := legacy_evidence.grounded(facts, context)):
+                        row["legacy_answer_facts"] = matched
+                        row["legacy_context"] = context
         if row["terminal_question"] == "answered" and isinstance(question.get("question"), str):
             row["terminal_prompt"] = redact_view(question["question"])
         if progress_view:
