@@ -131,8 +131,8 @@ BOARD = """async () => {
   window.scrolled = () => box.scrollTop;
   window.addEventListener('wheel', () => { window.wheeled = true; }, {capture: true});
   window.doneShown = () => {
-    const head = box.querySelector('[data-column=done] .kcol-head').getBoundingClientRect();
-    return head.height > 0 && head.top >= -2 && head.bottom <= 602;
+    const head = box.querySelector('[data-column=done] .kcol-head')?.getBoundingClientRect();
+    return !!head && head.height > 0 && head.top >= -2 && head.bottom <= 602;
   };
 }"""
 
