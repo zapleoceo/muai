@@ -259,7 +259,7 @@ body.dark .vo-office {--vo-panel:#142a32; --vo-floor:#102128;}
 .vo-office .vo-scene .vo-bench::before,.vo-office .vo-scene .vo-bench::after {display:none;}
 .vo-office .vo-scene .vo-furniture > .vo-bench {position:absolute; right:0; bottom:-6px;}
 .vo-office .vo-scene [data-tray] {
- width:7px; height:7px; left:0; top:1px; visibility:hidden;
+ width:7px; height:7px; left:0; top:1px; opacity:0; pointer-events:none;
 }
 .vo-office .vo-scene [data-tray="work"] {left:10px;}
 .vo-office .vo-scene [data-tray="out"] {left:20px;}
@@ -343,7 +343,8 @@ body.dark .vo-office {--vo-panel:#142a32; --vo-floor:#102128;}
 .vo-office .vo-developer[data-maker="gpt"] {--vo-matrix-color:#589fff;}
 .vo-office .vo-developer[data-maker="claude"] {--vo-matrix-color:#ff9e54;}
 .vo-office .vo-developer[data-maker="opencode"] {--vo-matrix-color:#c691ff;}
-.vo-office .vo-developer[data-maker="gemini"] {--vo-matrix-color:#83baff;}
+.vo-office .vo-developer[data-maker="gemini"] {--vo-matrix-color:#7cdecf;}
+.vo-office .vo-developer[data-maker="other"] {--vo-matrix-color:#b1c5d4;}
 .vo-office .vo-developer .vo-figure-base {fill:currentColor;opacity:.27;stroke:currentColor;stroke-width:.65;}
 .vo-office .vo-developer .vo-matrix {fill:currentColor;}
 .vo-office .vo-matrix-dot {opacity:.65; font:6px ui-monospace,monospace;}

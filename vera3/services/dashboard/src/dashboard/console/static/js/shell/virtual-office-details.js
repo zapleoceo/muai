@@ -82,15 +82,16 @@ const underFace = (person, word) => h("span", {class:"vo-under"},
 
 /** Матрица обозначает семейство модели, а не отдельную сессию или выдуманное присутствие. */
 export function personPortrait(person, surface) {
-  if (person.face) return avatar(person.face, person.model);
-  const model = person.model ?? "";
-  const maker = /opencode|kimi/i.test(model) ? "opencode"
-    : familyOf(model)?.maker ?? (/claude/i.test(model) ? "claude" : "none");
+  const model = person.model?.trim() ?? "";
+  const family = familyOf(model)?.maker;
+  const openCode = /\b(?:open[- ]?code|kimi)\b/i.test(model) ||
+    /\bopen[- ]?code\b/i.test(person.runtime ?? "") || /\bopen[- ]?code\b/i.test(person.actor?.agent ?? "");
+  const maker = !model || /^unknown$/i.test(model) ? "none" :
+    family ?? (/claude/i.test(model) ? "claude" : openCode ? "opencode" : "other");
   const id = surface + ":" + person.id;
-  const active = person.cards.length || person.busy || person.state === "work";
   const shape="M24 3a9 9 0 1 1 0 18 9 9 0 1 1 0-18Z M15 24Q24 20 33 24L39 45 33 48 30 36 30 57 34 79 26 79 24 61 22 79 14 79 18 57 18 36 15 48 9 45Z";
   const clip="vo-matrix-"+Array.from(id).reduce((n,c)=>(Math.imul(n,31)+c.codePointAt(0))>>>0,0).toString(36);
-  const glyphs=maker==="none"||!active?[]:Array.from({length:8},(_,x)=>Array.from({length:15},(_,y)=>
+  const glyphs=maker==="none"?[]:Array.from({length:8},(_,x)=>Array.from({length:15},(_,y)=>
     svg("text",{x:3+x*6,y:5+y*6,class:"vo-matrix-dot","data-stream":x%3},(x+y)%3===0?"1":"0"))).flat();
   return h("span",{class:"portrait vo-developer","data-maker":maker,"aria-hidden":"true"},
     svg("svg",{viewBox:"0 0 48 82",class:"vo-figure"},svg("path",{d:shape,class:"vo-figure-base"}),

@@ -142,8 +142,8 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
         await expect(lead).to_have_attribute("data-state", "work")
         await expect(lead.locator(".vo-person-doing")).to_have_text("Собрать отчёт по сверке операций…")
         await expect(lead.locator(".vo-tasks [title^='в работе: 2']")).to_have_count(1)
-        # Справа от портрета только имя и карточка; состояние точкой под ним, модель и отметки в панели.
-        assert (await lead.locator(".vo-person-text").inner_text()).strip() == "Claude-A"
+        await expect(lead.locator(".vo-person-text b")).to_have_text("Claude-A")
+        await expect(lead.locator(".vo-person-text .vo-plate")).to_be_visible()
         await expect(lead.locator(".vo-person-doing")).to_be_hidden()
         await expect(lead.locator(".vo-under .vo-state")).to_have_attribute("title", re.compile("^работает"))
         # The scroll or scene may move between two Playwright calls.
@@ -168,10 +168,9 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
         # Владелец не агент: фигуры нет, вопрос к нему виден у того, кто ждёт ответа.
         await expect(office.locator("[data-vo-station=owner]")).to_have_count(0)
         await expect(person("Server-A").locator(".vo-tasks i[data-s=asks]")).to_have_text("?")
-        # Разработчики — силуэты семейства; DOT и Duet сохраняют собственные лица.
-        face = {name: await person(name).locator(".portrait").get_attribute("data-portrait")
-                for name in ("Claude-A", "Claude-B", "DOT", "Duet-1", "Codex-A")}
-        assert face == {"Claude-A": None, "Claude-B": None, "DOT": "stik", "Duet-1": "mentor", "Codex-A": None}
+        for name in ("Claude-A", "Claude-B", "DOT", "Duet-1", "Codex-A"):
+            await expect(person(name).locator(".vo-developer")).to_have_count(1)
+            await expect(person(name).locator(".portrait img")).to_have_count(0)
         await expect(person("Claude-A").locator(".vo-plate")).to_have_text("Opus 5.6")
         await expect(person("Codex-A").locator(".vo-plate")).to_have_text("модель не сообщена")
         await expect(office.locator("[data-vo-station=dispatch] .portrait")).to_have_attribute("data-portrait", "face-haiku")
@@ -205,8 +204,8 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
         await lead.click()
         await expect(panel.locator(".vo-developer")).to_have_attribute("data-maker", "claude")
         assert await office.locator(".vo-scene [data-tray]").evaluate_all(
-            "ports => ports.length > 0 && ports.every(p => "
-            "getComputedStyle(p).visibility === 'hidden' && p.offsetWidth > 0)"
+            "ports => ports.some(p => p.offsetWidth > 0) && "
+            "ports.every(p => getComputedStyle(p).opacity === '0')"
         )
         await expect(panel).to_contain_text("claude-opus-5-6")
         await expect(panel.locator(".vo-chart rect[data-empty=false]")).to_have_count(3)

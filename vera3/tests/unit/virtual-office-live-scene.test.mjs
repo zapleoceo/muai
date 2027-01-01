@@ -229,10 +229,12 @@ test("an unknown presence group preserves the last trace instead of replacing pa
 
 test("developer silhouettes use only the reported family and keep model and task actions",()=>{
   for(const [model,maker] of [["gpt-6.3-astra","gpt"],["claude-sonnet-5","claude"],
-    ["opencode/kimi","opencode"],["claude","claude"],["gemini-3","gemini"],[null,"none"],["unreported-vendor","none"]]) {
-    const node=desk({...person(1),model,state:"work"},{now:Date.now(),nameOf:()=>"",open:()=>{},openTask:()=>{}});
+    ["Astra 6.3","gpt"],["opencode/kimi","opencode"],["claude","claude"],["gemini-3","gemini"],[null,"none"],["unknown","none"],
+    ["another-model","other"]]) {
+    const member={...person(1),face:"dot",model,state:"work"};
+    const node=desk(member,{now:Date.now(),nameOf:()=>"",open:()=>{},openTask:()=>{}});
     const face=walk(node).find(n=>n.className==="portrait vo-developer");
-    const panel = personPortrait({...person(1),model,state:"work"}, "panel");
+    const panel = personPortrait(member, "panel");
     assert.equal(panel.attributes["data-maker"],maker);
     assert.deepEqual(walk(panel).map(n=>n.tag),walk(face).map(n=>n.tag));
     assert.notEqual(walk(panel).find(n=>n.tag==="clipPath").attributes.id,
@@ -246,6 +248,6 @@ test("developer silhouettes use only the reported family and keep model and task
     assert.equal(plate.title,model??plate.textContent);
     assert.equal(node.attributes["data-key"],"worker-1");
     const idle=desk({...person(1),model,state:"free",cards:[],busy:false},{now:Date.now(),nameOf:()=>"",open:()=>{},openTask:()=>{}});
-    assert.equal(walk(idle).filter(n=>n.attributes.class==="vo-matrix-dot").length,0);
+    assert.equal(walk(idle).some(n=>n.attributes.class==="vo-matrix-dot"),maker!=="none");
   }
 });
