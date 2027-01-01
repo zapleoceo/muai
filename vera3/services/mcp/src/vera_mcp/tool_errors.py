@@ -28,7 +28,6 @@ from vera_shared.room.questions import QuestionNotFound, QuestionState
 from vera_shared.room.recovery import UnresolvedQuestion
 from vera_shared.room.task_errors import (
     NoOpenRun,
-    PersonalCard,
     StaleLease,
     TaskBusy,
     TaskNotFound,
@@ -81,7 +80,7 @@ ACCESS_REFUSALS: dict[str, str] = {
 #: карточки, держатель, срок, пауза), поэтому текст уходит клиенту: без него занятая карточка,
 #: пауза владельца и сбой сервера выглядели одинаково.
 ROOM_REFUSALS: tuple[tuple[type[Exception], str], ...] = (
-    (PersonalCard, "not_allowed"), (TaskBusy, "task_busy"), (StaleLease, "stale_lease"),
+    (TaskBusy, "task_busy"), (StaleLease, "stale_lease"),
     (TaskNotFound, "task_not_found"),
     (HandoffError, "handoff_refused"), (OwnerBlock, "owner_block"),
     (QuestionNotFound, "question_not_found"), (QuestionState, "question_state"),

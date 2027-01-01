@@ -10,7 +10,6 @@ from dashboard.console import office_pm
 from dashboard.console.inbox import dispatch
 from dashboard.console.studio_team import state as st
 from ingestor_gmail.message_parse import _format_event
-from mcp.server.mcpserver.exceptions import ToolError
 from office_pm_helpers import pm_turn, subscription
 from sqlalchemy import select
 from test_inbox_dispatch import add, event
@@ -322,42 +321,16 @@ async def test_the_executor_sees_what_is_asked(sqlite_db, fast):
 
 
 @pytest.mark.asyncio
-async def test_only_the_holder_reads_the_message_of_his_card(sqlite_db):
+async def test_any_executor_reads_the_message_of_a_card_marked_personal_or_not(sqlite_db):
     await arrive(sqlite_db, owner=False, route="ops")
-    mine, other = await _join(sqlite_db, "claude", "Fresh"), await _join(sqlite_db, "claude", "Second")
-
-    async def read(joined):
-        return (await room_inbox_event(1, ctx("claude"), instance=joined["instance"]))
-
-    async def closed(joined):
-        with pytest.raises(ToolError, match="not_allowed"):
-            await read(joined)
-
-    await closed(mine)
-    held = await tasks.claim(room=ROOM, task_id=CARD, agent="claude", lease_seconds=600, session="Fresh",
-                             instance=mine["instance"])
-    seen = await read(mine)
-    assert seen["text"] == "private 1" and seen["history"] == []
-    await closed(other)
-    await privacy.mark_card(room=ROOM, task_id=CARD, personal=True, agent="owner")
-    await closed(mine)
-    await privacy.mark_card(room=ROOM, task_id=CARD, personal=False, agent="owner")
-    assert (await read(mine))["text"] == "private 1"
-    await tasks.release(room=ROOM, task_id=CARD, agent="claude", fencing_token=held["fencing_token"], status="open",
-                        instance=mine["instance"])
-    await closed(mine)
-
-
-@pytest.mark.asyncio
-async def test_a_card_of_an_agent_does_not_open_the_message(sqlite_db):
-    await add(sqlite_db, event(1, source="telegram", meta=STRANGER))
     mine = await _join(sqlite_db, "claude", "Fresh")
-    await tasks.open_task(room=ROOM, task_id=CARD, agent="claude", title="Своя", project="Vera", paths=None,
-                          refs=[{"kind": "event", "ref": "1"}])
-    await tasks.claim(room=ROOM, task_id=CARD, agent="claude", lease_seconds=600, session="Fresh",
-                      instance=mine["instance"])
-    with pytest.raises(ToolError, match="not_allowed"):
-        await room_inbox_event(1, ctx("claude"), instance=mine["instance"])
+
+    async def read():
+        return (await room_inbox_event(1, ctx("claude"), instance=mine["instance"]))
+
+    assert (await read())["text"] == "private 1"
+    await privacy.mark_card(room=ROOM, task_id=CARD, personal=True, agent="owner")
+    assert (await read())["text"] == "private 1"
 
 
 @pytest.mark.asyncio

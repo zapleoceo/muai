@@ -1,4 +1,4 @@
-"""One inbox event through the Office: only Duet and DOT read it, hidden messages never appear."""
+"""One inbox event through the Office: every registered executor reads it, hidden messages never appear."""
 from __future__ import annotations
 
 from datetime import timedelta
@@ -78,16 +78,15 @@ async def test_hidden_and_missing_events_look_the_same(sqlite_db, ident):
         await room_inbox_event(ident, ctx("claude-duet"))
 
 
-async def test_dot_is_known_by_its_verified_session(sqlite_db):
+@pytest.mark.parametrize(("actor", "session"), [("dot", "DOT"), ("dot", "Dev"), ("claude", "Fresh")])
+async def test_any_executor_reads_the_event_and_its_dialog(sqlite_db, actor, session):
     await seed()
-    dot, dev = await _join(sqlite_db, "dot", "DOT"), await _join(sqlite_db, "dot", "Dev")
-    assert (await room_inbox_event(7, ctx("dot"), instance=dot["instance"]))["id"] == 7
-    for actor, handle in (("dot", dev["instance"]), ("dot", None), ("claude", None)):
-        with pytest.raises(ToolError, match="not_allowed"):
-            await room_inbox_event(7, ctx(actor), instance=handle)
+    joined = await _join(sqlite_db, actor, session)
+    event = await room_inbox_event(7, ctx(actor), instance=joined["instance"])
+    assert event["id"] == 7 and [e["id"] for e in event["history"]] == [2, 3]
 
 
-async def test_the_tool_answers_over_mcp_and_tells_others_why_not(monkeypatch, sqlite_db):
+async def test_the_tool_answers_any_registered_executor_over_mcp(monkeypatch, sqlite_db):
     monkeypatch.setenv("MCP_TOKENS", "claude:owner-token-0123456789-0123456789")
     monkeypatch.setenv("ROOM_TOKENS", f"claude-duet:{DUET},codex:{OTHER}")
     await seed()
@@ -103,9 +102,7 @@ async def test_the_tool_answers_over_mcp_and_tells_others_why_not(monkeypatch, s
 
     async with (app.router.lifespan_context(app),
                 httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client):
-        mine = await read(client, DUET)
-        assert not mine.get("isError"), mine
-        assert mine["structuredContent"]["text"] == "the question"
-        refused = await read(client, OTHER)
-        assert refused["isError"] and "not_allowed" in refused["content"][0]["text"]
-        assert "the question" not in str(refused)
+        for token in (DUET, OTHER):
+            answer = await read(client, token)
+            assert not answer.get("isError"), answer
+            assert answer["structuredContent"]["text"] == "the question"

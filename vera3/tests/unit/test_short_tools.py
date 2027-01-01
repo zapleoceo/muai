@@ -184,7 +184,7 @@ async def test_only_the_holder_writes_and_half_filled_updates_are_refused(office
         for arguments in ({}, {"wait_seconds": 60}, {"state": "paused"}, {"estimate_reason": "why"}):
             await o.refused("claude", "task_update", instance=claude, **held, **arguments)
         assert "task_not_found" in await o.refused("claude", "task_get", instance=claude, task_id="no")
-        assert "not_allowed" in await o.refused("codex", "event_get", instance=codex, event_id=1)
+        assert "event_not_found" in await o.refused("codex", "event_get", instance=codex, event_id=1)
         await o.refused("claude", "task_finish", instance=claude, **held, status="cancelled")
         dropped = await o.call("claude", "task_finish", instance=claude, **held, status="cancelled",
                                note="not needed")

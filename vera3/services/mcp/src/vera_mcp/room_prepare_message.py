@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StrictInt
 from vera_shared import outgoing_editor, outgoing_format
 from vera_shared.db.engine import get_session
 from vera_shared.room.personal import is_personal
-from vera_shared.room.task_errors import PersonalCard, TaskNotFound
+from vera_shared.room.task_errors import TaskNotFound
 from vera_shared.room.task_store import get_task_row
 from vera_shared.telegram_text import hidden_links
 from vera_shared.text_limits import MAX_TEXT_CHARS
@@ -41,10 +41,8 @@ async def _personal(room: str, task_id: str, channel: Channel) -> bool:
         if card is None:
             raise TaskNotFound(room, task_id)
         personal = is_personal(card)
-    if personal and not caller.personal:
-        raise PersonalCard(task_id)
     if channel == "whatsapp" and not caller.personal:
-        raise ToolError("not_allowed: Личный WhatsApp доступен только DOT и Дуэту.")
+        raise ToolError("not_allowed: Отправляют в личный WhatsApp только DOT и Дуэт.")
     return personal or channel in ("whatsapp", "zalo")
 
 

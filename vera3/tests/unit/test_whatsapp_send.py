@@ -1,4 +1,4 @@
-"""Личный WhatsApp в MCP: читают только Дуэт и DOT, отправка через проверку карточки, одна попытка."""
+"""Личный WhatsApp в MCP: читают исполнители, отправляют Дуэт и DOT через проверку карточки, одна попытка."""
 from __future__ import annotations
 
 import json
@@ -96,10 +96,8 @@ async def checked(task_id=None, **args):
 
 
 @pytest.mark.parametrize("agent,instance", [("claude", "c"), ("dot", "c"), ("dot", None), ("codex", None), ("pm", "c")])
-async def test_others_neither_read_nor_send(wa, agent, instance):
-    for action in ("status", "chats", "history", "message"):
-        with pytest.raises(ToolError, match="not_allowed"):
-            await read(action, agent, instance, account=MINE, chat_id=PEER, message_id=MSG)
+async def test_others_read_but_do_not_send(wa, agent, instance):
+    assert (await read("history", agent, instance, account=MINE, chat_id=PEER))["messages"]
     task_id = await card()
     for name in ("prepare", "show", "ok", "start"):
         with pytest.raises(ToolError, match="not_allowed"):

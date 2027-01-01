@@ -1,7 +1,7 @@
-"""One rule for reading personal cards and incoming items: the owner, Duet and DOT see them, others do not.
+"""The «личное» mark of cards and incoming items. Room tools read both whatever the mark says.
 
-The Room tools boundary opens every call with `reading_as`. Queries that list cards, messages or events add
-`visible`. Code of the server itself runs without a reader and sees everything."""
+`reader` names who changes the mark and sends to personal WhatsApp. `reading_as(False)` still keeps the number
+of a personal card off the shared board of batches, and `push_view` keeps its text out of webhooks."""
 from __future__ import annotations
 
 import re
@@ -21,7 +21,7 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office import personal_keepers
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.office.intake_common import office_room
-from vera_shared.room.lease_check import instance_profile, resolve_instance
+from vera_shared.room.lease_check import instance_profile
 from vera_shared.room.personal import (
     DOT_ACCOUNTS,
     PRIVATE_PROJECTS,
@@ -29,7 +29,7 @@ from vera_shared.room.personal import (
     private_project,
     private_recipient,
 )
-from vera_shared.room.task_errors import PersonalCard, TaskNotFound
+from vera_shared.room.task_errors import TaskNotFound
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
@@ -91,12 +91,6 @@ async def _hidden(room: str, task_id: str) -> bool:
         return row is not None and is_personal(row)
 
 
-async def require_readable(room: str, task_id: str) -> None:
-    """The check of a tool that names its card."""
-    if not _reads_personal.get() and await _hidden(room, task_id):
-        raise PersonalCard(task_id)
-
-
 async def push_view(message: dict[str, Any]) -> dict[str, Any]:
     """A webhook reaches an account, not a verified session. Only Duet gets the text of a personal card."""
     if (not message.get("task_id") or private_recipient(message.get("to") or "", None)
@@ -156,20 +150,6 @@ async def personal_card_events(db: AsyncSession, event_ids: set[int]) -> set[int
     return {int(ident) for ident in wanted & linked.union(*personal.values())}
 
 
-async def holds_card_of(event_id: int, principal: str, instance: str | None) -> bool:
-    """The caller holds the card the server made from this item now. Anybody may write refs, so only the number of
-    the card counts. A personal card or item stays closed."""
-    if not instance:
-        return False
-    async with get_session() as s:
-        who = await resolve_instance(s, principal, instance)
-        card = await s.get(Task, (office_room(), f"vera-inbox-{event_id}"))
-        mark = await s.scalar(select(Item.personal).where(_items({str(event_id)})))
-        return (who is not None and card is not None and _shows_event(card, event_id, mark)
-                and card.lease_holder == principal
-                and (card.holder_instance, card.holder_epoch) == (who.instance_id, who.epoch))
-
-
 def _shows_event(card: Task, event_id: int, mark: bool | None) -> bool:
     return (card.room == office_room() and card.task_id == f"vera-inbox-{event_id}"
             and card.created_by == "office_dashboard" and mark is not True and not is_personal(card)
@@ -181,7 +161,8 @@ def _held(card: Task) -> bool:
 
 
 async def holder_reads(db: AsyncSession, card: Task, event_id: int) -> bool:
-    """The one who holds the card now can open this incoming item himself, by the same rules as `event_get`.
+    """Delivery of a replaced answer: the holder of the card is told to read it himself, else a second card is
+    made. The rule here is older and narrower than `event_get`.
 
     A run of the broker has no Office tools: its whole task is the text of the card."""
     if not _held(card) or card.lease_holder.startswith(BROKER_PREFIX):
