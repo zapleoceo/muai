@@ -171,7 +171,7 @@ async def test_a_personal_message_or_item_by_number_is_read(sqlite_db, actor, se
 
 
 @pytest.mark.asyncio
-async def test_no_delivery_carries_a_personal_card(sqlite_db):
+async def test_events_include_marked_cards_and_push_redacts_text(sqlite_db):
     """MCP Events outbox and the webhook push, the two ways a card reaches an agent unasked."""
     await world.build(sqlite_db, "claude", "Fresh")
     async with sqlite_db() as db:
@@ -183,10 +183,7 @@ async def test_no_delivery_carries_a_personal_card(sqlite_db):
             await event_outbox.enqueue_task_event(
                 db, SimpleNamespace(id=number, room="main", task_id=key, kind="released", agent="dot"))
         await db.flush()
-        assert list(await db.scalars(select(RoomEventOutboxRow.task_id))) == [world.PLAIN]
-        for key in world.HIDDEN:
-            # The second check, made right before sending, for a mark set after queueing.
-            assert not await event_outbox.may_notify(db, "claude", "main", key), key
+        assert set(await db.scalars(select(RoomEventOutboxRow.task_id))) == {world.PLAIN, *world.HIDDEN}
     for key in world.HIDDEN:
         pushed = await privacy.push_view({"room": "main", "task_id": key, "to": "claude",
                                           "body": world.SECRET})

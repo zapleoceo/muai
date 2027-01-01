@@ -9,9 +9,8 @@ from typing import Any
 from sqlalchemy import Select, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow
 from vera_shared.db.models_room_events import RoomEventOutboxRow, RoomEventSubscriptionRow
-from vera_shared.room.personal import is_personal, private_recipient
 from vera_shared.timeutil import utc_naive_now
 
 MESSAGE_EVENT = "message"
@@ -53,23 +52,6 @@ def _active(room: str, *names: str) -> Select[tuple[RoomEventSubscriptionRow]]:
         RoomEventSubscriptionRow.expires_at > utc_naive_now())
 
 
-async def _card_is_personal(db: AsyncSession, room: str, task_id: str) -> bool:
-    card = await db.get(RoomTaskRow, (room, task_id))
-    return card is not None and is_personal(card)
-
-
-def _opens_personal(principal: str, *, message: bool) -> bool:
-    return private_recipient(principal, None) or (message and principal == DOT)
-
-
-async def may_notify(db: AsyncSession, principal: str, room: str, task_id: str, *,
-                     message: bool = False) -> bool:
-    """О личной карточке узнаёт Дуэт, а DOT только из сообщения, которое адресовано ему (решение владельца)."""
-    if _opens_personal(principal, message=message):
-        return True
-    return not await _card_is_personal(db, room, task_id)
-
-
 async def _queued_for(db: AsyncSession, sub_ids: list[str], event_id: str) -> set[str]:
     """Подписки, которым это событие уже поставлено: один запрос на всех."""
     q = select(RoomEventOutboxRow.subscription_id).where(
@@ -109,9 +91,6 @@ async def enqueue_task_event(db: AsyncSession, row: RoomTaskEventRow) -> list[Ro
         return queued
     seen = await _queued_for(db, [sub.id for sub in subs], event_id)
     subs = [sub for sub in subs if sub.id not in seen]
-    closed = [sub for sub in subs if not _opens_personal(sub.principal, message=False)]
-    if closed and await _card_is_personal(db, row.room, row.task_id):
-        subs = [sub for sub in subs if sub not in closed]
     previous = await _previous_by_sub(db, [sub.id for sub in subs if sub.principal == actor],
                                       row.task_id)
     for sub in subs:
@@ -154,19 +133,13 @@ async def enqueue_message_event(db: AsyncSession, row: RoomMessageRow) -> None:
     subs = _active(row.room, MESSAGE_EVENT, MESSAGE_CARRIER).where(RoomEventSubscriptionRow.principal == row.to_agent)
     for sub in (await db.execute(subs)).scalars():
         kind = _message_kind(sub, row.status)
-        if (kind is not None and _matches(sub, row.task_id, kind)
-                and await may_notify(db, sub.principal, row.room, task_id, message=True)):
+        if kind is not None and _matches(sub, row.task_id, kind):
             db.add(RoomEventOutboxRow(
                 subscription_id=sub.id, event_id=event_id, event_name=sub.event_name, task_id=task_id,
                 body=build_body(event_id=event_id, name=sub.event_name, room=row.room, task_id=task_id,
                                 kind=kind, actor=row.from_agent, revision=row.id),
                 source_event_id=row.id, next_attempt_at=utc_naive_now()))
     await db.flush()
-
-
-def announces_message(row: RoomEventOutboxRow, room: str) -> bool:
-    return row.source_event_id is not None and row.event_id == event_id_for(
-        room, row.task_id, row.source_event_id, MESSAGE_EVENT)
 
 
 def parse_body(body: str) -> dict[str, Any]:

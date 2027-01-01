@@ -280,14 +280,14 @@ async def _subscription(principal: str, secret: str, *, event_name: str = "ready
             expires_at=utc_naive_now() + LATER))
 
 
-async def test_only_duet_is_notified_about_a_personal_card(receiver, monkeypatch):
+async def test_subscribers_receive_events_regardless_of_card_mark(receiver, monkeypatch):
     monkeypatch.setenv("ROOM_TOKENS", "claude:room-claude-0123456789-0123456789,"
                                       "claude-duet:room-duet-0123456789-0123456789-0")
     for principal in ("claude", "claude-duet"):
         await _subscription(principal, receiver.secret)
     await tasks.open_task(room="main", task_id="closed", agent="codex", title=None, paths=None,
                           project="personal")
-    assert [r.subscription_id for r in await rows()] == ["sub_claude-duet"]
+    assert {r.subscription_id for r in await rows()} == {"sub_claude", "sub_claude-duet"}
     await new_task("later")
     await privacy.mark_card(room="main", task_id="later", personal=True, agent="owner")
     await new_task("plain")
@@ -295,12 +295,13 @@ async def test_only_duet_is_notified_about_a_personal_card(receiver, monkeypatch
     assert {(r.subscription_id, r.task_id): (r.status, r.last_error) for r in await rows()} == {
         ("sub_claude-duet", "closed"): ("delivered", None),
         ("sub_claude-duet", "later"): ("delivered", None),
-        ("sub_claude", "later"): ("dropped", "personal_card"),
+        ("sub_claude", "later"): ("delivered", None),
+        ("sub_claude", "closed"): ("delivered", None),
         ("sub_claude-duet", "plain"): ("delivered", None),
         ("sub_claude", "plain"): ("delivered", None)}
     told = [r["json"]["data"]["task_id"] for r in receiver.events
             if r["headers"]["x-mcp-subscription-id"] == "sub_claude"]
-    assert told == ["plain"]
+    assert told == ["closed", "later", "plain"]
 
 
 async def _write(message_id: str, **change) -> dict:
@@ -410,15 +411,16 @@ async def test_only_blocker_carries_messages(receiver, name):
 
 
 @pytest.mark.parametrize("sub", [{"name": "message"}, {"name": "blocker", "kind": ["message"]}])
-async def test_message_on_a_personal_card_is_not_announced(receiver, sub):
+async def test_message_on_a_personal_card_is_announced(receiver, sub):
     await subscribed(receiver, **sub)
     await tasks.open_task(room="main", task_id="closed", agent="codex", title=None, paths=None,
                           project="personal")
     await _write("m-1", task_id="closed")
-    assert await rows() == []
+    await deliver_due()
+    assert [event["json"]["data"]["task_id"] for event in receiver.events] == ["closed"]
 
 
-async def test_dot_hears_about_personal_messages_addressed_to_it_and_nothing_else(receiver, monkeypatch):
+async def test_each_subscriber_receives_own_message_and_shared_blocker(receiver, monkeypatch):
     monkeypatch.setenv("ROOM_TOKENS", "dot:room-dot-0123456789-0123456789-01,"
                                       "claude:room-claude-0123456789-0123456789")
     for principal in ("dot", "claude"):
@@ -426,15 +428,15 @@ async def test_dot_hears_about_personal_messages_addressed_to_it_and_nothing_els
     await tasks.open_task(room="main", task_id="closed", agent="codex", title=None, paths=None,
                           project="personal")
     message = await _write("m-1", task_id="closed", to_agent="dot")
-    await _write("m-2", task_id="closed", to_agent="claude")
+    other = await _write("m-2", task_id="closed", to_agent="claude")
     async with get_session() as s:
         await record_event(s, room="main", task_id="closed", kind="blocked", agent="codex")
     await deliver_due()
-    [event] = receiver.events
-    data = event["json"]["data"]
-    assert event["headers"]["x-mcp-subscription-id"] == "sub_dot"
-    assert (data["revision"], data["kind"]) == (message["id"], "message")
-    assert "личный текст" not in event["body"].decode()
+    received = [(event["headers"]["x-mcp-subscription-id"], event["json"]["data"]) for event in receiver.events]
+    assert sorted((sub, data["revision"]) for sub, data in received if data["kind"] == "message") == [
+        ("sub_claude", other["id"]), ("sub_dot", message["id"])]
+    assert sorted(sub for sub, data in received if data["kind"] == "blocked") == ["sub_claude", "sub_dot"]
+    assert all("личный текст" not in event["body"].decode() for event in receiver.events)
 
 
 def _slow_post(monkeypatch: pytest.MonkeyPatch, suffix: str, seen: list[int] | None = None,
@@ -605,10 +607,10 @@ async def test_enqueue_reads_once_for_all_subscribers(receiver):
     assert sum(r.task_id == "many" for r in await rows()) == 5
 
 
-async def test_task_event_queued_before_the_mark_stays_closed_to_dot(receiver, monkeypatch):
+async def test_task_event_queued_before_the_mark_reaches_dot(receiver, monkeypatch):
     monkeypatch.setenv("ROOM_TOKENS", "dot:room-dot-0123456789-0123456789-01")
     await _subscription("dot", receiver.secret)
     await new_task("later")
     await privacy.mark_card(room="main", task_id="later", personal=True, agent="owner")
     await deliver_due()
-    assert [(r.status, r.last_error) for r in await rows()] == [("dropped", "personal_card")]
+    assert [(r.status, r.last_error) for r in await rows()] == [("delivered", None)]
