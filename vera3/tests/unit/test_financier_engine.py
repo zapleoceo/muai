@@ -750,3 +750,73 @@ async def test_legacy_closed_answer_reconsidered_once_by_actual_engine(sqlite_db
     assert len(broker.posts) == 2
     assert await _body(sqlite_db, "inbox_clarification") == original
     assert await sql(sqlite_db, "SELECT count(*) FROM fin_tx_links") == [(0,)]
+
+
+
+@pytest.mark.parametrize("suggested", ["personal", "veranda", None, "itstep", "not-configured"])
+async def test_answered_unplaced_finance_uses_one_scoped_route_then_actual_policy(sqlite_db, broker, suggested):
+    from vera_shared.inbox.clarification import answer_clarification
+    from vera_shared.inbox.policy import EVENT_KIND
+    from vera_shared.pult_bridge import VIA_MCP
+
+    await _seed(sqlite_db, project="other", money=False)
+    assert await _review() == ((1, 0), set())
+    token = VIA_MCP.set(True)
+    try:
+        async with sqlite_db() as db:
+            answer = "Это Веранда, подтверждённого платежа нет" if suggested == "veranda" else "Это личное, подтверждённого платежа нет"
+            assert await answer_clarification(db, 81, answer, by="dot")
+    finally:
+        VIA_MCP.reset(token)
+    original = await _body(sqlite_db, "inbox_clarification")
+    assert original["status"] == "answered" and original["via_mcp"]
+    assert await _body(sqlite_db, EVENT_KIND) is None
+    now = await event_review.handover(81)
+    assert now.routing and not now.policy.allowed
+    # Exercise the old actual settle path with the already-answered project question,
+    # as it was persisted before the route repair. No manual decision/revision flags.
+    assert await event_review.save(now.row, now.policy, now.previous,
+                                   ("clarify", "К какому проекту отнести финансовое событие?"))
+    assert (await _body(sqlite_db))["closed_question_reviewed"]
+    assert (await event_queue.progress())["left_reasons"] == {"project_route_pending": 1}
+    broker.replies = [json.dumps({"project": suggested}), '{"decision":"exclude","reason":"Платёж не подтверждён"}']
+    assert await _review() == ((0, 0), {81})
+    assert await _review() == ((0, 0), {81})
+    await _tick(2)
+    assert len(broker.posts) == 1
+    assert "agent_answer" in str(broker.posts[-1]) and answer in str(broker.posts[-1])
+    routed = await _body(sqlite_db)
+    assert routed["project_route"]["source"] == "completed_answer"
+    assert routed["project_route"]["answer_kind"] == "agent"
+    now = await event_review.handover(81)
+    if suggested in ("personal", "veranda"):
+        assert now.row["project"] == suggested and now.policy.allowed and not now.routing
+        assert now.policy.agent == "finance"
+        assert await _review() == ((0, 0), {81})
+        await _tick(2)
+        assert len(broker.posts) == 2
+        result = await _body(sqlite_db)
+        assert result["decision"] == "exclude" and result["policy"]["project"] == suggested
+        assert result["project_route"] == routed["project_route"]
+        assert (await event_queue.progress())["done"] == 1
+    else:
+        assert now.row["project"] is None and not now.policy.allowed and not now.routing
+        assert routed["project_route"]["project"] is None
+        assert routed["decision"] == "clarify" and routed["waiting"] is False
+        assert (await event_queue.progress())["left_reasons"] == {"question_unavailable": 1}
+    count = len(broker.posts)
+    assert await _review() == ((0, 0), set())
+    await _tick(2)
+    assert len(broker.posts) == count
+    assert await _body(sqlite_db, "inbox_clarification") == original
+    assert await _body(sqlite_db, EVENT_KIND) is None
+    assert await sql(sqlite_db, "SELECT project FROM events WHERE id=81") == [("other",)]
+    assert await sql(sqlite_db, "SELECT count(*) FROM fin_tx_links") == [(0,)]
+
+    # Authenticated owner can replace the agent answer, and their verified canonical
+    # binding wins over this review-local selection. The old route is not reused.
+    async with sqlite_db() as db:
+        assert await answer_clarification(db, 81, "Семья", by="owner")
+    fresh = await event_review.handover(81)
+    assert fresh.row["project"] == "family" and fresh.policy.allowed and not fresh.routing
+    assert await _review() == ((0, 0), {81})

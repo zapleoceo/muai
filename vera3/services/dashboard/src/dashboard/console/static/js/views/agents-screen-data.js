@@ -55,6 +55,7 @@ const BACKLOG_WHY = {new:"ещё не разбирались", error:"повто
 const BACKLOG_RESULT = {reviewed:"разобрано моделью", undone:"спрошены после отмены", by_code:"объяснены кодом", known_group:"по известной группе", group_answer:"предложены по вашему ответу", no_data:"нет данных для вывода", explained:"объяснены",
   unchanged:"без изменений", pending:"ждут ответа модели", wait:"отложены до следующего прохода", failed:"сбой"};
 const EVENT_LEFT_WHY = {unreviewed:"ещё не разобраны", changed:"решение устарело", media_pending:"ждут распознавания",
+  project_route_pending:"ответ получен, определяется проект",
   closed_question_pending:"вопрос завершён, ждёт итог финансового разбора",
   question_mismatch:"решение и вопрос не совпадают", question_unavailable:"вопрос недоступен во Входящих"};
 const counts = (names, values) => Object.entries(values || {}).map(([k, n]) => `${names[k] || k}: ${n}`).join(", ");

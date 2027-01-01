@@ -24,9 +24,11 @@ from vera_shared.db.models_money import EventMoneyRow as Money
 from vera_shared.inbox import business
 from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.clarification import answer_fields, is_answered
-from vera_shared.inbox.policy import verified_projects
+from vera_shared.inbox.policy import configured_project_keys, verified_choices
 from vera_shared.inbox.project_rules import inbox_project_key
+from vera_shared.inbox.routing import JIRA_ONLY
 from vera_shared.office.intake_common import office_room
+from vera_shared.projects.rules import BEER_AI
 from vera_shared.projects.source_identity import is_sepay_sender, is_veranda_mail
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
@@ -54,6 +56,48 @@ def terminal_question(question: dict, event_id: int) -> str | None:
 
 def without_financial_evidence(row: dict) -> bool:
     return not (row.get("tx_id") or row.get("money") or row.get("operation"))
+
+
+def answer_route_input(event: dict, question: dict, revision: str, candidates: list[str]) -> str:
+    """Fingerprint the exact, scoped evidence without persisting any answer or account text."""
+    return fingerprint(revision, event.get("source"), event.get("account"), question.get("room"),
+                       question.get("event_id"), question.get("status"), question.get("answered_at"),
+                       question.get("answered_by"), question.get("via_mcp"), question.get("answer"), candidates)
+
+
+def apply_answer_route(row: dict, event: dict, question: dict, before: dict, choice: Any,
+                       candidates: list[str], revision: str) -> str:
+    """Canonical binding first; an inferred route belongs only to this finance review input."""
+    if row["project"] is not None or terminal_question(question, row["event_id"]) != "answered":
+        return revision
+    route_input = answer_route_input(event, question, revision, candidates)
+    if choice is not None:
+        # A conflicting/protected verified source must not be overridden by an AI suggestion.
+        if choice.reason == "verified" and choice.project in candidates:
+            row["project"] = choice.project
+            return fingerprint(revision, route_input, choice.project, choice.evidence)
+        return revision
+    if not candidates:
+        return revision
+    if before.get("decision") not in (None, "clarify") and before.get("revision") == revision:
+        return revision  # do not open an already completed finance review of this input
+    previous_route = before.get("project_route") or {}
+    row["route_input"] = route_input
+    if previous_route.get("input") == route_input:
+        selected = previous_route.get("project")
+        if selected in candidates:
+            row["project"] = selected
+            row["project_route"] = previous_route
+            return fingerprint(revision, route_input, selected)
+        # A stored null route is a genuine unresolved selection, not a money verdict.
+        if selected is None:
+            row["project_route"] = previous_route
+            return revision
+    row["route_pending"] = True
+    row["route_candidates"] = candidates
+    row["route_answer_kind"] = ("agent" if event.get("answer_agent") or question.get("via_mcp")
+                                else "owner" if question.get("answered_by") == "owner" else "unknown")
+    return revision
 
 
 def in_queue() -> ColumnElement[bool]:
@@ -107,10 +151,16 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool, *,
     questions = dict((await db.execute(select(Doc.id, Doc.body).where(
         Doc.kind == QUESTION, Doc.id.in_([str(k) for k in keys])))).all())
     answers = {key: body.get("answered_at") for key, body in questions.items()}
-    choices = await verified_projects(events, db)
+    trusted = await verified_choices(events, db)
+    choices = {ident: choice for ident, choice in trusted.items() if choice.reason == "verified"}
     for event in events:
         event.update(answer_fields(questions.get(str(event["id"]), {})))
     kept = await business.confirmed(db, events, choices)
+    needs_route = any(row["project"] is None
+                      and terminal_question(questions.get(str(row["event_id"]), {}), row["event_id"]) == "answered"
+                      for row in batch)
+    candidates = (sorted((await configured_project_keys(db)) - JIRA_ONLY - {BEER_AI, "unknown", "none", "unclassified"})
+                  if needs_route else [])
     facts: dict[int, list[dict]] = {}
     for money in (await db.execute(select(Money.event_id, Money.amount, Money.currency, Money.origin,
                                           Money.occurred_at).where(Money.event_id.in_(keys))
@@ -133,6 +183,8 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool, *,
         key = str(row["event_id"])
         revision = fingerprint(row, answers.get(key))
         question = questions.get(key, {})
+        revision = apply_answer_route(row, media[row["event_id"]], question, before,
+                                      trusted.get(row["event_id"]), candidates, revision)
         # Read-side state only: never persist the question or its answer in the finance review.
         row["terminal_question"] = terminal_question(question, row["event_id"])
         if row["terminal_question"] == "answered" and isinstance(question.get("question"), str):
@@ -187,6 +239,8 @@ def _progress_bucket(item: dict, review: dict, visible: dict[str, str]) -> str:
     question = item.get("progress_question", {})
     if not current:
         return "changed"
+    if item.get("route_pending"):
+        return "project_route_pending"
     if item.get("terminal_question"):
         # A completed inbox question is NOT a completed finance decision. The
         # cadence settles old no-evidence reviews; genuine unresolved facts stay visible.
