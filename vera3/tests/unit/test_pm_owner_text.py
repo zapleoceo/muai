@@ -20,7 +20,11 @@ from test_pm_blocks import (  # noqa: F401 — the fixture
 )
 from test_pm_server_role import _finish, _run
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskQuestionRow
+from vera_shared.db.models_room import (
+    RoomTaskEventRow,
+    RoomTaskQuestionRow,
+    RoomTaskRow,
+)
 from vera_shared.office import owner_text
 from vera_shared.room.messages import add_message
 from vera_shared.timeutil import utc_naive_now
@@ -119,8 +123,12 @@ async def _closed():
         return await db.scalar(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "question_closed"))
 
 
-async def test_pm_takes_a_settled_question_back(sqlite_db, engine):  # noqa: F811
+@pytest.mark.parametrize("personal", [False, True])
+async def test_pm_takes_a_settled_question_back(sqlite_db, engine, personal):  # noqa: F811
     qid = await _asked(engine, WIKI)
+    async with get_session() as db:
+        task = await db.get(RoomTaskRow, ("main", "t"))
+        task.personal = personal
     await pm_withdraw.intake()
     assert not _of(engine, pm_withdraw.WITHDRAW)  # nothing new on the card
     await _said("Wiki включена, каталог отвечает.", agent="owner")

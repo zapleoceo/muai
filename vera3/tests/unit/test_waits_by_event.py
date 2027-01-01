@@ -70,12 +70,13 @@ async def returns() -> int:
         return sum((data or {}).get("action") == "pm_requeue" for data in found)
 
 
-@pytest.mark.parametrize("project", ["muai", "Vera"])
+@pytest.mark.parametrize("project,personal", [("muai", False), ("Vera", False), ("muai", True)])
 @pytest.mark.parametrize("reason", [f"depends_on={DEP}", f"depends_on={DEP}, потом соберу отчёт"])
-async def test_finished_card_ends_the_wait_once(sqlite_db, project, reason):
+async def test_finished_card_ends_the_wait_once(sqlite_db, project, personal, reason):
     await held(DEP)
     await held(CARD, project, depends_on=[DEP])
     await wait(reason)
+    await change(CARD, personal=personal)
     await later()
     assert (await card()).waiting_until  # рано: зависимость ещё в работе
     await finish()
@@ -147,7 +148,7 @@ async def test_every_marked_card_has_to_be_done(sqlite_db):
     assert (await card()).status == "open" and await returns() == 1
 
 
-@pytest.mark.parametrize("case", ["other_reason", "finished_before", "cancelled", "personal", "work", "jira",
+@pytest.mark.parametrize("case", ["other_reason", "finished_before", "cancelled", "work", "jira",
                                   "pause", "owner_pause", "snooze", "question", "agent_question", "review", "other_open",
                                   "other_lease", "other_text"])
 async def test_nothing_else_ends_the_wait(sqlite_db, case):
@@ -163,7 +164,7 @@ async def test_nothing_else_ends_the_wait(sqlite_db, case):
         await change(DEP, status="cancelled")
     elif case != "finished_before":
         await finish()
-    fields = {"personal": {"personal": True}, "work": {"project": "itstep"}, "pause": {"priority": 3},
+    fields = {"work": {"project": "itstep"}, "pause": {"priority": 3},
               "jira": {"refs": [{"kind": "jira", "ref": "X-1"}]},
               "other_open": {"depends_on": [DEP, OLD]}, "other_lease": {"fencing_token": 2},
               "other_text": {"waiting_reason": f"depends_on={DEP}, доступ"}, "agent_question": {"status": "in_progress"}}
