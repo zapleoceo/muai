@@ -1,9 +1,9 @@
-"""Explicit owner-only no-reply action: no dispatch, no outgoing reply and no change to the source."""
+"""Explicit no-reply action: no dispatch, no outgoing reply and no change to the source."""
 import pytest
 from console_kit import client, console_app
 from dashboard.console.inbox import reply_resolution
 from dashboard.console.studio_team import state as st
-from sqlalchemy import select
+from sqlalchemy import select, text
 from test_inbox_dispatch import add
 from test_inbox_undecided import card, message
 from vera_shared.db.models import EventRow
@@ -12,7 +12,7 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox import jobs
 from vera_shared.inbox.clarification import request_clarification
-from vera_shared.pult_bridge import VIA_MCP
+from vera_shared.pult_bridge import ACTOR, VIA_MCP
 
 pytestmark = pytest.mark.asyncio
 PATH = "/console/api/inbox"
@@ -83,7 +83,7 @@ async def test_dismiss_rechecks_locks_and_refuses_stale_or_protected_input(sqlit
     assert (await st.find(repo.RECEIPT, "1"))["dispatcher_reaction"] == "reply_needed"
 
 
-async def test_dismiss_is_console_only_and_version_is_required(sqlite_db):
+async def test_dismiss_requires_authenticated_actor_origin_and_version(sqlite_db):
     await add(sqlite_db, *message(1, "reply_needed"))
     async with client(console_app()) as api:
         revision = await _version(api)
@@ -93,14 +93,21 @@ async def test_dismiss_is_console_only_and_version_is_required(sqlite_db):
         token = VIA_MCP.set(True)
         try:
             page = (await api.get(PATH, params={"decision": "undecided"})).json()
-            assert not any(row.get("reply_revision") for row in page["items"])
+            assert page["items"][0]["reply_revision"] == revision
             assert (await api.post(f"{PATH}/1/dismiss-reply", json={"revision": revision})).status_code == 403
+            caller = ACTOR.set("dot")
+            try:
+                result = await api.post(f"{PATH}/1/dismiss-reply", json={"revision": revision, "actor": "owner"})
+                assert result.json() == {"dismissed": True}
+            finally:
+                ACTOR.reset(caller)
         finally:
             VIA_MCP.reset(token)
     async with client(console_app(), signed_in=False) as api:
         result = await api.post(f"{PATH}/1/dismiss-reply", json={"revision": revision})
         assert result.status_code in (401, 403)
-    assert (await st.find(repo.RECEIPT, "1"))["dispatcher_reaction"] == "reply_needed"
+    receipt = await st.find(repo.RECEIPT, "1")
+    assert receipt["reply_dismissal"]["by"] == "dot" and not receipt.get("owner_resolved")
 
 
 @pytest.mark.parametrize("fields", [
@@ -111,3 +118,32 @@ async def test_protected_receipt_never_offers_revision(fields):
     body = {"decision": "memory", "dispatcher_reaction": "reply_needed"}
     assert reply_resolution.revision(body) is not None
     assert reply_resolution.revision({**body, **fields}) is None
+
+
+async def test_agent_dismissal_updates_waiting_list_and_count_together(sqlite_db):
+    await add(sqlite_db, *message(1, "reply_needed"), *message(2, "needs_owner"))
+    async with sqlite_db() as db:
+        # SQLite fixtures omit migration 091. Model its receipt projection for this HTTP test.
+        await db.execute(text("""
+            CREATE TRIGGER mirror_reply AFTER UPDATE OF body ON console_studio_items
+            WHEN NEW.kind = 'inbox_receipt'
+            BEGIN
+                UPDATE inbox_items SET kv_receipt = NEW.body
+                WHERE source_kind = 'event' AND source_ref = NEW.id;
+            END
+        """))
+    async with client(console_app()) as api:
+        async def waiting():
+            page = (await api.get(PATH, params={"waiting": True, "cards": False})).json()
+            return {item["event_number"] for item in page["items"]}, page["counts"]["waiting_decision"]
+
+        assert await waiting() == ({"1", "2"}, 2)
+        revision = await _version(api)
+        marker, caller = VIA_MCP.set(True), ACTOR.set("dot")
+        try:
+            result = await api.post(f"{PATH}/1/dismiss-reply", json={"revision": revision})
+            assert result.json() == {"dismissed": True}
+        finally:
+            ACTOR.reset(caller)
+            VIA_MCP.reset(marker)
+        assert await waiting() == ({"2"}, 1)

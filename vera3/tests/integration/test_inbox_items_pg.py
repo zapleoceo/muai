@@ -13,6 +13,7 @@ from vera_shared.db.engine import close_engine, init_engine
 from vera_shared.inbox import attempts as inbox_attempts
 from vera_shared.inbox import parity as inbox_parity
 from vera_shared.ingest import insert_events
+from vera_shared.pult_bridge import ACTOR, VIA_MCP
 from vera_shared.timeutil import utc_naive_now
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "infra/migrations"
@@ -128,15 +129,22 @@ async def test_migration_mirror_and_parity(pg_schema_reset, monkeypatch):
         before = await feed.inbox("", "undecided", "", "")
         entry = next(item for item in before["items"] if item["id"] == str(e5))
         assert entry["waits"] and entry["reply_revision"]
-        assert await reply_resolution.dismiss(e5, entry["reply_revision"]) == {"dismissed": True}
+        marker, caller = VIA_MCP.set(True), ACTOR.set("dot")
+        try:
+            assert await reply_resolution.dismiss(e5, entry["reply_revision"]) == {"dismissed": True}
+        finally:
+            ACTOR.reset(caller)
+            VIA_MCP.reset(marker)
         receipt = await st.find("inbox_receipt", str(e5))
-        assert receipt["dispatcher_reaction"] == "no_action" and receipt["owner_resolved"]
+        assert receipt["dispatcher_reaction"] == "no_action" and receipt["reply_dismissal"]["by"] == "dot"
         assert await conn.fetchval("SELECT reaction FROM inbox_items WHERE source_ref=$1", str(e5)) == "no_action"
         for mode in ("kv", "tables"):
             monkeypatch.setenv("INBOX_STORE", mode)
             after = await feed.inbox("", "undecided", "", "")
             assert str(e5) not in {item["id"] for item in after["items"]}
             assert after["counts"]["undecided"] == before["counts"]["undecided"] - 1
+            waiting = await feed.inbox("", "", "", "", waiting=True)
+            assert str(e5) not in {item["id"] for item in waiting["items"]}
             history = await feed.inbox("", "history", "", "")
             assert next(item for item in history["items"] if item["id"] == str(e5))["mark"]["reaction"] == "no_action"
     finally:
