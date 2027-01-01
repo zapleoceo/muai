@@ -209,6 +209,7 @@ async def test_visual_journal_shows_blocked_completed_and_unrecorded_cards(serve
         await expect(widget.locator(".gantt-lane", has_text="№292").locator('[data-state="work"]')).to_have_text("Завершена")
         await expect(widget.locator(".gantt-lane", has_text="№293").get_by_text("Нет отметок за период")).to_be_visible()
         assert await stuck.locator(".gantt-now").count() == 1
+        await browser.scroll_to(page, ".desk-gantt")  # подсказка закрывается, если строка уехала из-под курсора
         marker = stuck.locator(".gantt-bar")
         if width == 375:
             await marker.tap()
