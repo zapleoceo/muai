@@ -24,7 +24,7 @@ from vera_shared.db.models_money import EventMoneyRow as Money
 from vera_shared.inbox import business
 from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.clarification import answer_fields, is_answered
-from vera_shared.inbox.policy import configured_project_keys, verified_choices
+from vera_shared.inbox.policy import Policy, configured_project_keys, load_policy, verified_choices
 from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.inbox.routing import JIRA_ONLY
 from vera_shared.office.intake_common import office_room
@@ -66,7 +66,7 @@ def answer_route_input(event: dict, question: dict, revision: str, candidates: l
 
 
 def apply_answer_route(row: dict, event: dict, question: dict, before: dict, choice: Any,
-                       candidates: list[str], revision: str) -> str:
+                       candidates: list[str], revision: str, denied_policies: dict[str, Policy] | None = None) -> str:
     """Canonical binding first; an inferred route belongs only to this finance review input."""
     if row["project"] is not None or terminal_question(question, row["event_id"]) != "answered":
         return revision
@@ -91,6 +91,16 @@ def apply_answer_route(row: dict, event: dict, question: dict, before: dict, cho
             return fingerprint(revision, route_input, selected)
         # A stored null route is a genuine unresolved selection, not a money verdict.
         if selected is None:
+            denied = previous_route.get("denied_project")
+            policy = (denied_policies or {}).get(denied)
+            if (denied in candidates and policy and policy.allowed and policy.project == denied
+                    and policy.agent == "finance" and policy.receipt != previous_route.get("denied_policy")):
+                # Existing answer-based selection is still current. A newly valid
+                # policy needs only the ordinary finance review, not a second AI route.
+                row["project"] = denied
+                row["project_route"] = {k: v for k, v in previous_route.items() if k not in ("denied_project", "denied_policy")}
+                row["project_route"]["project"] = denied
+                return fingerprint(revision, route_input, denied)
             row["project_route"] = previous_route
             return revision
     row["route_pending"] = True
@@ -167,6 +177,11 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool, *,
                                    .order_by(Money.id))).mappings():
         facts.setdefault(money["event_id"], []).append(dict(money))
     saved = await decisions(db, batch)
+    # Policy denial is rare. Recheck each distinct denied candidate at most
+    # once in this page, not the entire project catalogue for every event.
+    denied = {route["denied_project"] for old in saved.values()
+              if (route := old.get("project_route") or {}).get("denied_project") in candidates}
+    denied_policies = {key: await load_policy(key, "finance", db) for key in sorted(denied)}
     media = {event["id"]: event for event in events}
     for row in batch:
         before = saved.get(row["event_id"], {})
@@ -184,7 +199,7 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool, *,
         revision = fingerprint(row, answers.get(key))
         question = questions.get(key, {})
         revision = apply_answer_route(row, media[row["event_id"]], question, before,
-                                      trusted.get(row["event_id"]), candidates, revision)
+                                      trusted.get(row["event_id"]), candidates, revision, denied_policies)
         # Read-side state only: never persist the question or its answer in the finance review.
         row["terminal_question"] = terminal_question(question, row["event_id"])
         if row["terminal_question"] == "answered" and isinstance(question.get("question"), str):

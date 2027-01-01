@@ -820,3 +820,98 @@ async def test_answered_unplaced_finance_uses_one_scoped_route_then_actual_polic
     fresh = await event_review.handover(81)
     assert fresh.row["project"] == "family" and fresh.policy.allowed and not fresh.routing
     assert await _review() == ((0, 0), {81})
+
+
+
+async def test_denied_selected_project_resumes_only_after_changed_valid_policy(sqlite_db, monkeypatch, broker):
+    from vera_shared.inbox.clarification import answer_clarification
+    from vera_shared.inbox.policy import EVENT_KIND, Policy, load_policy
+    from vera_shared.pult_bridge import VIA_MCP
+
+    await _seed(sqlite_db, project="other", money=False)
+    assert await _review() == ((1, 0), set())
+    token = VIA_MCP.set(True)
+    try:
+        async with sqlite_db() as db:
+            assert await answer_clarification(db, 81, "Это личное", by="dot")
+    finally:
+        VIA_MCP.reset(token)
+    version = ""
+
+    async def selected_policy(project, role, session=None, **kwargs):
+        if project == "personal" and role == "finance":
+            return Policy(project, role, version, "fixture agent rules")
+        return await load_policy(project, role, session, **kwargs)
+
+    monkeypatch.setattr(event_review, "load_policy", selected_policy)
+    monkeypatch.setattr(event_queue, "load_policy", selected_policy)
+    broker.replies = ['{"project":"personal"}', '{"decision":"exclude","reason":"Нет факта оплаты"}', INCLUDE]
+    assert await _review() == ((0, 0), {81})
+    await _tick(2)
+    route = (await _body(sqlite_db))["project_route"]
+    assert route["project"] is None and route["denied_project"] == "personal"
+    assert (await event_queue.progress())["left_reasons"] == {"question_unavailable": 1}
+    assert await _review() == ((0, 0), set()) and len(broker.posts) == 1
+
+    version = "fixture policy v1"
+    now = await event_review.handover(81)
+    assert now.row["project"] == "personal" and now.policy.allowed and not now.routing
+    assert await _review() == ((0, 0), {81})
+    await _tick(2)
+    result = await _body(sqlite_db)
+    assert result["decision"] == "exclude" and result["project_route"]["project"] == "personal"
+    assert "denied_policy" not in result["project_route"] and len(broker.posts) == 2
+    assert "fixture policy v1" in str(broker.posts[-1])
+
+    # A changed policy re-reviews the finance outcome, not the already selected project.
+    version = "fixture policy v2"
+    assert await _review() == ((0, 0), {81})
+    await _tick(2)
+    assert len(broker.posts) == 3 and "fixture policy v2" in str(broker.posts[-1])
+    assert (await _body(sqlite_db))["decision"] == "include"
+    assert await _review() == ((0, 0), set())
+    assert await _body(sqlite_db, EVENT_KIND) is None
+    assert await sql(sqlite_db, "SELECT count(*) FROM fin_tx_links") == [(0,)]
+
+
+async def test_inferred_veranda_receipt_remains_actual_finance_review_not_verified_report(sqlite_db, monkeypatch, broker):
+    from dashboard.console.financier import event_outcome
+    from vera_shared.inbox.clarification import answer_clarification
+    from vera_shared.inbox.policy import EVENT_KIND
+    from vera_shared.pult_bridge import VIA_MCP
+
+    await _seed(sqlite_db, project="other", money=True)
+    assert await _review() == ((1, 0), set())
+    token = VIA_MCP.set(True)
+    try:
+        async with sqlite_db() as db:
+            assert await answer_clarification(db, 81, "Чек проекта Веранда, личная оплата не подтверждена", by="dot")
+    finally:
+        VIA_MCP.reset(token)
+    original = await _body(sqlite_db, "inbox_clarification")
+    broker.replies = ['{"project":"veranda"}', '{"decision":"clarify","reason":"Нет подтверждения личной оплаты"}']
+    assert await _review() == ((0, 0), {81})
+    await _tick(2)
+    now = await event_review.handover(81)
+    assert now.row["project"] == "veranda" and now.policy.allowed and not now.row["business"]
+    assert now.row["money"] and now.row["tx_id"] is None
+    assert not now.row.get("operation")
+    staff, dropped = AsyncMock(side_effect=AssertionError("not a verified report")), AsyncMock(side_effect=AssertionError("no report closure"))
+    monkeypatch.setattr(event_outcome, "staff_report", staff)
+    monkeypatch.setattr(event_outcome, "dropped", dropped)
+    assert await _review() == ((0, 0), {81})
+    await _tick(2)
+    assert len(broker.posts) == 2 and "project instruction" in str(broker.posts[-1])
+    assert "50" in str(broker.posts[-1])
+    result = await _body(sqlite_db)
+    assert result["decision"] == "clarify" and result["waiting"] is False
+    assert result["policy"]["project"] == "veranda" and result["closed_question_reviewed"]
+    assert not result.get("operation")
+    assert (await event_queue.progress())["left_reasons"] == {"question_unavailable": 1}
+    assert await _review() == ((0, 0), set())
+    staff.assert_not_awaited()
+    dropped.assert_not_awaited()
+    assert await _body(sqlite_db, "inbox_clarification") == original
+    assert await _body(sqlite_db, EVENT_KIND) is None
+    assert await sql(sqlite_db, "SELECT count(*) FROM fin_tx_links") == [(0,)]
+    assert await sql(sqlite_db, "SELECT count(*) FROM fin_transactions") == [(0,)]

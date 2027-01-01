@@ -100,13 +100,15 @@ async def save_project(now: Handover, selected: str | None) -> bool:
         current = found[0]
         if selected not in current["route_candidates"]:
             selected = None
+        denied = {}
         if selected is not None:
             policy = await load_policy(selected, "finance", db)
             if not policy.allowed or policy.project != selected or policy.agent != "finance":
+                denied = {"denied_project": selected, "denied_policy": policy.receipt}
                 selected = None
         body = {**previous, "revision": current["revision"], "policy": now.policy.receipt,
                 "at": utc_naive_now().isoformat(), "project_route": {"input": current["route_input"],
-                "project": selected, "source": "completed_answer", "answer_kind": current["route_answer_kind"]}}
+                "project": selected, "source": "completed_answer", "answer_kind": current["route_answer_kind"], **denied}}
         if selected is None:
             body.update(decision="clarify", reason="По полученному ответу не удалось однозначно определить проект",
                         waiting=False, closed_question_reviewed=True)
