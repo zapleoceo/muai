@@ -24,7 +24,12 @@ from vera_shared.db.models_money import EventMoneyRow as Money
 from vera_shared.inbox import business
 from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.clarification import answer_fields, is_answered
-from vera_shared.inbox.policy import Policy, configured_project_keys, load_policy, verified_choices
+from vera_shared.inbox.policy import (
+    Policy,
+    configured_project_keys,
+    load_policy,
+    verified_choices,
+)
 from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.inbox.routing import JIRA_ONLY
 from vera_shared.office.intake_common import office_room
