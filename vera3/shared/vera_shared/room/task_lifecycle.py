@@ -31,7 +31,7 @@ from vera_shared.room.transitions import (
     move,
     return_to_queue,
 )
-from vera_shared.room.wait_link import awaited_ci
+from vera_shared.room.wait_link import awaited_ci, has_mark
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -111,8 +111,15 @@ async def release_held(s: AsyncSession, row: RoomTaskRow, *, status: str, note: 
     drop_lease(row, (*LEASE, *HANDOFF))
     if status != OPEN:
         move(row, status, by=By.RELEASE)
-    if (status != "open" or not keep_wait or not row.waiting_until or row.waiting_until <= now
-            or capacity_wait):
+    manual_block = (status == "blocked" and keep_wait and row.waiting_until and row.waiting_reason
+                    and not row.auto_pickup
+                    and not row.waiting_decision_owner and not state.active and review is None
+                    and not row.depends_on and not has_mark(row.waiting_reason)
+                    and not await awaited_ci(s, row))
+    if manual_block:
+        delivery["manual_wait"] = True
+    elif (status != "open" or not keep_wait or not row.waiting_until or row.waiting_until <= now
+          or capacity_wait):
         clear_holder_wait(row)
         if capacity_wait:
             await record_event(s, room=room, task_id=task_id, kind="wait_resolved", agent=agent, at=now,
