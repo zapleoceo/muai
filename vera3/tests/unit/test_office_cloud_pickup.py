@@ -282,14 +282,8 @@ async def test_cloud_first_fills_its_slots_and_holds_the_cards_from_the_server(s
     assert fire.await_count == 2
 
 
-async def test_cloud_first_returns_a_refused_card_and_leaves_complex_ones(sqlite_db, monkeypatch, fire):
+async def test_cloud_first_returns_a_refused_card(sqlite_db, monkeypatch, fire):
     monkeypatch.setenv("OFFICE_CLOUD_SLOTS", "3")
-    await ready(sqlite_db, "complex")
-    async with sqlite_db() as s:
-        pm = await s.get(Item, ("office_pm", "complex"))
-        pm.body = {**pm.body, "models": ["astra", "opus"]}
-    await cloud_pickup.pickup_pass()
-    fire.assert_not_awaited()
     fire.return_value = Reply(429)
     await ready(sqlite_db, "one")
     await ready(sqlite_db, "two")
@@ -298,3 +292,18 @@ async def test_cloud_first_returns_a_refused_card_and_leaves_complex_ones(sqlite
     assert fire.await_count == 1
     async with sqlite_db() as s:
         assert not await cloud_first(s, await s.get(Task, ("main", "one")), utc_naive_now())
+
+
+@pytest.mark.parametrize(("launchers", "models", "chosen"), [
+    (["Claude Sonnet", "Claude Opus"], ["astra", "opus"], "Claude Opus"),
+    (["Claude Opus", "Claude Sonnet"], ["sonnet", "sol"], "Claude Sonnet"),
+    (["Claude Opus"], ["sonnet", "sol"], "Claude Opus"),
+    (["Claude Sonnet"], ["astra", "opus"], None),
+    (["Claude"], ["astra", "opus"], "Claude"),
+])
+async def test_card_goes_to_the_launch_with_the_model_the_pm_named(sqlite_db, launchers, models, chosen):
+    await ready(sqlite_db, "card")
+    async with sqlite_db() as s:
+        pm = await s.get(Item, ("office_pm", "card"))
+        pm.body = {**pm.body, "models": models}
+    assert await repo.reserve("main", "card", launchers) == chosen
