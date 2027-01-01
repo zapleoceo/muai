@@ -44,7 +44,8 @@ from vera_shared.office.executors.broker_return_offers import without_brokers
 from vera_shared.office.executors.broker_return_state import AUTHOR_FIRST
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.files_in_work import in_work
-from vera_shared.room import qa_submit, questions, task_lifecycle
+from vera_shared.room import qa_submit, questions, task_lifecycle, task_take
+from vera_shared.room.free_cards import free_cards
 from vera_shared.room.source_kind import AGENT, HUMAN
 from vera_shared.room.task_errors import StaleLease, TaskBusy
 from vera_shared.room.task_events import record_event
@@ -978,6 +979,77 @@ async def test_draft_with_an_open_owner_question_waits_for_the_answer(sqlite_db,
     await _ticks(hub, 2)
     card = await _card(sqlite_db)
     assert (card.lease_holder, card.fencing_token) == ("claude", 1) and await _messages(sqlite_db) == []
+
+
+async def _ask(db, by: str = "pm") -> int:
+    async with db() as s:
+        s.add(asked := RoomTaskQuestionRow(room="main", task_id="t1", asked_by=by, question="Где?", status="open"))
+        await s.commit()
+    return asked.qid
+
+
+async def _question_status(db, qid: int) -> str:
+    async with db() as s:
+        return (await s.get(RoomTaskQuestionRow, qid)).status
+
+
+@pytest.mark.parametrize("asker", ["pm", "claude"])
+@pytest.mark.parametrize("body", ["", "Не закрывать: вход в облако"])
+async def test_deployed_release_lets_the_card_go_with_its_question_open(sqlite_db, quick, body, asker) -> None:
+    quick.pr["body"] = body
+    await _waits_for_deploy(sqlite_db, quick)
+    qid = await _ask(sqlite_db, asker)
+    await _ticks(quick, 2)
+    card = await _card(sqlite_db)
+    assert card.lease_holder == NAME and "deployed" not in await _steps(sqlite_db)
+
+    quick.deploy("success")
+    await _ticks(quick, 3)
+    card = await _card(sqlite_db)
+    assert (card.status, card.lease_holder, card.lease_until) == ("blocked", None, None)
+    assert "выкладка подтверждена" in card.note and (body or words.ASKED).rpartition(": ")[2] in card.note
+    assert (await _steps(sqlite_db)).count("deployed") == 1
+    assert await _question_status(sqlite_db, qid) == "open"
+    assert await free_cards("main") == set()
+    with pytest.raises(RuntimeError):
+        await task_take.claim(room="main", task_id="t1", agent="claude", lease_seconds=900)
+    assert (await _card(sqlite_db)).status == "blocked"
+
+    await questions.answer(room="main", task_id="t1", qid=qid, text="Слева")
+    assert await _question_status(sqlite_db, qid) == "answered"
+
+
+async def test_dropped_pr_and_an_open_question_do_not_keep_the_deployed_card(sqlite_db, quick, monkeypatch) -> None:
+    deploy = await _waits_for_deploy(sqlite_db, quick)
+    second = await _next_pr(quick)
+    deploy.update(status="completed", conclusion="cancelled")
+    monkeypatch.setattr(flow, "STARTS", timedelta(0))
+    await quick.tick()
+    second.update(status="completed", conclusion="success")
+    await quick.tick()
+    assert quick.calls == ["merge", "merge undo"]
+    qid = await _ask(sqlite_db)
+    quick.deploy("success")
+    await _ticks(quick, 2)
+    card = await _card(sqlite_db)
+    assert (card.status, card.lease_holder) == ("blocked", None)
+    assert card.note.startswith(words.RETURN) and words.ASKED in card.note
+    assert await _question_status(sqlite_db, qid) == "open"
+
+
+@pytest.mark.parametrize("hold", ["owner", "holder", "handoff"])
+async def test_a_pause_or_a_handoff_still_keeps_a_deployed_card_with_a_question(sqlite_db, quick, hold) -> None:
+    await _waits_for_deploy(sqlite_db, quick)
+    await _ask(sqlite_db)
+    if hold == "handoff":
+        async with sqlite_db() as s:
+            await s.execute(update(RoomTaskRow).values(pending_handoff_to="dot"))
+            await s.commit()
+    else:
+        await _record(sqlite_db, "paused", agent=hold, data={"by": hold})
+    quick.deploy("success")
+    await _ticks(quick, 2)
+    assert (await _card(sqlite_db)).lease_holder == NAME and "deployed" not in await _steps(sqlite_db)
 
 
 async def test_same_sha_submitted_again_after_a_return_is_a_new_hand_in(sqlite_db, hub) -> None:
