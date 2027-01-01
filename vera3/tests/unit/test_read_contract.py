@@ -158,6 +158,9 @@ async def test_a_list_holds_nothing_personal(sqlite_db, name, actor, session):
         if name == "hello":  # its own cards are those of the instance it resumes
             arguments = {**arguments, "resume": joined["instance"]}
         ok, text = await _answer(_tools(server.build_room_mcp())[name], joined, actor, **arguments)
+        if name in NEXT:  # the mark does not limit a lease (owner, 01.01.2027): the taker gets the first card of the queue
+            assert ok and any(key in text for key in world.HIDDEN), text
+            continue
         assert not _leaks(text), text
         assert ok and ordinary in text, text
 

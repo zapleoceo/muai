@@ -34,7 +34,7 @@ def hub_challenge() -> str:
     return f'Bearer resource_metadata="{HUB_METADATA_URL}", scope="{" ".join(HUB_SCOPES)}"'
 
 
-async def agent_by_grant(token: str) -> HubAgentRow | None:
+async def grant_identity(token: str) -> tuple[HubAgentRow, str | None] | None:
     """Включённый агент хаба по живому OAuth-гранту ресурса хаба, иначе None."""
     async with get_session() as session:
         row = await session.get(RoomOAuthGrant, grant_hash(token))
@@ -45,4 +45,10 @@ async def agent_by_grant(token: str) -> HubAgentRow | None:
             return None
         found = await session.execute(select(HubAgentRow).where(
             HubAgentRow.name == row.actor, HubAgentRow.enabled.is_(True)))
-        return found.scalar_one_or_none()
+        agent = found.scalar_one_or_none()
+        return (agent, row.family_id) if agent is not None else None
+
+
+async def agent_by_grant(token: str) -> HubAgentRow | None:
+    identity = await grant_identity(token)
+    return identity[0] if identity else None

@@ -187,7 +187,8 @@ def _seated(service: str, headers: list[tuple[bytes, bytes]], scope: Scope) -> s
     """The client name of a call. The dedicated agent of the hub is the keeper of one session: in the room,
     the memory and the Pult it works as that account, and the scope carries the session it keeps."""
     name = delegated_client(service, headers)
-    seat = seat_of(service, name)
+    family = next((v.decode("latin-1") for k, v in headers if k.lower() == b"x-vera-studio-family"), None)
+    seat = seat_of(service, name, family)
     if seat is None:
         return name
     scope[ROOT_SEAT_SCOPE_KEY] = seat.session

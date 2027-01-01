@@ -202,9 +202,12 @@ class HubRpc:
             return _ok(rid, _marked(hit, "hit", started))
         generation = self.cache.generation(up.id)
         try:
+            seat = {}
+            if agent.studio_family and project == "vera" and slug in {"room", "memory"}:
+                seat["studio_family"] = agent.studio_family
             result = await self.registry.call(up, "tools/call",
                                               {"name": tool, "arguments": arguments}, agent.name,
-                                              authorize=still_granted if needs_write(*parts) else None)
+                                              authorize=still_granted if needs_write(*parts) else None, **seat)
         except PermissionError:
             record_call(agent.name, "tools/call", "denied", _ms(started), **log)
             return error(rid, INVALID_PARAMS, f"unknown tool: {name[:160]}")
