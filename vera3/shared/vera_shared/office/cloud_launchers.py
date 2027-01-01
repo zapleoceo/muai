@@ -32,6 +32,10 @@ class Kind:
     session_field: str
     session: re.Pattern[str]
     link: str
+    text_field: str = "text"
+    key_header: tuple[str, str] = ("Authorization", "Bearer ")
+    """Заголовок ключа и то, что стоит перед ключом."""
+    timeout: float = 30
 
 
 KINDS = {
@@ -40,6 +44,13 @@ KINDS = {
         url=duet_wake.FIRE_URL.replace("{routine}", "{address}"), headers=duet_wake.FIRE_HEADERS,
         session_field="claude_code_session_id", session=re.compile(r"session_[A-Za-z0-9]{1,100}"),
         link="https://claude.ai/code/{session}"),
+    # Сессию запускает AIbroker; пока среда в нём не задана, он отвечает 503.
+    "codex": Kind(
+        title="Codex", agent="codex-cloud",
+        address=re.compile(r"(?:https://)?(aib\.zapleo\.com)(?:/v1/agent/cloud-launches)?/?"),
+        url="https://{address}/v1/agent/cloud-launches", headers={},
+        session_field="thread_id", session=re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}"),
+        link="{session}", text_field="card_id", key_header=("X-Project-Key", ""), timeout=50),
 }
 CLOUD_AGENTS = frozenset(kind.agent for kind in KINDS.values())
 
@@ -93,8 +104,9 @@ def _session(kind: Kind, response: httpx.Response) -> str | None:
 async def fire(launcher: Launcher, text: str) -> Reply:
     """Одна попытка: повтор без ключа идемпотентности создал бы вторую сессию."""
     kind = KINDS[launcher.kind]
-    async with httpx.AsyncClient(timeout=30) as http:
+    header, before = kind.key_header
+    async with httpx.AsyncClient(timeout=kind.timeout) as http:
         response = await http.post(
-            kind.url.format(address=launcher.address), json={"text": text},
-            headers={**kind.headers, "Authorization": f"Bearer {launcher.token}"})
+            kind.url.format(address=launcher.address), json={kind.text_field: text},
+            headers={**kind.headers, header: before + launcher.token})
     return Reply(response.status_code, _session(kind, response) if response.is_success else None)

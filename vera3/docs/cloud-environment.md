@@ -36,7 +36,7 @@
 |---|---|---|---|
 | Тот же скрипт установки | да, [Setup script](https://code.claude.com/docs/en/cloud-environments) | да, [Install script](https://learn.chatgpt.com/docs/environments/cloud-environments); среду собирает сам Codex, скрипт ему дают текстом | да, [Setup script](https://antigravity.google/docs/remote-agents/) проекта; права root документация не обещает |
 | Хаб и Офис по OAuth | да, [коннекторы аккаунта](https://code.claude.com/docs/en/cloud-environments) | через свой плагин с MCP; в облачной задаче не проверено | [свой MCP](https://antigravity.google/docs/mcp/) описан, для облака дан отдельный адрес возврата OAuth; не проверено |
-| Запуск с сервера по HTTP | да, [ключ на задачу](https://platform.claude.com/docs/en/api/claude-code/routines-fire) | не описан. Есть расписание и [события GitHub, Slack, Gmail](https://learn.chatgpt.com/docs/automations) | по подписке не описан, есть расписание. HTTP есть у [агента Gemini API](https://ai.google.dev/gemini-api/docs/antigravity-agent), но это отдельная оплата по расходу |
+| Запуск с сервера по HTTP | да, [ключ на задачу](https://platform.claude.com/docs/en/api/claude-code/routines-fire) | у поставщика не описан, вызов есть в AIbroker и [выключен](office-cloud-pickup.md#codex-выключен-по-умолчанию). Есть расписание и [события GitHub, Slack, Gmail](https://learn.chatgpt.com/docs/automations) | по подписке не описан, есть расписание. HTTP есть у [агента Gemini API](https://ai.google.dev/gemini-api/docs/antigravity-agent), но это отдельная оплата по расходу |
 
 Codex на подписке по-прежнему запускается на нашем сервере. Среды принадлежат аккаунту: общий доступ есть только
 в тарифах Team и Enterprise у Claude и Enterprise у Codex, поэтому в каждом аккаунте среда создаётся заново из тех же кусков.
@@ -44,7 +44,7 @@ Codex на подписке по-прежнему запускается на н
 ### Пути для пробного запуска
 
 - **Claude.** Для аккаунта с занятым OAuth-входом координатор согласует с владельцем хаба отдельный хост, обслуживающий только хаб. Сетевой секрет Claude привязан ко всему хосту. На общем домене с другими сервисами такой секрет не размещать. Владелец вводит токен роли разработчика в настройках сетевого секрета. В проектной конфигурации MCP указывают HTTP-адрес выделенного хаба без токена. До приёмки проверить доступность этой конфигурации именно в рутине и отсутствие личных подключений. [Правила передачи сетевых секретов Claude](https://code.claude.com/docs/en/cloud-environments#which-requests-get-the-secret)
-- **Codex.** Серверный CLI 0.171.0 поддерживает `codex cloud exec --env <ENV_ID> <задание>`. Для пробы нужны опубликованная среда с доступом к репозиторию карточки, вход разработчика в хаб и подтверждённый лимит подписки. [Настройка среды Codex](https://developers.openai.com/codex/cloud)
+- **Codex.** Запуск из очереди идёт через AIbroker: `codex exec --cloud --env <ENV_ID>`, CLI 0.180.0. Для пробы нужны опубликованная среда с доступом к репозиторию карточки, вход разработчика в хаб и подтверждённый лимит подписки. [Настройка среды Codex](https://developers.openai.com/codex/cloud)
 - **OpenCode.** Поставщик описывает запуск в GitHub Actions. До пробы нужны подтверждение доступных минут runner и покрытия выбранной модели Kimi, а также способ входа в хаб под ролью разработчика. Платный запуск требует отдельного решения Дмитрия. [Интеграция OpenCode с GitHub](https://opencode.ai/v1/docs/github/)
 
 ## Как добавить аккаунт

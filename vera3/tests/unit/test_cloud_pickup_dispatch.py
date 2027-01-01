@@ -1,6 +1,7 @@
 """Запуск: наружу уходит только номер карточки, повтора при неясном ответе нет."""
 from __future__ import annotations
 
+import json
 from functools import partial
 from unittest.mock import AsyncMock
 
@@ -12,6 +13,7 @@ from vera_shared.office.cloud_launchers import Launcher, Reply
 
 pytestmark = pytest.mark.asyncio
 CLAUDE = Launcher("Claude", "claude", "trig_TEST", "private-token")
+CODEX = Launcher("Codex Astra", "codex", "aib.zapleo.com", "private-token")
 URL = "https://api.anthropic.com/v1/claude_code/routines/trig_TEST/fire"
 
 
@@ -30,7 +32,7 @@ def office(monkeypatch):
 
 @pytest.mark.parametrize("reply,state,session", [
     (Reply(200, "session_01"), "accepted", "session_01"), (Reply(202), "accepted", None),
-    (Reply(401), "refused", None), (Reply(429), "refused", None),
+    (Reply(401), "refused", None), (Reply(429), "refused", None), (Reply(504), "unknown", None),
     (httpx.ReadTimeout("private"), "unknown", None),
 ])
 async def test_one_call_per_pass_with_only_card_id(office, reply, state, session):
@@ -72,3 +74,35 @@ async def test_session_number_comes_from_the_answer(monkeypatch, answer, session
     assert str(sent[0].url) == URL and len(sent) == 1
     assert sent[0].headers["authorization"] == "Bearer private-token" and b"card-42" in sent[0].content
     assert "private-token" not in repr(CLAUDE)
+
+
+@pytest.mark.parametrize(("status", "answer", "expected"), [
+    (200, {"thread_id": "0199f3a1-1111-7222-8333-444455556666"}, ("accepted", "0199f3a1-1111-7222-8333-444455556666")),
+    (200, {"thread_id": "a b"}, ("accepted", None)),
+    (409, {"detail": "codex_cloud_busy"}, ("refused", None)), (502, {"detail": "codex_cloud_failed"}, ("refused", None)),
+    (503, {"detail": "codex_cloud_off"}, ("refused", None)), (504, {"detail": "codex_cloud_timeout"}, ("unknown", None)),
+    (None, None, ("unknown", None)),
+])
+async def test_codex_is_launched_through_the_broker(monkeypatch, status, answer, expected):
+    sent: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if status is None:
+            raise httpx.ReadTimeout("private")
+        return httpx.Response(status, json=answer)
+
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)))
+    assert await cloud_pickup._fire(CODEX, "card-42") == expected
+    [request] = sent
+    assert str(request.url) == "https://aib.zapleo.com/v1/agent/cloud-launches"
+    assert request.headers["x-project-key"] == "private-token" and "authorization" not in request.headers
+    assert json.loads(request.content) == {"card_id": "card-42"}
+
+
+async def test_codex_address_is_only_the_broker():
+    address = cloud_launchers.KINDS["codex"].address
+    for good in ("aib.zapleo.com", "https://aib.zapleo.com/", "https://aib.zapleo.com/v1/agent/cloud-launches"):
+        assert address.fullmatch(good)[1] == "aib.zapleo.com"
+    for bad in ("http://aib.zapleo.com", "https://aib.zapleo.com.evil.example", "aibXzapleo.com", "https://evil.example/"):
+        assert address.fullmatch(bad) is None

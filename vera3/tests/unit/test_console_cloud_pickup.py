@@ -45,7 +45,7 @@ async def test_records_are_added_replaced_checked_and_removed(sqlite_db, monkeyp
     fire = AsyncMock(side_effect=[Reply(200), Reply(401)])
     monkeypatch.setattr(cloud_launchers, "fire", fire)
     async with client(console_app()) as c:
-        assert (await c.get(PATH)).json() == {"launchers": [], "kinds": {"claude": "Claude"}}
+        assert (await c.get(PATH)).json() == {"launchers": [], "kinds": {"claude": "Claude", "codex": "Codex"}}
         saved = await c.post(PATH, json=FORM)
         await c.post(PATH, json={**FORM, "name": "Claude 3"})
         again = await c.post(PATH, json={**FORM, "address": "trig_NEW"})
@@ -66,8 +66,9 @@ async def test_records_are_added_replaced_checked_and_removed(sqlite_db, monkeyp
 
 
 @pytest.mark.parametrize("change", [
-    {"token": {"private": "do-not-echo"}}, {"kind": "codex"}, {"kind": ["claude"]},
+    {"token": {"private": "do-not-echo"}}, {"kind": "codex"}, {"kind": "gemini"}, {"kind": ["claude"]},
     {"name": "<b>"}, {"name": ""}, {"address": "https://evil.example/fire"},
+    {"kind": "codex", "address": "https://evil.example/v1/agent/cloud-launches"},
 ])
 async def test_wrong_fields_are_refused_and_never_echoed(sqlite_db, change):
     async with client(console_app()) as c:

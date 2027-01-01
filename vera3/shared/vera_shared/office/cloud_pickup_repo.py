@@ -10,7 +10,8 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import cloud_quota
-from vera_shared.office.cloud_marks import CLOUD, FAILED, KIND, due_at, slots, taken
+from vera_shared.office.cloud_launchers import CLOUD_AGENTS
+from vera_shared.office.cloud_marks import FAILED, KIND, due_at, slots, taken
 from vera_shared.office.dispatch.offers_repo import can_receive_offer
 from vera_shared.office.dispatch.retry_repo import free_brokers
 from vera_shared.office.dispatcher_names import DISPATCHERS
@@ -23,6 +24,7 @@ from vera_shared.room.task_store import _locked
 from vera_shared.timeutil import utc_naive_now
 
 AUTHOR = "vera"
+CLOUD_OFFER = "claude-cloud"  # правила выдачи у всех облаков одни, подписка выбирается позже
 _ONE_LAUNCH = 0x636C6F7564  # замок «один запуск одновременно» на все процессы mcp
 WHY = {
     "reserved": "сервис перезапустился до ответа на вызов",
@@ -64,7 +66,7 @@ async def _waiting(s: AsyncSession, room: str) -> bool:
     if not limit or any(mark.body["state"] in FAILED for mark in waiting):
         return bool(waiting)
     working = await s.scalar(select(func.count()).select_from(Task).where(
-        Task.room == room, Task.lease_holder == CLOUD, Task.lease_until > now))
+        Task.room == room, Task.lease_holder.in_(CLOUD_AGENTS), Task.lease_until > now))
     return len(waiting) + (working or 0) >= limit
 
 
@@ -102,7 +104,7 @@ async def reserve(room: str, task_id: str, launchers: list[str]) -> str | None:
         if (not policy or policy.get("stage") not in (CHOOSING, ISSUED)
                 or not shown_estimate(policy)
                 or await broker_run_refusal(s, task)
-                or not await can_receive_offer(s, task, now, CLOUD)
+                or not await can_receive_offer(s, task, now, CLOUD_OFFER)
                 or await _server_takes(s, task, now)):
             return None
         # имя запуска называет его модель: «Claude Opus», «Claude Sonnet»
