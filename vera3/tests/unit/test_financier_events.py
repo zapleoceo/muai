@@ -263,3 +263,51 @@ async def test_card_counts_only_exact_visible_event_ids(sqlite_db, monkeypatch):
     assert await deps_io.inbox_count() == 1
     await sql(sqlite_db, "UPDATE events SET triage_status='hidden' WHERE id=81")
     assert await deps_io.inbox_count() == 0
+
+
+
+async def test_verified_owner_project_binding_is_used_without_route_model(sqlite_db, role):
+    from vera_shared.inbox.policy import EVENT_KIND
+
+    await _seed(sqlite_db, project="other", money=False)
+    assert await _review() == ((1, 0), set())
+    assert (await clarifications.answer(81, {"answer": "Личное"}))["accepted"]
+    assert (await _body(sqlite_db, EVENT_KIND))["project"] == "personal"
+    now = await event_review.handover(81)
+    assert now.row["project"] == "personal" and now.policy.allowed and not now.routing
+    assert await _review() == ((0, 0), {81})
+    assert len(await _handed()) == 1
+    assert await sql(sqlite_db, "SELECT project FROM events WHERE id=81") == [("other",)]
+
+
+@pytest.mark.parametrize("question,choice", [
+    ({"room": "other", "event_id": 81, "status": "answered", "answer": "personal"}, None),
+    ({"room": "main", "event_id": 82, "status": "answered", "answer": "personal"}, None),
+    ({"room": "main", "event_id": 81, "status": "open", "answer": "personal"}, None),
+])
+async def test_project_route_does_not_use_unscoped_or_incomplete_answer(question, choice):
+    row = {"event_id": 81, "project": None}
+    rev = event_queue.apply_answer_route(row, {}, question, {}, choice, ["personal"], "before")
+    assert rev == "before" and row == {"event_id": 81, "project": None}
+
+
+async def test_project_route_conflict_and_provenance_are_part_of_the_boundary():
+    from vera_shared.inbox.policy import ProjectChoice
+    from vera_shared.office.intake_common import office_room
+
+    question = {"room": office_room(), "event_id": 81, "status": "answered",
+                "answer": "Fixture answer", "answered_at": "2027-01-01", "answered_by": "dot", "via_mcp": True}
+    event = {"source": "telegram", "account": "fixture", "answer_agent": "dot"}
+    row = {"event_id": 81, "project": None}
+    candidates = ["personal", "veranda"]
+    conflict = ProjectChoice(None, "project_conflict", "?", ["chat:veranda", "inbox_project_answer"])
+    assert event_queue.apply_answer_route(row, event, question, {}, conflict, candidates, "rev") == "rev"
+    assert row == {"event_id": 81, "project": None}
+    assert event_queue.apply_answer_route(row, event, question, {"decision": "include", "revision": "rev"},
+                                          None, candidates, "rev") == "rev"
+    assert row == {"event_id": 81, "project": None}
+    key = event_queue.answer_route_input(event, question, "rev", candidates)
+    for changed in ({"answered_by": "owner"}, {"answer": "New answer"}, {"via_mcp": False}):
+        assert event_queue.answer_route_input(event, {**question, **changed}, "rev", candidates) != key
+    assert event_queue.answer_route_input({**event, "account": "different"}, question, "rev", candidates) != key
+    assert event_queue.answer_route_input(event, question, "rev", ["personal"]) != key
