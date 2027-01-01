@@ -119,17 +119,25 @@ async def room_post(
     settle, qid = None, pm_engine.question_of(reply_id)
     card = await agent_answer.card_of(_room(room), qid) if qid else None
     curator = private_recipient(me, sender)
-    if qid and status in (pm_engine.CONFIRMS, pm_engine.CLOSES) and (curator or me in pm_engine.PRIVATE_RECIPIENTS):
+    seat = {"session": sender or "", "instance": (instance or "").partition(SEPARATOR)[0]}
+
+    async def settle_question(db: AsyncSession) -> None:
+        await agent_answer.submit_in(db, _room(room), card, qid, body, me, seat)
+
+    if pm_engine.lead_of(reply_id):  # the lead of a computer answers as any agent, `submit_in` applies the limits
+        request = await messages.find_message(_room(room), reply_id)
+        if (card is None or task_id not in (None, card) or not sender or request is None
+                or (request["from"], request["to"]) != (pm_engine.PM, sender)):
+            raise ToolError(agent_answer.NOT_LEAD)
+        settle = settle_question if status == pm_engine.CLOSES else None
+    elif qid and status in (pm_engine.CONFIRMS, pm_engine.CLOSES) and (curator or me in pm_engine.PRIVATE_RECIPIENTS):
         if not curator:
             raise ToolError(agent_answer.UNVERIFIED)
         own = {pm_engine.request_id(qid, me), pm_engine.request_id(qid, me, repeat=True)}
         if card is None or task_id not in (None, card) or reply_id not in own or me not in pm_engine.PRIVATE_RECIPIENTS:
             raise ToolError(agent_answer.ANOTHER)
         if status == pm_engine.CLOSES:
-            seat = {"session": sender or "", "instance": (instance or "").partition(SEPARATOR)[0]}
-
-            async def settle(db: AsyncSession) -> None:
-                await agent_answer.submit_in(db, _room(room), card, qid, body, me, seat)
+            settle = settle_question
     task_id = card or task_id  # any reply to a request: the mark of the card hides the text of a personal one
     try:
         msg, deduped = await messages.post_message(
