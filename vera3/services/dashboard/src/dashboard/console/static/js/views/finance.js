@@ -150,7 +150,7 @@ export function financeView(root) {
   }
   onScreen(page,shown=>{if(shown) loadSources(s,act,s.generation);});
   act.recount=watchCounts(page,finance,s.month,counts=>countsChanged(s,act,counts));
-  feedState(finance).then(state=>{s.feedOn=state;if(state.enabled&&s.tab==="home"&&!s.editing&&s.data)draw();});
+  feedState(finance).then(state=>{s.feedOn=state;if(state.enabled&&s.tab==="home"&&!s.editing&&s.data)preserve(page,draw);});
   const ready=refresh();
   readShown(page,()=>refresh({keepInput:true}),{every:120_000,fresh:true});
   return {ready, refresh};
