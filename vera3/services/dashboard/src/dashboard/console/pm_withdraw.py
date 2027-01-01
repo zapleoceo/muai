@@ -15,7 +15,7 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.llm.prompt_json import unfenced
 from vera_shared.llm.redact_boundary import masked_json
-from vera_shared.office import delivered, personal_keepers, pm_engine
+from vera_shared.office import delivered, external_wait, personal_keepers, pm_engine
 from vera_shared.office.full_brief import whole_step
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_consent import owner_decides
@@ -148,6 +148,8 @@ async def _take_back(qid: int, reason: str, source: int | None, *,
             db, room=task.room, task_id=task.task_id, kind="question_closed", agent=pm_engine.PM, source_kind=SERVICE,
             fencing_token=task.fencing_token, text=f"Вопрос №{qid} отозван PM, причина: {reason} Это не ответ владельца и не его согласие.",
             data={"by": pm_engine.PM, "qid": qid, "reason": reason, "was": "open", "source": source})
+        if await external_wait.read_again(db, task, utc_naive_now(), source=source):
+            return  # the code is out: PM reads the message itself, no executor is called for it
         if not technical and not technical_route(question.question):
             await _return(db, task, qid, reason)
 
