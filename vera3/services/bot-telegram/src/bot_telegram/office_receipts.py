@@ -166,10 +166,19 @@ async def settle_unclear(now: datetime) -> None:
 
     A claim older than a day gets no repeat: nothing is sent long after the fact."""
     body = Item.body
+    cutoff = now - MAX_RESULT_AGE
+    unconfirmed = (
+        (Item.kind == KIND)
+        & (body["room"].as_string() == office_room())
+        & body["state"].as_string().in_(("sent", "unknown"))
+        & (body["claimed_at"].as_string() >= cutoff.isoformat())
+        & body["chat_message_id"].as_integer().is_(None)
+    )
     async with get_session() as db:
         rows = (await db.scalars(select(Item).where(Item.kind.in_((KIND, INBOX)), or_(
             body["state"].as_string() == "sending", body["delivery"].as_string() == "sending",
-            body[REPEAT_AT].as_string() <= now.isoformat())).with_for_update(skip_locked=True))).all()
+            body[REPEAT_AT].as_string() <= now.isoformat(), unconfirmed)).with_for_update(skip_locked=True))).all()
+        observed = None
         for claim in rows:
             claimed = stamp(claim.body.get("claimed_at") or claim.body.get("at"))
             fresh = claimed is not None and now - claimed <= MAX_RESULT_AGE
@@ -177,12 +186,21 @@ async def settle_unclear(now: datetime) -> None:
                 if claimed is not None and now - claimed < CLAIM_TIMEOUT:
                     continue
                 _unknown(claim, now if fresh else None)
+            if claim.kind == KIND and fresh and claim.body.get("room") == office_room():
+                if observed is None:
+                    observed = {_digest(text): mid for text, mid in await bot_messages(cutoff)}
+                for digest in (claim.body.get("visible_digest"), claim.body.get("digest"),
+                               *claim.body.get(EARLIER, [])):
+                    if digest in observed:
+                        claim.body = {**claim.body, "state": "sent", "chat_message_id": observed[digest]}
+                        claim.body.pop(REPEAT_AT, None)
+                        break
             if not due(claim.body.get(REPEAT_AT), now):
                 continue
             digests = {claim.body.get("digest"), claim.body.get("visible_digest")}
             if not fresh:
                 claim.body = {k: v for k, v in claim.body.items() if k != REPEAT_AT}
-            elif any(_digest(text) in digests for text, _ in await bot_messages(claimed)):
+            elif claim.kind != KIND and any(_digest(text) in digests for text, _ in await bot_messages(claimed)):
                 # The bot's own message ID stays unknown: a direct reply restores it in `recover`.
                 claim.body = {**{k: v for k, v in claim.body.items() if k != REPEAT_AT}, _field(claim.kind): "sent"}
 

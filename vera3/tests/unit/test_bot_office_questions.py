@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.room import messages, questions, tasks
+from vera_shared.room import messages, questions, task_queue, tasks, watchdog
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.chat_echo import VERA_BOT
 from vera_shared.voice_help.send_policy import REPEAT_NOTE
@@ -387,22 +387,50 @@ async def test_unknown_receipts_of_the_old_version_are_not_resent(sqlite_db):
     send.assert_not_awaited()
 
 
-async def test_a_question_seen_in_the_chat_is_not_repeated(sqlite_db):
+@pytest.mark.parametrize("accepted", [False, True])
+async def test_a_question_seen_in_the_chat_is_not_repeated(sqlite_db, accepted):
     asked = await ask()
-    lost = AsyncMock(side_effect=TimeoutError)
-    await office.send_next(lost, OWNER, BOT)
+    sender = AsyncMock(return_value=101) if accepted else AsyncMock(side_effect=TimeoutError)
+    await office.send_next(sender, OWNER, BOT)
+    pending = await receipt_of(asked["qid"])
+    assert pending["state"] == ("sent" if accepted else "unknown")
+    assert "chat_message_id" not in pending
     now = utc_naive_now()
-    visible = re.sub(r"</?[^>]+>", "", lost.await_args.args[0])
+    visible = re.sub(r"</?[^>]+>", "", sender.await_args.args[0])
     async with get_session() as db:
         db.add(EventRow(source="telegram", source_event_id="m1", occurred_at=now, received_at=now,
                         content_text=f"Vera\n---\n{unescape(visible)}",
                         metadata_={"direction": "received", "chat_kind": "private",
                                    "sender_username": VERA_BOT, "msg_id": 9001}))
-    await patch_receipt(asked["qid"], repeat_at=PAST)
+    if not accepted:
+        await patch_receipt(asked["qid"], repeat_at=PAST)
     send = AsyncMock(return_value=105)
     assert not await office.send_next(send, OWNER, BOT)
     body = await receipt_of(asked["qid"])
-    assert body["state"] == "sent" and "message_id" not in body
+    assert body["state"] == "sent" and body["chat_message_id"] == 9001
+    assert body.get("message_id") == (101 if accepted else None)
+    if not accepted:
+        async with get_session() as db:
+            task = await db.get(RoomTaskRow, ("main", "order"))
+            task.lease_until = now - timedelta(seconds=1)
+    late = reply()
+    late.reply_to_message.text = unescape(visible)
+    assert await office.handle_reply(late, OWNER, BOT)
+    assert await office.handle_reply(late, OWNER, BOT)
+    late.reply.assert_awaited_once()
+    if accepted:
+        async with get_session() as db:
+            task = await db.get(RoomTaskRow, ("main", "order"))
+            assert task.lease_holder == "dot"
+            task.lease_until = now - timedelta(seconds=1)
+        await watchdog.run_once(utc_naive_now())
+    async with get_session() as db:
+        task = await db.get(RoomTaskRow, ("main", "order"))
+        assert task.status == "open" and not task.lease_holder
+    picked = await task_queue.next_task(room="main", agent="codex", project=None, lease_seconds=60,
+                                        session=None, account=None)
+    assert picked["task_id"] == "order"
+    assert [a["text"] for a in picked["answered_questions"][0]["answers"]] == [late.text]
 
 
 async def test_a_receipt_after_the_claim_was_given_up_still_counts(sqlite_db):

@@ -161,6 +161,7 @@ async def send_next(send: Send, owner: int, bot: int) -> bool:
         await settle_unclear(utc_naive_now())
     except Exception as exc:
         log.warning("Office receipts check failed: %s", type(exc).__name__)
+        return False
     try:
         await advocate_text.write_next(utc_naive_now())
     except Exception as exc:  # the question then goes out in its own words after `owner_text.WAIT`
