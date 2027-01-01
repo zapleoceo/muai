@@ -6,6 +6,9 @@ class Element {
   constructor(tag) { this.tag=tag; this.children=[]; this.attributes={}; }
   append(...children) { this.children.push(...children); }
   setAttribute(name,value) { this.attributes[name]=value; }
+  getAttribute(name) { return this.attributes[name]; }
+  querySelectorAll(selector) { return walk(this).filter(n=>"."+(n.className??n.attributes.class)===selector); }
+  querySelector(selector) { return this.querySelectorAll(selector)[0]; }
   get textContent() { return this.children.map(c=>c instanceof Element?c.textContent:String(c)).join(""); }
 }
 // visible.js watches the screen as soon as it loads; nothing here is on a screen.
@@ -143,11 +146,15 @@ test("board flights follow corridors in both directions and suppress blocked pat
   };
   const from=node(20,40,40,60),to=node(280,40,40,60),wall=node(130,0,40,120);
   let frames=[];
-  Element.prototype.animate=function(points){frames.push(points);return {};};
+  Element.prototype.animate=function(points){
+    if(this.className==="vo-sheet"&&points[0].transform)frames.push(points);
+    return {};
+  };
   try {
     const scene={getBoundingClientRect:()=>box,querySelectorAll:()=>[from,to,wall]};
     const air=flights(scene,()=>false);
     air.play([{from,to,text:"42"},{from:to,to:from,text:"43"}]);
+    assert.equal(air.layer.querySelectorAll(".vo-signal").length,2);
     assert.equal(frames.length,2);
     for(const path of frames) {
       assert.equal(path[0].offset,0);

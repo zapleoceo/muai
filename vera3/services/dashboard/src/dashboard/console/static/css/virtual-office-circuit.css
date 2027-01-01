@@ -1,0 +1,154 @@
+/* The board is quiet until a real transfer, a user inspection or an explicit demo. */
+.vo-office {
+  --pcb-board:#eef4fa; --pcb-node:#fff; --pcb-edge:#b7cbdc; --pcb-wire:#7898b1;
+  --pcb-quiet:#577187; --pcb-ice:#1165b9; --pcb-mint:#007a68; --pcb-violet:#7250b8;
+  --pcb-gold:#b25106; --pcb-rose:#b52b65; --pcb-dot:#52779c35;
+  --pcb-color:var(--pcb-ice); --signal:var(--pcb-mint);
+}
+body.dark .vo-office {
+  --pcb-board:#091523; --pcb-node:#112338; --pcb-edge:#2b465f; --pcb-wire:#4b7593;
+  --pcb-quiet:#9bb4c8; --pcb-ice:#59cdff; --pcb-mint:#56e8c0; --pcb-violet:#b29aff;
+  --pcb-gold:#ffb55f; --pcb-rose:#ff83ad; --pcb-dot:#8acaff28;
+}
+.vo-office .vo-instruments {display:flex; align-items:center; justify-content:space-between; gap:6px 18px; flex-wrap:wrap; margin-bottom:9px;}
+.vo-office .vo-instruments :is(.vo-metrics,.vo-zoom) {margin:0;}
+.vo-office .vo-zoom {gap:5px;}
+.vo-office .vo-zoom button {min-height:32px; min-width:32px;}
+.vo-office .vo-zoom output {font:600 12px ui-monospace,monospace; color:var(--pcb-quiet);}
+.vo-office .vo-head [data-vo-control=demo] {border-color:color-mix(in srgb,var(--pcb-ice) 46%,transparent);color:var(--pcb-ice);}
+.vo-office .vo-viewport {border-radius:12px; background:var(--pcb-board);}
+.vo-office .vo-extent {overflow:clip;}
+.vo-office .vo-scene {
+  background:
+    radial-gradient(circle,var(--pcb-dot) 1px,transparent 1.25px) 0 0 / 16px 16px,
+    radial-gradient(ellipse at 49% 20%,color-mix(in srgb,var(--pcb-ice) 6%,transparent),transparent 66%),var(--pcb-board);
+  border-color:transparent;
+}
+.vo-office .vo-scene :is(.vo-left,.vo-right) {--pcb-color:var(--pcb-violet);}
+.vo-office [data-zone]:is([data-zone=done],[data-zone=deploy],[data-zone=release],[data-zone=out],[data-zone=dev]) {--pcb-color:var(--pcb-mint);}
+.vo-office [data-zone]:is([data-zone=hold],[data-zone=watch]) {--pcb-color:var(--pcb-gold);}
+.vo-office [data-zone=ask],.vo-office [data-zone]:has(> [data-state=stuck]) {--pcb-color:var(--pcb-rose);}
+.vo-office .vo-map .vo-scene [data-zone] {
+  --vo-panel:var(--pcb-node);
+  background:linear-gradient(108deg,color-mix(in srgb,var(--pcb-color) 6%,var(--pcb-node)),var(--pcb-node) 70%);
+  border:1px solid var(--pcb-edge); border-radius:10px; padding:8px 12px;
+  box-shadow:inset 0 1px #fff1,0 3px 9px #05193c10;
+}
+.vo-office .vo-map .vo-scene [data-zone][data-load=busy] {
+  border-color:color-mix(in srgb,var(--pcb-color) 54%,var(--pcb-edge));
+  box-shadow:inset 3px 0 var(--pcb-color),0 2px 15px color-mix(in srgb,var(--pcb-color) 8%,transparent);
+}
+.vo-office .vo-map .vo-scene [data-zone]:is(:hover,:focus-within,:has([aria-expanded=true])) {
+  border-color:var(--pcb-color);
+}
+.vo-office .vo-scene .vo-place[data-zone] > .vo-station {position:relative; padding-left:42px; background:none;}
+.vo-office .vo-scene .vo-place[data-zone] > .vo-card-numbers {margin-left:42px;}
+.vo-office .vo-symbol,.vo-office .vo-scope svg {
+  fill:none; stroke:currentColor; stroke-width:1.85; stroke-linecap:round; stroke-linejoin:round; flex:none;
+}
+.vo-office .vo-symbol {color:var(--pcb-color);vertical-align:middle;margin-right:6px;}
+.vo-office .vo-station > .vo-symbol {
+  position:absolute; left:0; top:1px; width:32px; height:32px; padding:5px;
+  background:color-mix(in srgb,var(--pcb-color) 11%,transparent);
+  border:1px solid color-mix(in srgb,var(--pcb-color) 24%,transparent);
+  border-radius:8px;
+}
+.vo-office .vo-map .vo-station .vo-plaque {align-items:center;flex-wrap:nowrap;gap:7px;}
+.vo-office .vo-map .vo-station .vo-plaque b {font-size:14px;letter-spacing:.005em;margin-right:auto;}
+.vo-office .vo-map .vo-station .vo-plaque strong {font:600 16px/1.12 ui-monospace,monospace;color:var(--pcb-quiet);}
+.vo-office .vo-map [data-load=busy] .vo-plaque strong {color:var(--pcb-color);}
+.vo-office .vo-gauge {fill:var(--pcb-color);flex:none;}
+.vo-office .vo-map .vo-scene .vo-station :is(.vo-owner,.vo-word,.vo-sla,.vo-activity-label) {color:var(--pcb-quiet);font-size:12px;}
+.vo-office .vo-map .vo-scene .vo-desks > li[data-seat]:not([data-compact]) {
+  background:color-mix(in srgb,var(--pcb-mint) 6%,var(--pcb-node));
+  border-color:color-mix(in srgb,var(--pcb-mint) 18%,var(--pcb-edge));border-radius:8px;
+}
+.vo-office .vo-map .vo-lanes path {stroke:var(--pcb-wire);stroke-width:2;stroke-linejoin:round;opacity:.86;}
+.vo-office .vo-map .vo-lanes path:is(.vo-filament,[data-rail=cross]) {stroke-width:1;opacity:.55;}
+.vo-office .vo-map .vo-lanes circle {fill:var(--pcb-board);stroke:var(--pcb-wire);stroke-width:1.7;}
+.vo-office .vo-map .vo-lanes .vo-pad {stroke:none;fill:var(--pcb-wire);}
+.vo-office .vo-map .vo-lanes .vo-pin-core {stroke:none;fill:var(--pcb-ice);}
+.vo-office .vo-map .vo-lanes [data-port] {stroke:color-mix(in srgb,var(--pcb-wire),var(--pcb-ice));}
+.vo-office .vo-links path {stroke:var(--pcb-violet);stroke-width:1.65;stroke-linejoin:round;opacity:.65;}
+.vo-office .vo-instruments .vo-scope {display:flex;flex-wrap:wrap;position:relative;margin:0 auto;gap:3px;}
+.vo-office .vo-scope button {
+  display:grid;place-items:center; border:1px solid transparent; border-radius:6px;
+  background:color-mix(in srgb,var(--signal) 9%,transparent); padding:3px;color:var(--signal);
+}
+.vo-office .vo-scope button:is([aria-pressed=true],:hover,:focus-visible) {border-color:currentColor;}
+.vo-office .vo-readout {
+  position:absolute;top:calc(100% + 4px);z-index:6;left:50%;transform:translateX(-50%);width:max-content;
+  max-width:min(62vw,440px);font-size:12px;background:var(--pcb-node);padding:5px 9px;box-shadow:0 3px 14px #0003;
+  border:1px solid var(--pcb-edge);border-radius:6px;pointer-events:none;
+}
+.vo-office [data-signal=call] {--signal:var(--pcb-ice);}
+.vo-office [data-signal=return] {--signal:var(--pcb-gold);}
+.vo-office [data-signal=done] {--signal:var(--pcb-violet);}
+.vo-office .vo-inspect,.vo-office .vo-signal {position:absolute;inset:0;width:100%;height:100%;pointer-events:none;}
+.vo-office .vo-inspect {z-index:2;}
+.vo-office .vo-signal {fill:none;stroke:var(--signal);stroke-linejoin:round;stroke-linecap:round;}
+.vo-office .vo-signal-bed {stroke:var(--pcb-board);stroke-width:7;opacity:.84;}
+.vo-office .vo-signal-line {stroke-width:2.6;opacity:.9;filter:drop-shadow(0 0 4px var(--signal));}
+.vo-office .vo-signal[data-signal=call] .vo-signal-line {stroke-dasharray:4 6;}
+.vo-office .vo-origin,.vo-office .vo-destination {stroke-width:2.5;fill:var(--pcb-board);}
+.vo-office .vo-destination {fill:var(--signal);}
+.vo-office .vo-tip {stroke-width:3;}
+.vo-office .vo-ring {transform-box:fill-box;transform-origin:center;stroke-width:1.5;vector-effect:non-scaling-stroke;}
+.vo-office .vo-current-pulse {filter:drop-shadow(0 0 5px var(--signal));}
+body.dark .vo-office .vo-current-pulse:last-of-type {stroke:white;}
+.vo-office .vo-scene [data-probe],.vo-office .vo-scene [data-arrived] {
+  outline:2px solid var(--pcb-color);outline-offset:3px;border-radius:6px;
+  box-shadow:0 0 16px color-mix(in srgb,var(--pcb-color) 27%,transparent);
+}
+.vo-office .vo-scene [data-probe=source] {outline-style:dashed;}
+.vo-office .vo-flights .vo-sheet {
+  position:absolute; left:0;top:0;display:flex;align-items:center;padding:0;border-radius:5px;
+  background:var(--signal);color:white;gap:0;box-shadow:0 0 0 2px var(--pcb-board),0 0 14px var(--signal);
+}
+body.dark .vo-office .vo-sheet {color:#071322;}
+.vo-office .vo-sheet b {font:700 14px/21px ui-monospace,monospace;padding-right:6px;}
+.vo-office .vo-sheet i {display:block;width:12px;height:14px;border:2px solid currentColor;border-radius:2px;margin:4px;}
+.vo-office .vo-sheet[data-back] i {border:0;border-left:2px solid;border-bottom:2px solid;transform:rotate(45deg);width:8px;height:8px;margin:7px;}
+.vo-office .vo-flights .vo-sheet[data-talk] {border-radius:50%;width:14px;height:14px;}
+.vo-office .vo-sheet[data-talk] i {width:8px;height:8px;margin:3px;border:0;border-radius:50%;background:#fff;}
+.vo-office .vo-mail-track path:first-child {stroke:var(--pcb-board);stroke-width:7;}
+.vo-office .vo-mail-track path:last-child {stroke:var(--pcb-mint);stroke-width:2.6;filter:drop-shadow(0 0 4px var(--pcb-mint));}
+.vo-office .vo-mail-folder {background:var(--pcb-mint);border:1px solid var(--pcb-board);color:white;font-size:14px;border-radius:5px;box-shadow:0 0 10px var(--pcb-mint);}
+body.dark .vo-office .vo-mail-folder {color:#071322;}
+.vo-office .vo-mail-folder::before {background:var(--pcb-mint);border-color:var(--pcb-board);}
+.vo-office .vo-mail-folder::after {display:none;}
+@media(max-width:760px) {
+ .vo-office .vo-instruments .vo-scope {order:3;justify-content:center;}
+ .vo-office .vo-readout {max-width:78vw;}
+ .vo-office .vo-map .vo-scene [data-zone] {padding:8px;}
+ .vo-office .vo-place .vo-gauge {display:none;}
+ .vo-office .vo-map .vo-station .vo-plaque b {font-size:13px;}
+}
+.vo-office .vo-plot {
+  position:absolute;display:grid; grid-template-columns:minmax(80px,26%) 1fr;gap:9px 12px;
+  background:linear-gradient(125deg,color-mix(in srgb,var(--pcb-node) 95%,var(--pcb-violet)),var(--pcb-node));
+  border:1px solid var(--pcb-edge);border-radius:10px;padding:10px 16px 23px;
+  color:var(--pcb-quiet);font-size:13px;
+}
+.vo-office .vo-range {display:flex;align-items:center;justify-content:space-between;grid-column:1/-1;}
+.vo-office .vo-range b {color:var(--ink);font-size:14px;}
+.vo-office .vo-range span {font:12px ui-monospace,monospace;}
+.vo-office .vo-axis {display:grid;grid-auto-rows:var(--vo-step);align-items:center;}
+.vo-office .vo-axis span {text-overflow:ellipsis;overflow:hidden;white-space:nowrap;}
+.vo-office .vo-bars {
+  display:flex;justify-content:space-around;align-items:stretch;
+  background:linear-gradient(transparent calc(50% - 1px),color-mix(in srgb,var(--pcb-edge) 75%,transparent) 50%,transparent calc(50% + 1px)) 0 0/100% var(--vo-step);
+}
+.vo-office .vo-bars button {
+  color:var(--signal);padding:0;flex:1;max-width:56px;background:none;border:none;
+  border-radius:6px;display:flex;justify-content:center;align-items:center;
+}
+.vo-office .vo-bars button:is(:hover,:focus-visible,[aria-pressed=true]) {background:color-mix(in srgb,currentColor 15%,transparent);}
+.vo-office .vo-bars svg {overflow:visible;}
+.vo-office .vo-bars button::before {content:"";position:absolute;inset:0 50%;border-left:1px dashed var(--pcb-dot);}
+.vo-office .vo-bars button {position:relative;}
+.vo-office .vo-bars button:is(:hover,:focus-visible,[aria-pressed=true]) svg {filter:drop-shadow(0 0 4px currentColor);}
+.vo-office .vo-bars line,.vo-office .vo-bars circle {stroke:currentColor;stroke-width:2;fill:var(--pcb-node);}
+.vo-office .vo-bars [data-signal=call] line {stroke-dasharray:4 4;}
+.vo-office .vo-bars polygon {fill:currentColor;}
+.vo-office .vo-plot .vo-readout {top:auto;bottom:4px;color:var(--ink);box-shadow:none;border:none;padding:0;max-width:96%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
