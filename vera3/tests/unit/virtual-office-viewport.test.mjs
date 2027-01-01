@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 class Element {
-  constructor(tag) {this.tag=tag;this.children=[];this.style={};this.attributes={};this.clientWidth=0;}
+  constructor(tag) {this.tag=tag;this.children=[];this.style={setProperty(key,value) {this[key]=value;}};this.attributes={};this.clientWidth=0;}
   append(...nodes) {this.children.push(...nodes);}
   setAttribute(key,value) {this.attributes[key]=value;}
   scrollTo(x,y) {this.scroll=[x,y];}
 }
-globalThis.document={createElement:tag=>new Element(tag)};
+globalThis.document={documentElement:{dataset:{controls:"installed"}},createElement:tag=>new Element(tag)};
 const observers=[];
 globalThis.ResizeObserver=class {
   constructor(fn) {this.fn=fn;this.observed=[];observers.push(this);}
