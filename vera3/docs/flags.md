@@ -40,6 +40,7 @@
 | `OFFICE_ROOM` | text | `main` | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance, ingestor-telegram, brain-triage | Комната карточек Офиса. |
 | `OFFICE_AUTO_PICKUP` | toggle | `on` | on, off | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Новые карточки можно брать из общей очереди. |
 | `OFFICE_SELF_PICKUP` | text | `muai,academy` | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Проекты через запятую, где исполнители берут карточки сами; пусто возвращает прежнюю раздачу. |
+| `OFFICE_CLOUD_SLOTS` | number | `0` | число | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Сколько карточек облако берёт первым сразу; 0 — облако только при занятых серверных, по одной. |
 | `OFFICE_DISPATCH_CANARY` | text | пусто | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Проекты через запятую, где диспетчер рассылает предложения. |
 | `OFFICE_EXECUTOR_TIERS` | text | пусто | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Очередность исполнителей: `имя:primary` через запятую. |
 | `OFFICE_PM_BATCHES` | mode | `off` | off, shadow, on | 2027-03-31 | dashboard, dispatcher, mcp, bot-telegram, finance | Смежные готовые карточки выдаются пачкой. |

@@ -15,6 +15,8 @@ FLAGS = (
     Flag("OFFICE_AUTO_PICKUP", "toggle", "on", "Новые карточки можно брать из общей очереди", OFFICE),
     Flag("OFFICE_SELF_PICKUP", "text", "muai,academy",
          "Проекты через запятую, где исполнители берут карточки сами; пусто возвращает прежнюю раздачу", OFFICE),
+    Flag("OFFICE_CLOUD_SLOTS", "number", "0",
+         "Сколько карточек облако берёт первым сразу; 0 — облако только при занятых серверных, по одной", OFFICE),
     Flag("OFFICE_DISPATCH_CANARY", "text", "", "Проекты через запятую, где диспетчер рассылает предложения", OFFICE),
     Flag("OFFICE_EXECUTOR_TIERS", "text", "", "Очередность исполнителей: `имя:primary` через запятую", OFFICE),
     Flag("OFFICE_PM_BATCHES", "mode", "off", "Смежные готовые карточки выдаются пачкой", OFFICE,

@@ -3,26 +3,27 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import exists, or_, select, text
+from sqlalchemy import exists, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import cloud_quota
-from vera_shared.office.cloud_marks import KIND, due_at, taken
+from vera_shared.office.cloud_marks import CLOUD, FAILED, KIND, due_at, slots, taken
 from vera_shared.office.dispatch.offers_repo import can_receive_offer
 from vera_shared.office.dispatch.retry_repo import free_brokers
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.pm_estimates import shown_estimate
+from vera_shared.office.pm_model_fit import WEAKER, model_fit
 from vera_shared.office.pm_owner_choice import CHOOSING, ISSUED, owner_assigned, policy_for
 from vera_shared.room.claim_gate import broker_run_refusal
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_store import _locked
 from vera_shared.timeutil import utc_naive_now
 
-CLOUD = "claude-cloud"
 AUTHOR = "vera"
+MODEL = "sonnet"  # модель облачной задачи; сложные карточки остаются серверным исполнителям
 _ONE_LAUNCH = 0x636C6F7564  # замок «один запуск одновременно» на все процессы mcp
 WHY = {
     "reserved": "сервис перезапустился до ответа на вызов",
@@ -43,7 +44,9 @@ async def candidates(room: str) -> list[str]:
 
 
 async def _server_takes(s: AsyncSession, task: Task, now: datetime) -> bool:
-    """A free eligible server executor gets the card before a cloud launch."""
+    """A free eligible server executor gets the card before a cloud launch, unless the cloud goes first."""
+    if slots():
+        return False
     free = await free_brokers(s, task.project, now)
     return bool(free)
 
@@ -56,15 +59,18 @@ async def _marks(s: AsyncSession, room: str, *, unchecked: bool = False) -> list
 
 
 async def _waiting(s: AsyncSession, room: str) -> bool:
-    now = utc_naive_now()
-    for mark in await _marks(s, room, unchecked=True):
-        if now < due_at(mark) and not await taken(s, mark):
-            return True
-    return False
+    now, limit = utc_naive_now(), slots()
+    waiting = [mark for mark in await _marks(s, room, unchecked=True)
+               if now < due_at(mark) and not await taken(s, mark)]
+    if not limit or any(mark.body["state"] in FAILED for mark in waiting):
+        return bool(waiting)
+    working = await s.scalar(select(func.count()).select_from(Task).where(
+        Task.room == room, Task.lease_holder == CLOUD, Task.lease_until > now))
+    return len(waiting) + (working or 0) >= limit
 
 
 async def launch_waiting(room: str) -> bool:
-    """Прошлый запуск ещё ждёт взятия карточки: следующий только после взятия или срока."""
+    """Свободного места в облаке нет или прошлый запуск не удался: следующий только после взятия или срока."""
     async with get_session() as s:
         return await _waiting(s, room)
 
@@ -96,6 +102,7 @@ async def reserve(room: str, task_id: str, launchers: list[str]) -> str | None:
         policy = await policy_for(s, task)
         if (not policy or policy.get("stage") not in (CHOOSING, ISSUED)
                 or not shown_estimate(policy)
+                or (slots() and model_fit(MODEL, policy.get("models") or ()) == WEAKER)
                 or await broker_run_refusal(s, task)
                 or not await can_receive_offer(s, task, now, CLOUD)
                 or await _server_takes(s, task, now)):
@@ -106,7 +113,7 @@ async def reserve(room: str, task_id: str, launchers: list[str]) -> str | None:
         name = await _least_used(s, room, able)
         event = await record_event(
             s, room=room, task_id=task_id, kind="progress", agent=AUTHOR,
-            text="На сервере карточку взять некому. Запускаем облачную сессию «" + name + "», один раз.",
+            text="Запускаем облачную сессию «" + name + "», один раз.",
             data={"action": KIND, "state": "reserved", "launcher": name}, source_kind="service")
         s.add(Item(kind=KIND, id=task_id, body={
             "room": room, "at": now.isoformat(), "state": "reserved", "checked": False,
