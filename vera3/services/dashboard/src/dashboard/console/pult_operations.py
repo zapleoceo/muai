@@ -47,6 +47,7 @@ GET inbox/flow
 GET inbox/owner-actions
 GET inbox/recovery
 GET inbox/rules
+GET inbox/rules/chats
 GET inbox/rules/projects
 GET inbox/{event_id}/message
 GET office-projects

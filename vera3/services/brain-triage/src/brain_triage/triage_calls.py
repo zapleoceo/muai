@@ -32,6 +32,7 @@ from brain_triage.claim import is_live
 from brain_triage.owner_context import load_owner_context
 from brain_triage.postprocess import postprocess_triage
 from brain_triage.prompts import build_batch_prompt, build_single_prompt
+from brain_triage.saved_rules import saved_rules
 from brain_triage.schemas import TRIAGE_BATCH_JSON_SCHEMA, TRIAGE_JSON_SCHEMA
 
 log = logging.getLogger(__name__)
@@ -85,6 +86,7 @@ async def _request(rows: list[EventRow], messages: list[dict[str, str]], *, requ
                    **params: Any) -> tuple[str, dict[str, Any], set[int]]:
     job, scoped = work_memory.pending_job(rows)
     if job is None:
+        messages[0]["content"] += await saved_rules(rows)
         try:
             guidance, scoped = await work_memory.guidance(rows)
         except SQLAlchemyError as exc:

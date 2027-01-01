@@ -37,6 +37,7 @@
 | Входящие | `GET inbox/feed` | `POST inbox/{event_id}/clarification` |
 | Проекты | `GET office-projects` | `PUT office-projects/{key}` |
 | Правила | `GET inbox/rules` | `PUT inbox/rules` |
+| Памятки чатов | `GET inbox/rules/chats` с `query.project` | `PUT inbox/rules` с `body.chat` и `body.text` |
 | Офис | `GET tasks/{room}/{task_id}` | `POST tasks/{room}/{task_id}/answer` |
 | Предложения правил | `GET prompt-proposals`, `GET prompt-proposals/accepted` | `POST prompt-proposals/{ident}` |
 | Финансы | `GET finance/obligations` | `POST finance/obligations/{obligation_id}/edit` |
