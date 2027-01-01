@@ -259,6 +259,46 @@ async def _advance(event_id: int) -> None:
         await repo.set_cursor(s, CONSUMER, event_id, utc_naive_now())
 
 
+async def _recheck_branch(http: httpx.AsyncClient, key: str) -> None:
+    """Repair only a verified green orphan, including its receipts; never issue work again."""
+    parts = ci_rules.parse_key(key)
+    if parts is None:
+        return
+    name, run_id, attempt, sha = parts
+    run = await ci_github.fetch_run(http, name, run_id, attempt)
+    if sha is not None and run.head_sha != sha:
+        return
+    reason = ci_rules.SUCCEEDED
+    proof = ci_mark_proof.for_run(run, run, reason)
+    prs = run.pr_numbers or await ci_github.prs_of_run(http, run)
+    jobs: tuple[str, ...] = ()
+    if proof is None:
+        green = await ci_github.latest_on_branch(http, run, completed=False)
+        if green is None:
+            return
+        reason = ci_rules.SUPERSEDED
+        proof = ci_mark_proof.for_run(run, green, reason)
+        if proof is None:
+            return
+        source_jobs = await ci_github.attempt_jobs(http, run)
+        if not await _replacement(http, run, green, prs, source_jobs):
+            return
+        jobs, _ = source_jobs.summary()
+    if name not in trust.office_repos():
+        return
+    now = utc_naive_now()
+    async with get_session() as s:
+        item = await repo.seen(s, key, locked=True)
+        if (item is None or item.kind != "ci" or item.decision != "ignored" or item.reason != "branch_without_card"
+                or item.task_ids):
+            return
+        # Historic routing only finds the original development card, including a shipped one.
+        _, tasks, _ = await _route(s, Verified(run, prs, ci_rules.SUPERSEDED, jobs), key, now, False)
+        item.reason, item.task_ids = reason, tasks
+        item.data = {ci_decision.FACTS: ci_decision.evidence(run, prs, jobs), **proof}
+        await repo._repair_green_receipts(s, key, reason, tasks)
+
+
 async def _batch() -> list[repo.Mail] | int:
     """Письма после курсора; число — курсора не было, он поставлен на это письмо."""
     async with get_session() as s:
@@ -322,5 +362,5 @@ async def run_once(transport: httpx.AsyncBaseTransport | None = None,
             if on_bound and callback:
                 on_bound(event_id)
         if on_bound and current == "on" and not done.get("stopped"):
-            await ci_pending_green.recheck(http)
+            await ci_pending_green.recheck(http, branch_recheck=_recheck_branch)
     return {"mode": current, **done}
