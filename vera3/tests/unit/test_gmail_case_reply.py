@@ -9,10 +9,17 @@ from sqlalchemy import select
 from test_inbox_dispatch import event
 from test_inbox_recovery import configure, lease
 from test_owner_reply_context import as_row, asks
-
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox import event_repo as repo
-from vera_shared.inbox.runtime_rapid import case_links, gmail_copy, handover, handover_repeat, owner_question, owner_reply, rapid
+from vera_shared.inbox.runtime_rapid import (
+    case_links,
+    gmail_copy,
+    handover,
+    handover_repeat,
+    owner_question,
+    owner_reply,
+    rapid,
+)
 from vera_shared.timeutil import utc_naive_now
 
 FIRST = "alpha@example.test"
@@ -89,8 +96,8 @@ async def test_owner_sent_before_cards_and_cross_mailbox_received_copy(sqlite_db
                                     {"parent": "<99@example.test>"}, {"to": FIRST}])
 def test_copy_does_not_match_only_on_message_id(change):
     sent = letter(3, sender=FIRST, to=SECOND, own=True, parent="<2@example.test>", body="Answer")
-    values = dict(account=SECOND, sender=FIRST, to=SECOND, thread="b", parent="<2@example.test>",
-                  message="<3@example.test>", body="Answer")
+    values = {"account": SECOND, "sender": FIRST, "to": SECOND, "thread": "b", "parent": "<2@example.test>",
+              "message": "<3@example.test>", "body": "Answer"}
     copy = letter(4, **(values | change))
     assert not gmail_copy.matches(data(sent), data(copy))
 
