@@ -285,3 +285,69 @@ async def test_unsafe_or_ambiguous_evidence_never_links(sqlite_db, scenario):
         await done.effect()
     assert not [d for d in await st.rows(same_purchase.STORE) if d["same"]]
     assert await st.rows(ledger.STORE) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["match", "other_order", "other_card", "ambiguous", "missing",
+                                  "component_mismatch", "mixed_category", "existing_category"])
+async def test_posted_bank_receipt_evidence(sqlite_db, case):
+    text = ("Item: 1.00 USD\nItem: 0.50 USD\nItem: 0.50 USD\nDelivery: 0.30 USD\n"
+            "Discount: 0.10 USD\nTotal: 2.20 USD\n" + BODY)
+    text = text.replace("Payment receipt. Paid: 2.20 USD. ", "Total: 2.20 USD\n")
+    if case == "component_mismatch":
+        text = text.replace("Delivery: 0.30", "Delivery: 0.40")
+    if case == "other_card":
+        text = text.replace("1234", "4567")
+    if case == "missing":
+        text = text.replace(REF, "unknown")
+    receipt_id = await event("receipt", text, "Payment receipt", "sales@merchant.example")
+    if case in ("ambiguous", "other_order"):
+        await event("second", text if case == "ambiguous" else text.replace(REF, "DEC0Y777"),
+                    "Payment receipt", "sales@merchant.example")
+    bank_id = await event("notice", BANK, CARD, SENDER)
+    async with get_session() as db:
+        source = await db.get(EventRow, receipt_id)
+        source.metadata_ = {**source.metadata_, "receipt_category": "Доставка", "mixed_receipt": case == "mixed_category"}
+    ref = f"evt-{bank_id}-0"
+    initial_category = "Поездка" if case == "existing_category" else ""
+    await post(ref, amount="2.20", category=initial_category, account="Fixture Bank")
+    saved = await st.find(ledger.STORE, ref)
+    await st.edit(ledger.STORE, ref, saved["rev"],
+                  {**saved, "account_key": bidv.fingerprint("fixture", "9876xx1234")})
+    before = await budget_agent.BudgetAgent.review("2026-12", size=None)
+    assert sum(item["id"].startswith(f"evt-{receipt_id}-") for item in before["items"]) == 7
+    await pair_agent.schedule()
+    if case == "component_mismatch":
+        assert not await store.rows() and not await st.rows(same_purchase.STORE)
+        assert len(await st.rows(ledger.STORE)) == 1
+        return
+    [run] = await store.rows()
+    request = await engine_role.prepare(run)
+    assert "synthetic-secret-9999" not in str(request.messages)
+    answer = {"decision": "same", "receipt_event": receipt_id, "bank_event": bank_id, "reference": REF,
+              "receipt_quote": "Clave de conciliación del comercio: " + REF,
+              "bank_quote": "SAMPLESHOP *" + REF, "card_quote": "Medio de pago ···· 1234"}
+    done = await engine_role.apply(run, roles.Answer(json.dumps(answer), {}))
+    async with st.atomic():
+        await done.effect()
+    [saved] = await st.rows(ledger.STORE)
+    assert saved["id"] == ref and Decimal(saved["amount"]) == Decimal("2.20")
+    docs = await st.rows(same_purchase.STORE)
+    if case in ("match", "other_order", "existing_category", "mixed_category"):
+        [doc] = docs
+        assert doc["agent_evidence"]["relation"] == "total"
+        assert len(doc["agent_evidence"]["components"]) == 5
+        assert len(doc["agent_evidence"]["repeated_totals"]) == 1
+        assert REF not in str(doc)
+        assert saved["category"] == (initial_category if case in ("mixed_category", "existing_category") else "Доставка")
+        page = await budget_agent.BudgetAgent.review("2026-12", size=None)
+        assert any(k.startswith(f"evt-{receipt_id}-") for k in page["attached"][ref]["evidence"])
+        assert not any(i["id"].startswith(f"evt-{receipt_id}-") for i in page["items"])
+        if case == "match":
+            async with client(console_app()) as api:
+                queue = (await api.get(URL + "/queue", params={"month": "2026-12"})).json()
+                assert queue["count"] == 0
+            await pair_agent.schedule()
+            assert len(await store.rows()) == len(await st.rows(ledger.STORE)) == 1
+    else:
+        assert not docs and not saved["category"]

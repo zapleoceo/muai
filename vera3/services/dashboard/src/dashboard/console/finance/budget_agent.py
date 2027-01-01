@@ -11,7 +11,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as E
 from vera_shared.inbox import event_repo as repo
 
-from dashboard.console.finance import bidv, same_purchase
+from dashboard.console.finance import agent_pair_evidence, bidv, same_purchase
 from dashboard.console.finance.ledger import STORE, period
 from dashboard.console.finance.letter_decisions import (
     known_signatures,
@@ -101,8 +101,19 @@ class BudgetAgent:
         ready = await folded(page, chats, own, rows, posted)
         numbered = [item for group in ready.values() for item in group if item["kind"] in ("expense", "refund")]
         exact = await same_purchase.for_evidence(rows, numbered)
+        details = set()
+        if exact:
+            for doc in await st.rows(same_purchase.STORE):
+                proof = doc.get("agent_evidence", {})
+                if (proof.get("components") and proof.get("relation") == "total"
+                        and any(exact.get(peer) in doc["pair"] for peer in doc["pair"])
+                        and await agent_pair_evidence.fields([doc], rows, numbered)):
+                    details.update(proof["components"])
+                    details.update(proof["repeated_totals"])
         for row in page:
             for item in ready[row["id"]]:
+                if item["id"] in details and item["id"] not in seen:
+                    continue
                 matched = exact.get(item["id"])
                 booked = matched or (item["id"] if saved.get(item["id"]) else None)
                 if not start.isoformat() <= (seen[booked] if booked else item)["day"] < end.isoformat():
