@@ -8,7 +8,7 @@ from datetime import datetime
 from vera_shared.office.executors.broker_answers import ANSWER_REWORK
 from vera_shared.office.executors.broker_return_kinds import FROM_BASE, Handed, Rework
 
-SUBMITTED = ("работа сдана: её вернёт отказ ОТК по версии серверного исполнителя, возврат на доработку "
+SUBMITTED = ("работа сдана: её вернёт красный CI, возврат PM, ответ на вопрос карточки, возврат на доработку "
              "или человек")
 FAILED = "прогон этого исполнителя уже сорвался: ждёт нового возврата или человека"
 AUTHOR_FIRST = "возвращённую работу первым исправляет тот, кто её сдал"

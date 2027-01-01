@@ -1,6 +1,7 @@
 """Журнал самоподбора. Счёт сбрасывается при возврате человеком или закрытии сверенного прогона владельцем.
 
-Сдача останавливает подбор до замечания к этой версии, REWORK_NOTE или явного возврата.
+Сдача останавливает подбор до замечания к этой версии, REWORK_NOTE, возврата PM, ответа на вопрос
+карточки или явного возврата. PR, сданный в выпуск, возврат PM не трогает: его ведёт office-release.
 Сбой, квота и освобождение работу не возвращают. Замечания сохраняются до новой сдачи.
 Количество доработок не ограничено."""
 from __future__ import annotations
@@ -10,16 +11,18 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, or_, select
-from sqlalchemy.engine import Result
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vera_shared.db.models_room import RoomTaskEventRow
-from vera_shared.office.auto_release import HAND_IN, NAME, RETURN_AUTHOR
+from vera_shared.office.auto_release import HAND_IN_ENDS, RETURN_AUTHOR
 from vera_shared.office.auto_release.words import NEXT_STEP
-from vera_shared.office.dispatch.retry_repo import CI_RED, HUMAN_REOPEN, REVIEW_REMARK
 from vera_shared.office.executors.broker_answers import ANSWER_REWORK
-from vera_shared.office.executors.broker_marks import BROKER_PREFIX, CHECKED, mark_state
+from vera_shared.office.executors.broker_marks import BROKER_PREFIX
+from vera_shared.office.executors.broker_return_journal import (
+    ADVISED,
+    PM_RETURN,
+    WITH_REMARKS,
+    return_events,
+)
 from vera_shared.office.executors.broker_return_kinds import (
     Handed,
     checked_version,
@@ -27,45 +30,14 @@ from vera_shared.office.executors.broker_return_kinds import (
     rework_remarks,
     same_version,
 )
-from vera_shared.office.executors.broker_return_record import RETURNED
 from vera_shared.office.executors.broker_return_state import PickupReturns
-from vera_shared.room.ci_hand_in import CI_MERGED
-from vera_shared.room.source_kind import HUMAN, SERVICE
 
 #: пауза того же исполнителя после временного возврата: растёт и остаётся часовой
 PAUSES = tuple(timedelta(minutes=m) for m in (1, 2, 5, 10, 20, 30, 60))
 #: столько последних замечаний получает прогон
 REMARKS_MAX = 5
-#: ОТК смотрит версию или принял её: карточку это не держит
-_ADVISED = ("qa_submitted", "qa_passed", "qa_deployed")
 #: сколько возвращённая красным CI карточка ждёт того, кто её сдал: дальше берёт любой, без его сессии
 AUTHOR_HOLD = timedelta(hours=1)
-
-
-def _reopened_by_person() -> Any:
-    ev = RoomTaskEventRow
-    return or_(and_(ev.source_kind == HUMAN, ev.kind.in_(HUMAN_REOPEN)),
-               and_(ev.kind == "progress", mark_state(ev) == CHECKED))
-
-
-async def _journal(s: AsyncSession, room: str, task_id: str) -> Result[Any]:
-    """События карточки, которые решают подбор, по порядку."""
-    ev = RoomTaskEventRow
-    return await s.execute(select(
-        ev.id, ev.at, ev.kind, ev.agent, ev.fencing_token, ev.text, ev.data,
-        _reopened_by_person().label("reset"),
-    ).where(
-        ev.room == room, ev.task_id == task_id,
-        or_(ev.kind.in_(("claimed", "rebind", "released", "qa_rejected", "review", *_ADVISED)), _reopened_by_person(),
-            and_(ev.kind.in_(("watchdog_action", "unblocked", "waiting")),
-                 ev.data["action"].as_string().in_((RETURNED, CI_RED, REVIEW_REMARK, CI_MERGED))),
-            and_(ev.kind == "unblocked", ev.data["answer_replaced"].as_boolean().is_(True)),
-            and_(ev.kind == "progress", mark_state(ev) == "settled"),
-            and_(ev.kind == "metadata_updated", ev.agent == NAME, ev.source_kind == SERVICE,
-                 ev.data["action"].as_string().in_((NEXT_STEP, RETURN_AUTHOR))),
-            and_(ev.kind == "metadata_updated", ev.data["action"].as_string() == HAND_IN,
-                 ev.data["sha"].as_string().is_not(None))),
-    ).order_by(ev.id))
 
 
 @dataclass
@@ -77,6 +49,8 @@ class _Reading:
     incomplete: dict[int, str] = field(default_factory=dict)
     failed: set[str] = field(default_factory=set)
     streak: dict[str, int] = field(default_factory=dict)
+    answers: dict[int, str] = field(default_factory=dict)
+    in_release: bool = False  # PR сдан в выпуск, и сдача ещё в силе
     event_id: int = 0
 
     def hand_in(self, version: Handed | None) -> None:
@@ -86,7 +60,7 @@ class _Reading:
         past.handed = version or past.handed
 
     def advised(self, version: Handed | None) -> None:
-        """Версию показали ОТК: замечания закрыты. Сдана только работа самого серверного исполнителя."""
+        """Версию показали: замечания закрыты. Сдана только работа самого серверного исполнителя."""
         submitted = self.past.submitted or (self.past.rework and self.past.by_broker)
         self.hand_in(version)
         self.past.submitted = submitted
@@ -98,6 +72,12 @@ class _Reading:
         past.base_moved = False
         past.remarks = (*past.remarks, *remarks)[-REMARKS_MAX:]
         self.failed.clear()
+
+    def requeued(self, reason: str | None, why: str) -> None:
+        """PM вернул карточку или пришёл ответ. Возврат без новой сдачи второй доработкой не считается."""
+        if self.past.submitted and not self.in_release:
+            self.give_back((reason,) if reason else (), again=True)
+            self.past.why = why
 
     def reopened(self) -> None:
         """Замечания, которых ещё никто не исправил, человек не отменяет."""
@@ -139,6 +119,8 @@ class _Reading:
         """Следующее событие журнала."""
         self.event_id, at, kind, agent, fence, text, raw, reset = row
         past, data = self.past, raw or {}
+        if kind in HAND_IN_ENDS:
+            self.in_release = False
         if reset:
             self.reopened()
         elif kind == "claimed":
@@ -155,11 +137,19 @@ class _Reading:
                 self.give_back((ANSWER_REWORK,), again=past.submitted)
                 past.author, past.author_until, past.why = None, None, None
                 return
+            if data.get("requeue"):
+                self.requeued(self.answers.get(data.get("qid")) or text, "после ответа на вопрос карточки")
+            if data.get("action") not in WITH_REMARKS:
+                return
             # каждое замечание отдельно: обрезка в задании длинного отчёта CI не съедает слова проверяющего
             self.give_back((data["remarks"], *data.get("more", ())), again=True)
             past.base_moved = bool(data.get("from_base"))
             past.author, past.author_until = agent, at + AUTHOR_HOLD
             past.why = data.get("why")
+        elif kind == "answered":
+            self.answers[data.get("qid")] = text
+        elif kind == "watchdog_action" and data["action"] == PM_RETURN:
+            self.requeued(text, "после возврата PM")
         elif kind == "watchdog_action":
             past.codes[fence] = data["code"]
         elif kind == "progress":
@@ -173,7 +163,9 @@ class _Reading:
             past.author, past.author_until = data["author"], at + AUTHOR_HOLD
         elif kind == "review":
             self.hand_in(None)
-        elif kind in (*_ADVISED, "metadata_updated"):  # второе: PR сдан сразу в автовыпуск, без заявки в ОТК
+            self.in_release = bool(past.by_broker and past.handed and past.handed.pr)
+        elif kind in (*ADVISED, "metadata_updated"):  # второе: PR сдан в автовыпуск
+            self.in_release = self.in_release or kind == "metadata_updated"
             submitted, handed = kind in ("qa_submitted", "metadata_updated"), past.handed
             version = checked_version(data, handed) if submitted else None
             self.advised(version)
@@ -193,7 +185,7 @@ class _Reading:
 async def pickup_returns(s: AsyncSession, room: str, task_id: str) -> PickupReturns:
     """Состояние карточки для серверных исполнителей, собранное по журналу."""
     reading = _Reading()
-    for row in await _journal(s, room, task_id):
+    for row in await return_events(s, room, task_id):
         reading.read(row)
     reading.past.barred = frozenset(reading.failed)
     return reading.past
