@@ -303,7 +303,11 @@ body.dark .vo-office {--vo-panel:#142a32; --vo-floor:#102128;}
 }
 .vo-office .vo-person .vo-table::before,.vo-office .vo-person .vo-table::after {display:none;}
 .vo-office .vo-scene .vo-current {grid-column:2;grid-row:2; margin:0; min-height:0; justify-items:start; gap:2px; padding:0; color:var(--muted);}
-.vo-office .vo-scene [data-has-cards] .vo-current {grid-column:1/-1; grid-row:2; z-index:2; pointer-events:none;}
+.vo-office .vo-scene [data-has-cards] .vo-current {
+ grid-column:1/-1; grid-row:2; grid-template-columns:subgrid; column-gap:inherit; z-index:2; pointer-events:none;
+}
+.vo-office .vo-scene [data-has-cards] .vo-current-state {grid-column:2;}
+.vo-office .vo-scene [data-has-cards] .vo-card-numbers {grid-column:1/-1;}
 .vo-office .vo-scene [data-has-cards] .vo-current button {pointer-events:auto;}
 .vo-office .vo-scene [data-has-cards] .vo-person-face {position:static;}
 .vo-office .vo-current-state {font-size:var(--fs-xs); line-height:1.2; min-width:0; overflow-wrap:anywhere;}
