@@ -156,6 +156,8 @@ async def _prepare_event(row: Row, ctx: tools.Ctx) -> roles.Request | roles.Done
     now = await event_review.handover(data["event_id"])
     if now is None or now.decided:
         return roles.Done(KNOWN)
+    if now.repair and now.row.get("terminal_question") == "resolved":
+        return _decided(now, ("clarify", now.previous.get("reason") or event_review._NO_SUM))
     asked = await event_review.question(now.row, now.policy, ctx)
     if asked is None:
         return roles.Done(GONE)

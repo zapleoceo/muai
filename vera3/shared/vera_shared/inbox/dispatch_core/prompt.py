@@ -103,10 +103,12 @@ def read_text(item: InboxItem, context: dict[str, Any] | None) -> str:
 def build_prompt(rules: OwnerRules, item: InboxItem, context: dict[str, Any] | None, *,
                  project: str | None = None, project_rules: str | None = None,
                  owner_answer: str | None = None, related_example: dict | None = None,
-                 answer_agent: str | None = None) -> Prompt:
+                 answer_agent: str | None = None, extra_rules: str = "") -> Prompt:
     stable = "\n\n".join((GOAL, HAVE, GOOD, OWN, CASES, "Правила владельца:\n" + rules.text))
     if project and project_rules:
         stable += f"\n\nПравила проекта {project} для этого входящего:\n{project_rules}"
+    if extra_rules:
+        stable += "\n\n" + extra_rules
     if related_example:
         stable += "\n\n" + GUIDE
     if owner_answer and answer_agent:

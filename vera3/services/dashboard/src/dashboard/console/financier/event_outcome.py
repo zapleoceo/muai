@@ -29,13 +29,19 @@ from dashboard.console.financier import (
     statement_coverage,
 )
 from dashboard.console.financier.deps import naive
-from dashboard.console.financier.event_queue import KIND, NO_OPERATION
+from dashboard.console.financier.event_queue import (
+    KIND,
+    NO_OPERATION,
+    terminal_question,
+    without_financial_evidence,
+)
 from dashboard.console.financier.owner_evidence import MATCH
 from dashboard.console.studio_team import repo
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
 REASON = "Нет связанной операции, вопрос не задан"
+CLOSED_REASON = "Вопрос завершён; подтверждённых финансовых данных для учёта нет"
 CARD_NOTE = "Финансовый вопрос не задан, в сообщении есть поручение или проблема."
 THREAD = timedelta(days=7)
 LATE = timedelta(days=45)  # how long a closed message without a stored sum waits for a posting
@@ -193,7 +199,8 @@ async def dropped(db: AsyncSession, row: Row, policy: Policy) -> Row | None:
 async def ask(db: AsyncSession, row: Row, reason: str) -> bool:
     """An operation that came later may need the question that was closed without an answer."""
     closed = await db.get(Doc, (QUESTION, str(row["event_id"])), with_for_update=True)
-    if closed and closed.body.get("status") == "resolved" and closed.body.get("closed_by") == NO_OPERATION:
+    if (closed and terminal_question(closed.body, row["event_id"]) == "resolved"
+            and closed.body.get("closed_by") == NO_OPERATION and not without_financial_evidence(row)):
         await db.delete(closed)
         await db.flush()
     return await request_clarification(db, row["event_id"], reason, project=row["project"])
@@ -226,6 +233,18 @@ async def _card(message: Row) -> str | None:
 
 async def settle(db: AsyncSession, row: Row, policy: Policy, reason: str) -> Row:
     """Fields of the saved review for a "clarify" verdict. Caller holds the Studio transaction."""
+    # Re-read the scoped question under the Studio transaction: a closed question
+    # cannot be reopened by the same unsuccessful clarification. Never infer
+    # a financial operation or erase the previously received answer.
+    question = await db.get(Doc, (QUESTION, str(row["event_id"])), with_for_update=True, populate_existing=True)
+    terminal = terminal_question(question.body, row["event_id"]) if question else None
+    if terminal == "resolved" and without_financial_evidence(row):
+        return {"decision": NO_OPERATION, "reason": CLOSED_REASON, "unasked": reason, "waiting": False}
+    if terminal == "answered":
+        # The reply might confirm a real expense even without an extracted sum.
+        # If this review could not decide, keep it unresolved instead of inventing
+        # exclusion or repeatedly asking the same event's completed question.
+        return {"decision": "clarify", "reason": reason, "waiting": False, "closed_question_reviewed": True}
     message = await dropped(db, row, policy)
     if message and message["staff"] and await _posting(row, message) is not None:
         message = None

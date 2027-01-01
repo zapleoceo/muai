@@ -97,6 +97,8 @@ def test_broker_keeps_link_before_long_note_and_excludes_private_contacts():
     assert "limit истории не больше 200" in CI_RULES
     assert 'OFFICE {"steps":' in CI_RULES and 'OFFICE {"step_done":1}' in CI_RULES
     assert '"submit":"next"' in CI_RULES and '"review"' in CI_RULES and '"done"' in CI_RULES
+    assert 'OFFICE {"remaining_hours":1.5} без других полей' in CI_RULES and '"estimate_reason"' in CI_RULES
+    assert "не время человека" in CI_RULES and "обновляй остаток" in CI_RULES
     assert "Сам instance в отчёт и файлы не пиши" in CI_RULES
     assert "Если инструменты Офиса недоступны, используй данные из задания" in CI_RULES
     assert "office_routing_contacts" not in prompt
