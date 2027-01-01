@@ -129,6 +129,7 @@ BOARD = """async () => {
   window.goTo = group => view.aim({group});
   window.readBoard = () => store.refresh('tasks');
   window.scrolled = () => box.scrollTop;
+  window.addEventListener('wheel', () => { window.wheeled = true; }, {capture: true});
   window.doneShown = () => {
     const head = box.querySelector('[data-column=done] .kcol-head').getBoundingClientRect();
     return head.height > 0 && head.top >= -2 && head.bottom <= 602;
@@ -153,13 +154,13 @@ async def test_board_keeps_the_target_column_until_fresh_cards_arrive(served, ch
         await page.evaluate("show(false)")
         items.extend(task(i) for i in range(2, 50))
         await page.evaluate("show(true); goTo('done')")
-        await page.wait_for_function("doneShown()")
+        await page.wait_for_function("() => doneShown()")
         if moved:
             await page.mouse.move(400, 300)
             await page.mouse.wheel(0, -2000)
-            await page.wait_for_function("scrolled() === 0")
+            await page.wait_for_function("() => window.wheeled && scrolled() === 0")
         await page.evaluate("readBoard()")
-        await page.wait_for_function("document.querySelectorAll('[data-task=\"T-49\"]').length > 0")
+        await page.wait_for_function("() => document.querySelectorAll('[data-task=\"T-49\"]').length > 0")
         await page.wait_for_timeout(200)
         assert await page.evaluate("doneShown()") is not moved
         if moved:

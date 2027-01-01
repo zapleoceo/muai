@@ -1,6 +1,7 @@
 """Раздел «Финансы» целиком в Chromium: баланс и счета, календарь, старые переходы. Имена и суммы выдуманы."""
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import date, timedelta
 
@@ -294,6 +295,35 @@ async def test_balance_without_a_connection_is_set_in_the_list(served, chromium,
         assert await view.get_by_label("Остаток Наличные", exact=True).count() == 0
         assert not errors
     finally:
+        await page.context.close()
+
+
+async def test_late_feed_state_keeps_the_typed_balance(served, chromium, household):
+    page, errors = await browser.open_console(chromium, served, 1280)
+    release = asyncio.Event()
+
+    async def late(route):
+        await release.wait()
+        await route.continue_()
+
+    await page.context.route("**/api/finance/feed/state", late)
+    try:
+        await page.evaluate("location.hash = 'finance'")
+        view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("button", name="Источники", exact=True).click()
+        await view.get_by_role("button", name="Указать остаток: Наличные").click()
+        field = view.get_by_label("Остаток Наличные", exact=True)
+        await field.fill("1 000 000")
+        await field.evaluate("el => { el.old = true; }")
+        release.set()
+        await page.wait_for_function("""() => {
+          const field = document.querySelector('[aria-label="Остаток Наличные"]');
+          return field && !field.old;
+        }""")
+        assert await field.input_value() == "1 000 000"
+        assert not errors
+    finally:
+        release.set()
         await page.context.close()
 
 
