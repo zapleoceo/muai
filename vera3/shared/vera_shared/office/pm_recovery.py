@@ -254,6 +254,14 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, 
         return None
     expired = bool(row.waiting_until and row.waiting_until <= now)
     if row.status == "blocked":
+        # A manual technical check has a review time, not an automatic restart time.
+        if (expired and not row.auto_pickup and not row.lease_holder and row.waiting_reason
+                and not row.depends_on and not row.waiting_decision_owner
+                and await db.scalar(select(Event.id).where(
+                    Event.room == row.room, Event.task_id == row.task_id,
+                    Event.fencing_token == row.fencing_token, Event.kind == "released",
+                    Event.data["manual_wait"].as_boolean().is_(True)).limit(1))):
+            return None
         reason = ("Все указанные зависимости выполнены" if row.depends_on
                   else "PM вернул блокировку без решения владельца в общую очередь")
     elif early:
