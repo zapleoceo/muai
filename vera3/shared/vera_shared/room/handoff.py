@@ -18,6 +18,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office import file_barrier, pm_lease_refusal
 from vera_shared.office.executors.broker_reservations import take_turn
+from vera_shared.office.pick import reserve
 from vera_shared.room import estimate
 from vera_shared.room.claim_gate import answered_questions, broker_run_refusal, check_new_lease
 from vera_shared.room.lease_check import resolve_instance
@@ -30,6 +31,7 @@ from vera_shared.room.tasks import _locked, clear_holder_wait, task_dict
 from vera_shared.room.transitions import HANDOFF, By, drop_lease, give_lease, move
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
+from vera_shared.voice_help.policy import AGENT as VOICE_AGENT
 
 DEFAULT_HANDOFF_LEASE_S = 900
 
@@ -136,6 +138,9 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
         if reason := await pm_lease_refusal.refusal(s, row, now, agent, session, identity,
                                              chosen=proposal.get("initiated_by") == "owner"):
             raise HandoffError(reason)
+        # Vera hands a voice request over by herself: new work, so the quota threshold applies.
+        if sender == VOICE_AGENT and identity and await reserve.short(s, identity.instance_id, now):
+            raise HandoffError("quota_reserve: остаток лимита подписки меньше порога.")
         taker = file_barrier.Taker(agent, identity.instance_id if identity else None, session)
         if reason := await file_barrier.refusal(s, row, taker, via="handoff"):
             raise HandoffError(reason)

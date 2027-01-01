@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office import file_barrier, fitness, pm_lease_refusal
+from vera_shared.office import cloud_quota, file_barrier, fitness, pm_lease_refusal
 from vera_shared.office.batch_claims import BATCH, batch_id, keep_waiting
 from vera_shared.office.batches import Card, batch_mode, clean_files, new_files
 from vera_shared.office.executors.broker_reservations import take_turn
@@ -75,6 +75,8 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
             if not own_live and (refusal := await check_new_lease(
                     s, row, now, agent=agent, via="claim")) is not None:
                 raise TaskBusy(refusal.message)
+            if not own_live:
+                await cloud_quota.check_claim(s, row, agent, identity, now)
             new_binding = (not own_live or row.holder_instance != (identity.instance_id if identity else None)
                            or session and session != row.holder_session)
             if new_binding and (reason := await pm_lease_refusal.refusal(
@@ -129,6 +131,9 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
             return {**task_dict(row), **({"answered_questions": answered} if answered else {}),
                     **({"warning": told} if told else {}),
                     **estimate.hint_field(estimate.claim_hint(row, estimate_hours, estimated))}
+    except cloud_quota.ShortQuota as exc:
+        await cloud_quota.remember(room, task_id, exc.instance_id)
+        raise
     except IntegrityError:
         raise TaskBusy(f"task {task_id!r} was created concurrently; retry the claim"
                        ) from None

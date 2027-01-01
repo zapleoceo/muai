@@ -30,6 +30,7 @@ from vera_shared.office import live_signal, pm_presence
 from vera_shared.office.agent_names import UNKNOWN_MODEL_TITLE, shown_model
 from vera_shared.office.batch_stages import batch_now, reserved
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.pick import reserve
 from vera_shared.office.registry.passport import RuntimeSettings
 from vera_shared.room.task_status import HELD_STATUSES
 from vera_shared.timeutil import utc_naive_now
@@ -306,6 +307,7 @@ async def agents_screen(desk: bool = False) -> AgentsScreen:
         leases, waiting = await _live_tasks(s, now)
         cards = await _unassigned(s, now)
         dispatcher = await _dispatcher(s, now)
+        percent = (await reserve.current(s)).percent
     groups = build_groups(rows, work, reported, now, leases, settings, waiting)
     if desk:
         wanted = {r.reference for r in rows if r.on_desk}
@@ -317,7 +319,8 @@ async def agents_screen(desk: bool = False) -> AgentsScreen:
         busy=sum(x.presence == live_signal.WORKING for x in sessions),
         unassigned_cards=cards)
     return AgentsScreen(generated_at=now, stale_after_s=STALE_AFTER_S,
-                        counters=counters, dispatcher=dispatcher, accounts=groups, managed=_managed())
+                        counters=counters, dispatcher=dispatcher, accounts=groups, managed=_managed(),
+                        reserve_percent=percent)
 
 
 __all__ = ["agents_screen", "build_groups", "missing_passport"]
