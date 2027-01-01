@@ -175,6 +175,7 @@ def _format_event(account_email: str, msg: dict) -> dict[str, Any]:
         "occurred_at": occurred,
         "metadata_": {
             "gmail_internal_date_ms": _internal_date_ms(msg.get("internalDate")),
+            "gmail_sent": "SENT" in (msg.get("labelIds") or []),
             "direction": direction,
             "author_role": author_role,
             "author_label": author_label,
