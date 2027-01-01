@@ -127,7 +127,7 @@ async def test_exact_retry_after_month_rollover(sqlite_db, monkeypatch, historic
     if not historical:
         with monkeypatch.context() as first:
             first.setattr(budget_agent.BudgetAgent, "review", staticmethod(paged))
-            first.setattr(pair_agent, "load", AsyncMock(return_value=None))
+            first.setattr(pair_agent, "gather", AsyncMock(return_value="no_candidates"))
             await pair_agent.schedule()
         assert any(cursors)
         assert await st.find(pair_pending.EXACT_PENDING, ref)
