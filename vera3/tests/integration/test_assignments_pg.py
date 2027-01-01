@@ -76,12 +76,13 @@ async def test_parallel_calls_with_one_key_pay_once(monkeypatch, assignments):
             seen = []
             while not seen or seen[-1] == "running":
                 one, listed = await asyncio.gather(assignments.assignment(key), assignments.recent_assignments())
+                if not gate.is_set():
+                    assert listed.items[0].state == one.state == "running"
+                    gate.set()
                 seen += [listed.items[0].state, one.state]
             return seen
 
-        watchers = [asyncio.create_task(watch()) for _ in range(3)]
-        await asyncio.sleep(0.1)
-        gate.set()
+        watchers = [watch() for _ in range(3)]
         states = {state for seen in await asyncio.wait_for(asyncio.gather(*watchers), 20) for state in seen}
         assert states == {"running", "done"}
         while assignments._tasks:
