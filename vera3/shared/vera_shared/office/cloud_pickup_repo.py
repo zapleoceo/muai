@@ -23,7 +23,6 @@ from vera_shared.room.task_store import _locked
 from vera_shared.timeutil import utc_naive_now
 
 AUTHOR = "vera"
-MODEL = "sonnet"  # модель облачной задачи; сложные карточки остаются серверным исполнителям
 _ONE_LAUNCH = 0x636C6F7564  # замок «один запуск одновременно» на все процессы mcp
 WHY = {
     "reserved": "сервис перезапустился до ответа на вызов",
@@ -102,12 +101,14 @@ async def reserve(room: str, task_id: str, launchers: list[str]) -> str | None:
         policy = await policy_for(s, task)
         if (not policy or policy.get("stage") not in (CHOOSING, ISSUED)
                 or not shown_estimate(policy)
-                or (slots() and model_fit(MODEL, policy.get("models") or ()) == WEAKER)
                 or await broker_run_refusal(s, task)
                 or not await can_receive_offer(s, task, now, CLOUD)
                 or await _server_takes(s, task, now)):
             return None
-        able = [name for name in launchers if not await cloud_quota.spent(s, room, name, now)]
+        # имя запуска называет его модель: «Claude Opus», «Claude Sonnet»
+        fit = {name: model_fit(name, policy.get("models") or ()) for name in launchers
+               if not await cloud_quota.spent(s, room, name, now)}
+        able = [name for name in fit if fit[name] != WEAKER and fit[name] == min(fit.values())]
         if not able:
             return None
         name = await _least_used(s, room, able)
