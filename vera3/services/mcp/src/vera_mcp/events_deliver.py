@@ -24,7 +24,6 @@ from vera_shared.db.models_room_events import (
     RoomEventOutboxRow,
     RoomEventSubscriptionRow,
 )
-from vera_shared.room.event_outbox import announces_message, may_notify
 from vera_shared.timeutil import utc_naive_now
 
 from vera_mcp.auth import allowed_rooms
@@ -165,10 +164,6 @@ async def _prepare(row_id: int, attempt: int, now: datetime) -> _Ready | None:
             _close(row, "dropped", "body_too_large", now)
             return None
         if principal_still_authorised(sub.principal, sub.room):
-            if not await may_notify(s, sub.principal, sub.room, row.task_id,
-                                    message=announces_message(row, sub.room)):
-                _close(row, "dropped", "personal_card", now)
-                return None
             return _Ready(row.id, row.event_id, row.body, sub.id, sub.callback_url, sub.encrypted_secret)
     # Отзыв только после коммита: под замком своей строки ждать подписку нельзя.
     await _settle(row_id, attempt, NOT_AUTHORISED, now)
