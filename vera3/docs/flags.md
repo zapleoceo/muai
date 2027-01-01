@@ -130,6 +130,8 @@
 | `TELEGRAM_REACT_NOTIFY_PER_HOUR` | number | `60` | число | постоянный | bot-telegram | Уведомлений о входящих в час. |
 | `TELEGRAM_REACT_DRAFT_PER_HOUR` | number | `20` | число | постоянный | bot-telegram | Черновиков ответа в час. |
 | `TELEGRAM_REACT_MAX_AGE_MINUTES` | number | `60` | число | постоянный | bot-telegram | Сообщения старше не вызывают реакции, минут. |
+| `HUB_TASK_SESSIONS` | toggle | `off` | on, off, иначе отказ запуска | постоянный | mcp-hub | Хаб выдаёт права на время аренды карточки. |
+| `HUB_TASK_ASSIGNMENTS` | text | пусто | текст | постоянный | mcp-hub | Назначения инструментов по билетам сессий Хаба. |
 | `HUB_CATALOG_MODE` | toggle | `off` | on, off | постоянный | mcp-hub | Хаб показывает каталог вместо всех инструментов. |
 | `HUB_RESPONSE_CACHE` | toggle | `off` | on, off | постоянный | mcp-hub | Кэш ответов хаба. |
 | `HUB_SOURCE_STATS` | toggle | `off` | on, off | постоянный | mcp-hub | Статистика полезности источников хаба. |

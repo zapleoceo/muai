@@ -185,3 +185,60 @@ async def test_auth_and_transport_guards(hub):
 async def test_healthz_is_open(hub):
     client, _ = hub
     assert (await client.get("/healthz")).json() == {"status": "ok"}
+
+
+async def test_two_task_sessions_share_login(hub, calls, monkeypatch, sqlite_db):
+    import json
+    from datetime import timedelta
+
+    from vera_hub import task_sessions
+    from vera_shared.db.models_hub import HubAgentRow
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.hub.secrets import seal, token_hash
+    from vera_shared.timeutil import utc_naive_now
+
+    client, fakes = hub
+    monkeypatch.setenv("HUB_TASK_SESSIONS", "1")
+    names = ["sniffer__catalog__search", "sniffer__catalog__guide"]
+    policy = {}
+    async with sqlite_db() as db:
+        db.add(HubAgentRow(id=7, name="probe", token_hash=token_hash(TOKEN), allow=["sniffer"]))
+        for i, name in enumerate(names):
+            role, task = f"role-{i}", f"card-{i}"
+            db.add(HubAgentRow(name=role, token_hash=token_hash(role), allow=["sniffer"]))
+            db.add(RoomTaskRow(room="main", task_id=task, project="muai", created_by="pm",
+                               lease_holder=role, lease_until=utc_naive_now() + timedelta(hours=1),
+                               fencing_token=1, status="in_progress"))
+            policy[token_hash(str(i) * 32)] = {
+                "account": "probe", "room": "main", "task": task, "project": "muai",
+                "fence": 1, "role": role, "tools": [name],
+            }
+    monkeypatch.setenv("HUB_TASK_ASSIGNMENTS", json.dumps(policy))
+
+    async def invoke(arguments):
+        return (await _rpc(client, "tools/call", {"name": task_sessions.REGISTER,
+                                                   "arguments": arguments})).json()
+
+    bootstrap = (await _rpc(client, "tools/list")).json()["result"]["tools"]
+    assert [t["name"] for t in bootstrap] == [task_sessions.REGISTER]
+    direct = await _rpc(client, "tools/call", {"name": names[0]})
+    assert "error" in direct.json() and calls[-1]["status"] == "denied"
+    for i, name in enumerate(names):
+        registered = await invoke({"ticket": str(i) * 32})
+        key = registered["result"]["structuredContent"]["session_key"]
+        native = await _rpc(client, "tools/list", {"_meta": {"vera/session": key}})
+        assert [t["name"] for t in native.json()["result"]["tools"]] == [name]
+        scoped = await invoke({"session_key": key})
+        assert [t["name"] for t in scoped["result"]["structuredContent"]["tools"]] == [name]
+        assert "result" in await invoke({"session_key": key, "tool": name})
+        assert "error" in await invoke({"session_key": key, "tool": names[1 - i]})
+        assert calls[-1]["status"] == "denied" and calls[-1]["agent"] == f"role-{i}"
+        expired = seal(f"hub-task/7/{token_hash(str(i) * 32)}/0")
+        assert "error" in await invoke({"session_key": expired, "tool": name})
+        assert key not in json.dumps(calls) and str(i) * 32 not in json.dumps(calls)
+        async with sqlite_db() as db:
+            task = await db.get(RoomTaskRow, ("main", f"card-{i}"))
+            task.fencing_token += 1
+        assert "error" in await invoke({"session_key": key, "tool": name})
+    assert fakes["cat.example"].calls() == ["search", "guide"]
+    assert "error" in await invoke({"session_key": "enc1:invalid"})

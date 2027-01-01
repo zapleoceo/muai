@@ -33,6 +33,8 @@ FLAGS = (
     Flag("TELEGRAM_REACT_NOTIFY_PER_HOUR", "number", "60", "Уведомлений о входящих в час", _BOT),
     Flag("TELEGRAM_REACT_DRAFT_PER_HOUR", "number", "20", "Черновиков ответа в час", _BOT),
     Flag("TELEGRAM_REACT_MAX_AGE_MINUTES", "number", "60", "Сообщения старше не вызывают реакции, минут", _BOT),
+    Flag("HUB_TASK_SESSIONS", "toggle", "off", "Хаб выдаёт права на время аренды карточки", _HUB, strict=True),
+    Flag("HUB_TASK_ASSIGNMENTS", "text", "", "Назначения инструментов по билетам сессий Хаба", _HUB),
     Flag("HUB_CATALOG_MODE", "toggle", "off", "Хаб показывает каталог вместо всех инструментов", _HUB),
     Flag("HUB_RESPONSE_CACHE", "toggle", "off", "Кэш ответов хаба", _HUB),
     Flag("HUB_SOURCE_STATS", "toggle", "off", "Статистика полезности источников хаба", _HUB),
