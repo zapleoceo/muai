@@ -192,13 +192,19 @@ async def test_funding_pay_evidence_stays_out_of_postings_and_is_scope_bound(pg_
         async def query(self, path, **params):
             return {"list": [purchase, earn, purchase]}
     try:
+        statement = ("SELECT external_hash, op_type, amount, currency FROM fin_transactions"
+                     " WHERE account_id=$1 ORDER BY external_hash")
+        before = {r["external_hash"]: r for r in await conn.fetch(statement, account)}
+        postings_before = await conn.fetchval("SELECT count(*) FROM fin_postings WHERE account_id=$1", account)
+        assert postings_before == 1  # migration fixture already mirrors one card payment
         result = await bybit_ledger._endpoint(Funding(), SCOPE, account, spec, NOW)
         assert result.ok
         await bybit_ledger._endpoint(Funding(), SCOPE, account, spec, NOW + 60000)
-        stored = await conn.fetch("SELECT external_hash, op_type, amount, currency FROM fin_transactions WHERE account_id=$1", account)
-        row, = stored
+        stored = {r["external_hash"]: r for r in await conn.fetch(statement, account)}
+        assert {key: stored[key] for key in before} == before
+        row, = (r for key, r in stored.items() if key not in before)
         assert row["op_type"] == "transaction_log" and row["amount"] == Decimal("-8.125") and row["currency"] == "USDT"
-        assert not await conn.fetchval("SELECT count(*) FROM fin_postings WHERE account_id=$1", account)
+        assert await conn.fetchval("SELECT count(*) FROM fin_postings WHERE account_id=$1", account) == postings_before
         key = bybit_pay.KEY + row["external_hash"].removeprefix(bybit_pay.PREFIX)
         candidate = await bybit_pay.proposal(key)
         assert candidate["classification"] == "unverified" and candidate["kind"] == "unknown"
@@ -213,7 +219,7 @@ async def test_funding_pay_evidence_stays_out_of_postings_and_is_scope_bound(pg_
         assert not archived["items"]
         monkeypatch.setattr(bybit_ledger.bybit, "account_scope", lambda: "another-scope")
         assert await bybit_pay.proposal(key) is None
-        assert not await conn.fetchval("SELECT count(*) FROM fin_postings WHERE account_id=$1", account)
+        assert await conn.fetchval("SELECT count(*) FROM fin_postings WHERE account_id=$1", account) == postings_before
     finally:
         await conn.close()
         await close_engine()
