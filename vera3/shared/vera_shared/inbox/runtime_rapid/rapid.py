@@ -623,6 +623,7 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
         await security.annotate(row, result, budget=left - 0.5, login=login)
     await _prepare(row, result)
     receipt = await _commit(ticket, row, result, target_ms=int(target_s * 1000))
-    if not result.get("_record_only") and not result.get("_owner_copy_event"):
+    if not result.get("_owner_copy_event") and (not result.get("_record_only")
+                                                or result.get("project_rule") == "veranda_mail"):
         mark_read.after_decision(ticket, row)
     return receipt
