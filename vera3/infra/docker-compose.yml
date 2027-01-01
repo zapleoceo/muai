@@ -205,15 +205,15 @@ services:
       ROOM_OAUTH_ENABLED: ${ROOM_OAUTH_ENABLED:-0}
       ROOM_OAUTH_ACTORS: ${ROOM_OAUTH_ACTORS:-dot}
       ROOM_RULES_REQUIRED_ACTORS: ${ROOM_RULES_REQUIRED_ACTORS:-}
-      # Возврат сессии с правами по входу отдельного агента хаба (docs/office-lease-identity.md); пусто — выключено
-      ROOM_ROOT_SEAT: ${ROOM_ROOT_SEAT:-}
+      # Stay closed until the live Hub inventory; onboarding then sets both independent keepers.
+      ROOM_ROOT_SEAT: ${ROOM_ROOT_SEAT-}
       ROOM_ATTEST_ENABLED: ${ROOM_ATTEST_ENABLED:-0}
       ROOM_ATTEST_ACTORS: ${ROOM_ATTEST_ACTORS:-dot}
       ROOM_METADATA_ENABLED: ${ROOM_METADATA_ENABLED:-0}
       OFFICE_EXECUTOR_TOOLS: ${OFFICE_EXECUTOR_TOOLS:-}
       OFFICE_ACCESS_TOOLS: ${OFFICE_ACCESS_TOOLS:-}
       OFFICE_PROBE_BINDING: ${OFFICE_PROBE_BINDING:-}
-      ROOM_OAUTH_REDIRECT_HOSTS: ${ROOM_OAUTH_REDIRECT_HOSTS:-chatgpt.com}
+      ROOM_OAUTH_REDIRECT_HOSTS: ${ROOM_OAUTH_REDIRECT_HOSTS-chatgpt.com,claude.ai}
       ROOM_OAUTH_KEY: ${ROOM_OAUTH_KEY:-}
       # Кому владелец может выдать ЛИЧНУЮ ПАМЯТЬ по OAuth (ресурс /mcp/memory). Пусто — никому.
       MEMORY_OAUTH_ACTORS: ${MEMORY_OAUTH_ACTORS:-}

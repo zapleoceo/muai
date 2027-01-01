@@ -19,7 +19,7 @@ MAX_TOPICS = 20
 _ENV = re.compile(r"[A-Z][A-Z0-9_]{1,63}")
 # эти заголовки ставит сам хаб: подмена ломала бы протокол или маршрутизацию
 _RESERVED_HEADERS = {"host", "content-type", "content-length", "accept", "connection",
-                     "mcp-session-id", "mcp-protocol-version", "x-vera-hub-agent"}
+                     "mcp-session-id", "mcp-protocol-version", "x-vera-hub-agent", "x-vera-studio-family"}
 
 
 @dataclass

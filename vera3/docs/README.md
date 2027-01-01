@@ -127,6 +127,7 @@
 | [agent-dashboard-performance.md](./agent-dashboard-performance.md) | Чтение карты и расходов агентов |
 | [sniffer-connectors.md](./sniffer-connectors.md) | Доступ Sniffer к коннекторам Пульта |
 | [pult-mcp.md](./pult-mcp.md) | Пульт через личный MCP Веры |
+| [Studio root keeper onboarding](./studio-root-keeper-onboarding.md) | Existing DOT and Duet Hub connections, Studio configuration and live acceptance |
 | [duet-wake.md](./duet-wake.md) | Связь DOT и Claude Duet без ноутбуков |
 | [live-presence.md](./live-presence.md) | Живой статус исполнителей, `POST /mcp/presence` |
 | [coordination-protocol.md](./coordination-protocol.md) | Общая работа dot, Vera и Claude: ответственный, ссылки, отчёт |

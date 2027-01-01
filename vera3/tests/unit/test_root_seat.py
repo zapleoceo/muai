@@ -5,9 +5,11 @@ another token and a damaged setting get the ordinary refusal. The owner's ban st
 from __future__ import annotations
 
 import inspect
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 from mcp.server.mcpserver.exceptions import ToolError
 from sqlalchemy import select
 from vera_mcp import pult_tools, room_enrollment
@@ -40,6 +42,30 @@ BOTH = SEAT + ", duet-keeper:claude-duet:Duet"
 HUB_TOKEN = "h" * 64
 DEV_TOKEN = "d" * 64
 KEEPER_TOKEN = "k" * 64
+COMPOSE = Path(__file__).resolve().parents[2] / "infra" / "docker-compose.yml"
+
+
+def _deployed(service: str, name: str) -> str:
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    raw = str(services[service]["environment"][name])
+    prefix = "${" + name + "-"
+    assert raw.startswith(prefix) and raw.endswith("}")
+    return raw[len(prefix):-1]
+
+
+def test_the_release_prepares_duet_oauth_without_activating_the_keepers(monkeypatch):
+    assert _deployed("mcp", "ROOM_OAUTH_REDIRECT_HOSTS") == "chatgpt.com,claude.ai"
+    assert _deployed("mcp", "ROOM_ROOT_SEAT") == ""
+    actors = "claude-duet,dot,claude-cloud"
+    assert _deployed("mcp", "HUB_OAUTH_ACTORS") == actors
+    assert _deployed("mcp-hub", "HUB_OAUTH_ACTORS") == actors
+    monkeypatch.setenv("ROOM_ROOT_SEAT", BOTH)
+    assert root_seats() == (
+        RootSeat("dot-keeper", "dot", "DOT"),
+        RootSeat("duet-keeper", "claude-duet", "Duet"),
+    )
+    monkeypatch.setenv("ROOM_ROOT_SEAT", _deployed("mcp", "ROOM_ROOT_SEAT"))
+    assert root_seats() == (), "the inventory and owner consent precede activation"
 
 
 def _ctx(principal: str, kept: str | None = None) -> SimpleNamespace:
@@ -94,17 +120,45 @@ def test_only_the_middleware_value_counts():
     assert attested_session_of(SimpleNamespace(request_context=SimpleNamespace(request=None))) is None
 
 
-async def _through(token: str, agent: str | None, path: str = "/mcp") -> dict:
+async def _through(token: str, agent: str | None, path: str = "/mcp", family: str = "") -> dict:
     seen: dict = {}
 
     async def app(scope, receive, send):
         seen.update(scope)
 
     headers = [(b"authorization", f"Bearer {token}".encode())]
+    if family:
+        headers.append((b"x-vera-studio-family", family.encode()))
     if agent:
         headers.append((HUB_AGENT_HEADER, agent.encode()))
     await BearerAuthMiddleware(app)({"type": "http", "path": path, "headers": headers}, None, None)
     return seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("actor", "session"), [("dot", "DOT"), ("claude-duet", "Duet")])
+async def test_only_the_approved_hub_grant_returns_its_seat(monkeypatch, actor, session):
+    family = "a" * 32
+    monkeypatch.setenv("ROOM_TOKENS", f"hub:{HUB_TOKEN},{actor}:{DEV_TOKEN}")
+    monkeypatch.setenv("HUB_DELEGATE_CLIENTS", "hub")
+    monkeypatch.setenv("ROOM_ROOT_SEAT", f"{actor}:{actor}:{session}@{family}")
+    seated = await _through(HUB_TOKEN, actor, family=family)
+    assert (seated[CLIENT_SCOPE_KEY], seated[ROOT_SEAT_SCOPE_KEY]) == (actor, session)
+    for token, sent in ((DEV_TOKEN, family), (HUB_TOKEN, ""), (HUB_TOKEN, "b" * 32)):
+        ordinary = await _through(token, actor, family=sent)
+        assert ordinary[CLIENT_SCOPE_KEY] == actor and ROOT_SEAT_SCOPE_KEY not in ordinary
+
+
+@pytest.mark.asyncio
+async def test_shared_dot_cannot_call_the_pult_of_a_pinned_connector(monkeypatch):
+    monkeypatch.setenv("ROOM_ROOT_SEAT", "dot:dot:DOT@" + "a" * 32)
+    ctx = _ctx("dot")
+    ctx.request_context.request.scope[REALM_SCOPE_KEY] = VERA_REALM
+    monkeypatch.setattr(pult_tools, "encode_call", lambda *_: pytest.fail("unseated call signed"))
+    with pytest.raises(ToolError, match="Нет доступа"):
+        await pult_tools.pult_catalog(ctx)
+    with pytest.raises(ToolError, match="Нет доступа"):
+        await pult_tools.pult_call(ctx, "GET studio/settings", instance="caller supplied")
 
 
 @pytest.mark.asyncio

@@ -63,6 +63,25 @@ async def test_hub_grant_finds_the_hub_agent_and_nothing_else(oauth_env, sqlite_
 
 
 @pytest.mark.asyncio
+async def test_refresh_preserves_only_the_same_studio_login(oauth_env, sqlite_db):  # noqa: F811
+    await _hub_agent("dot", ["*"])
+    async with _client() as client:
+        first = await _connect(client, HUB_RESOURCE, actor="dot")
+        other = await _connect(client, HUB_RESOURCE, actor="dot")
+        original = await agent_for_bearer(first["access_token"])
+        separate = await agent_for_bearer(other["access_token"])
+        assert original.studio_family and original.studio_family != separate.studio_family
+        response = await client.post("/token", data={
+            "grant_type": "refresh_token", "refresh_token": first["refresh_token"],
+            "client_id": first["client_id"], "resource": HUB_RESOURCE,
+        })
+        assert response.status_code == 200
+        renewed = await agent_for_bearer(response.json()["access_token"])
+        assert renewed == original
+        assert await agent_for_bearer(first["access_token"]) is None
+
+
+@pytest.mark.asyncio
 async def test_star_agent_sees_every_connector_and_gets_an_oauth_challenge(monkeypatch):
     monkeypatch.setenv("HUB_SECRET_KEY", HUB_KEY)
     fakes = {"a.example": FakeUpstream(["search"]), "b.example": FakeUpstream(["send"])}
@@ -137,6 +156,31 @@ async def _grant(token: str, actor: str = "claude-duet") -> None:
             expires_at=datetime.now(UTC) + timedelta(hours=1), family_id="f",
             source_kind="agent"))
         await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_studio_family_is_forwarded_only_to_room_and_memory(sqlite_db, monkeypatch):
+    monkeypatch.setenv("HUB_INTERNAL_HOSTS", "mcp")
+    await _hub_agent("claude-duet", ["*"])
+    await _grant("live-grant")
+    fake = FakeUpstream(["probe"])
+    rows = [row(i, "vera", slug, "http://mcp/" + slug)
+            for i, slug in enumerate(("room", "memory", "wiki"), 1)]
+
+    async def loader():
+        return rows
+
+    app = build_app(Registry(loader=loader, http=router({"mcp": fake})), background=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://hub") as client:
+        for slug in ("room", "memory", "wiki"):
+            reply = await client.post(MCP_PATH, headers={"Authorization": "Bearer live-grant"},
+                                      json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                            "params": {"name": f"vera__{slug}__probe", "arguments": {}}})
+            assert "result" in reply.json()
+            headers = fake.requests[-1].headers
+            assert headers["x-vera-hub-agent"] == "claude-duet"
+            assert headers.get("x-vera-studio-family") == ("f" if slug != "wiki" else None)
+    await drain_calls()
 
 
 async def _revoke_grant() -> None:

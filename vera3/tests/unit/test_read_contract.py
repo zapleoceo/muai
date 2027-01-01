@@ -149,9 +149,10 @@ async def test_a_list_holds_personal_cards(sqlite_db, name, actor, session):
         if name == "hello":  # its own cards are those of the instance it resumes
             arguments = {**arguments, "resume": joined["instance"]}
         ok, text = await _answer(_tools(server.build_room_mcp())[name], joined, actor, **arguments)
-        # The queue gives one card, and which one is decided by its other rules, not by the mark.
-        expected = ("plain-", *world.HIDDEN) if name in NEXT else (world.SECRET, *world.HIDDEN)
-        assert ok and any(mark in text for mark in expected), text
+        if name in NEXT:  # the mark does not limit a lease (owner, 01.01.2027): the taker gets the first card of the queue
+            assert ok and any(key in text for key in world.HIDDEN), text
+            continue
+        assert ok and any(mark in text for mark in (world.SECRET, *world.HIDDEN)), text
 
 
 @pytest.mark.asyncio

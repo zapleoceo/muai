@@ -8,13 +8,14 @@ from typing import Any
 import httpx
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
+from vera_shared import flags
 from vera_shared.pult_bridge import PATH, encode_call
 from vera_shared.redact_view import redact_view
 from vera_shared.room.lease_check import SEPARATOR, StaleInstance, instance_profile
 
 from vera_mcp.auth import REALM_SCOPE_KEY, VERA_REALM, client_of
 from vera_mcp.room_common import Instance
-from vera_mcp.root_seat import attested_session_of
+from vera_mcp.root_seat import attested_session_of, root_seats
 
 log = logging.getLogger(__name__)
 _REFUSED = "Пульт отказал в доступе."
@@ -39,9 +40,15 @@ async def _invoke(ctx: Context, payload: dict[str, Any], instance: str | None = 
     if ctx.request_context.request.scope.get(REALM_SCOPE_KEY) != VERA_REALM:
         raise ToolError("Нет доступа к Пульту.")
     actor = client_of(ctx)
-    seat = await _seat(actor.removeprefix("hub/"), instance) if instance else None
+    principal = actor.removeprefix("hub/")
+    kept = attested_session_of(ctx)
+    if not kept and principal in {"dot", "claude-duet"} and flags.text("ROOM_ROOT_SEAT").strip():
+        seats = root_seats()
+        if not seats or any(entry.principal == principal and entry.family for entry in seats):
+            raise ToolError("Нет доступа к Пульту.")
+    seat = await _seat(principal, instance) if instance else None
     # The keeper's login through the hub already proves the session: no handle is needed to name it.
-    if seat is None and (kept := attested_session_of(ctx)):
+    if seat is None and kept:
         seat = {"session": kept}
     try:
         data, signature = encode_call(actor, payload, seat)
