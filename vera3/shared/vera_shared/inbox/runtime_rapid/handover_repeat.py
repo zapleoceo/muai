@@ -5,7 +5,7 @@ import re
 from datetime import timedelta
 from hashlib import sha256
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models import EventRow
@@ -39,9 +39,12 @@ async def open_repeat(
         return None
     own = f"vera-inbox-{row['id']}"
     reply = await owner_reply.find(db, row)
+    owner_title = Task.title.startswith(handover_card._TITLES[handover_card.OWNER] + " · ")
+    no_dept = Task.title.startswith(handover_card._TITLES[handover_card.NO_DEPARTMENT] + " · ")
+    titles = or_(owner_title, no_dept) if row.get("source") == "gmail" else owner_title
     cards = await db.scalars(select(Task).where(
         Task.room == office_room(), Task.task_id.startswith("vera-inbox-"), Task.task_id != own,
-        Task.status.in_(LIVE_STATUSES), Task.title.startswith(handover_card._TITLES[handover_card.OWNER] + " · "),
+        Task.status.in_(LIVE_STATUSES), titles,
         Task.created_at >= utc_naive_now() - window).order_by(Task.created_at.desc()).limit(limit))
     for card in list(cards):
         for ref in card.refs or []:
@@ -53,14 +56,39 @@ async def open_repeat(
                        "meta": event.metadata_ or {}, "content": event.content_text,
                        "triage": event.triage_metadata or {}}
             same = case_links.same_scope(earlier, row)
-            if event.id == reply or same and (text(earlier) == words or case_links.reply_link(earlier, row)):
+            if (event.id == reply or case_links.reply_link(earlier, row)
+                    or same and card.title.startswith(handover_card._TITLES[handover_card.OWNER] + " · ")
+                    and text(earlier) == words):
                 locked = await db.get(Task, (card.room, card.task_id), with_for_update=True, populate_existing=True)
                 if (locked is not None and locked.status in LIVE_STATUSES
                         and not await attestation_for(db, locked.room, locked.task_id)):
                     await link_repeat(db, locked, row)
                     if reply:
-                        await handover_card.link_owner_reply(db, locked.room, locked.task_id, row["id"], reply)
+                        await handover_card.link_owner_reply(db, locked.room, locked.task_id, row["id"], reply,
+                                                              source=row.get("source"))
                     return locked
+    return None
+
+
+async def link_copy(db: AsyncSession, row: Row, reply: int) -> str | None:
+    """Only an exact, already verified owner sent event can join another mailbox's copy."""
+    cards = await db.scalars(select(Task).where(
+        Task.room == office_room(), Task.task_id.startswith("vera-inbox-"),
+        Task.status.in_(LIVE_STATUSES), Task.created_at >= utc_naive_now() - REPEAT_WINDOW,
+        or_(*(Task.title.startswith(handover_card._TITLES[kind] + " · ")
+              for kind in (handover_card.OWNER, handover_card.NO_DEPARTMENT))),
+    ).order_by(Task.created_at.desc()).limit(REPEAT_CARDS))
+    matches = [card for card in cards if any(ref.get("kind") == "event" and str(ref.get("ref")) == str(reply)
+                                           for ref in card.refs or [])]
+    if len(matches) != 1:
+        return None
+    card = matches[0]
+    locked = await db.get(Task, (card.room, card.task_id), with_for_update=True, populate_existing=True)
+    if (locked and locked.status in LIVE_STATUSES
+            and any(ref.get("kind") == "event" and str(ref.get("ref")) == str(reply) for ref in locked.refs or [])
+            and not await attestation_for(db, locked.room, locked.task_id)):
+        await link_repeat(db, locked, row)
+        return locked.task_id
     return None
 
 

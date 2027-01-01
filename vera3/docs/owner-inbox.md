@@ -517,3 +517,10 @@ Telegram после попытки отправки или повторная п
 доставка не позднее 60 секунд от `received_at`; постановка в очередь и локальный
 тест не заменяют production timestamps и readback квитанции. Проверять оплату
 реальным переводом не требуется.
+
+Gmail: an exact direct reply in the same mailbox/thread with the same participants and
+an explicit same-case continuation in the new (not quoted) text can join the open
+handover despite model topic-label drift. An already ingested owner's sent direct
+answer is evidence, not completion. Its received copy in another owner's mailbox
+is recorded only if the exact Internet Message-ID, direct parent, provider SENT label, exact sent
+identity, recipients and normalized body match; no new task or question results.

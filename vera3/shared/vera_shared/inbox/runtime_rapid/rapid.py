@@ -26,7 +26,9 @@ from vera_shared.inbox.routing import MODEL_OUTAGE, OUTAGES, SKIP
 from vera_shared.inbox.runtime_rapid import (
     ci,
     context,
+    gmail_copy,
     handover,
+    handover_repeat,
     mark_read,
     markers,
     own_grant,
@@ -91,6 +93,8 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent) -> Row:
     if row["source"] == "voice_command" and await repo.voice_owned(row["id"]):
         # Своя карточка и вопрос у голосовой очереди: второй вопрос о том же событии не нужен.
         return {"route": "memory", "save": True}
+    if copy := await gmail_copy.before_route(row):
+        return {"route": "memory", "reaction": "notice", "_owner_copy_event": copy}
     if key := (await repo.existing([row["id"]])).get(row["id"]):
         return {"route": "linked", "linked": key}
     if not row.get("owner_answer") and (reason := await own_login.known(row) or await own_grant.known(row)):
@@ -307,6 +311,16 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             jobs.finish_input(job, "fallback")
             return None
         record_only = result.get("_record_only")
+        if (copy := result.get("_owner_copy_event")) and not record_only:
+            if await gmail_copy.find(db, latest) != copy:
+                jobs.finish_input(job, "fallback")
+                return None
+            if not handover.is_alarm(result):
+                linked = await handover_repeat.link_copy(db, latest, copy)
+                result.update(route="memory", review=False, question=None, linked=None,
+                              _owner_reply_event=copy, _settled={"decision": "memory",
+                                  "reason": "Копия исходящего ответа владельца · без нового поручения",
+                                  "task_id": linked, "owner_reply_event": copy, "dispatcher_reaction": "no_action"})
         if record_only and not result.get("security") and (login := own_login.notice(latest)):
             await security.annotate(latest, result, login=login)
         if result["route"] == "to_finance" and not result.get("review"):
@@ -351,7 +365,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                 if not settled and not (route == "ask" and gate.routine(row)) else None)
         if hand:
             # The same question once more in the same chat joins the open card instead of a second one.
-            repeat = await handover.open_repeat(db, row) if hand == handover.OWNER else None
+            repeat = await handover.open_repeat(db, latest) if hand == handover.OWNER else None
             if repeat and await gate.notify(db, repeat, ident):
                 task, reason = repeat.task_id, f"{handover.REPEAT} {repeat.task_id}"
                 result["repeat_of"] = repeat.task_id
@@ -389,7 +403,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         if public_advisory:
             extra.update(dispatcher_reaction="no_action", public_advisory=True)
         if settled:
-            extra.update({k: settled[k] for k in ("ci_key", "task_ids") if k in settled})
+            extra.update({k: settled[k] for k in ("ci_key", "task_ids", "owner_reply_event", "dispatcher_reaction") if k in settled})
         if hand:
             extra.update(handover.marks(hand))
         if (hand or route == "ask") and result.get("matter"):
@@ -609,6 +623,6 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
         await security.annotate(row, result, budget=left - 0.5, login=login)
     await _prepare(row, result)
     receipt = await _commit(ticket, row, result, target_ms=int(target_s * 1000))
-    if not result.get("_record_only"):
+    if not result.get("_record_only") and not result.get("_owner_copy_event"):
         mark_read.after_decision(ticket, row)
     return receipt
