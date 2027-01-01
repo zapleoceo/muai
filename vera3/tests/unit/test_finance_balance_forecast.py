@@ -160,18 +160,29 @@ def test_confirmed_reference_dividends_are_low_confidence_not_a_duplicate_or_gue
         return {"origin": "deposit", "kind": "dividend", "poster_direction": "income",
                 "status": "reference", "account_owner": "self", "currency": "USD",
                 "amount": amount, "movement_day": f"2026-{month}-10"}
-    rows = [payout("10", "20"), payout("11", "30"), payout("12", "40")]
-    estimate, = dividend_forecast.read(rows, [], ["2027-01"], TODAY)
+    today = date(2027, 1, 1)
+    # Positive evidenced months with gaps: March, July, December, never zero-fill the rest.
+    rows = [payout("03", "20"), payout("07", "30"), payout("12", "40")]
+    estimate, = dividend_forecast.read(rows, [], ["2027-01"], today)
     assert (estimate["amount"], estimate["min"], estimate["max"]) == ("30", "0", "40")
-    assert estimate["due_start"] == "2027-01-01" and estimate["due_end"] == "2027-01-31"
+    assert estimate["due_start"] == "2027-01-02" and estimate["due_end"] == "2027-01-31"
     assert estimate["confidence"] == "low" and estimate["account_id"] is None
+    assert estimate["evidence_months"] == 3 and estimate["latest_evidence_month"] == "2026-12"
+    assert "3 из 12" in estimate["basis"] and "не ноль" in estimate["basis"]
     assert not dividend_forecast.read([*rows, {"origin": "ledger", "kind": "income",
-        "amount": "30", "currency": "USD", "movement_day": "2026-11-11"}], [], ["2027-01"], TODAY)
+        "amount": "30", "currency": "USD", "movement_day": "2026-07-11"}], [], ["2027-01"], today)
     unknown = {**rows[0], "poster_direction": "unknown"}
-    assert not dividend_forecast.read([unknown, *rows[1:]], [], ["2027-01"], TODAY)
+    assert not dividend_forecast.read([unknown, *rows[1:]], [], ["2027-01"], today)
     assert dividend_forecast.unresolved([unknown, *rows[1:]]) == 1
+    assert not dividend_forecast.read([payout("02", "20"), payout("07", "30"), payout("09", "40")],
+                                      [], ["2027-01"], today)  # too old
     assert not dividend_forecast.read(rows, [{"direction": "in", "title": "Дивиденды",
-        "currency": "USD", "day": "2027-01-03"}], ["2027-01"], TODAY)
+        "currency": "USD", "day": "2027-01-03"}], ["2027-01"], today)
+    assert not dividend_forecast.read([*rows, {"origin": "ledger", "kind": "income", "title": "Дивиденды",
+        "amount": "50", "currency": "USD", "movement_day": "2027-01-01"}], [], ["2027-01"], today)
+    assert not dividend_forecast.read([*rows, {**unknown, "movement_day": "2027-01-01"}], [], ["2027-01"], today)
+    # A still-current history month is not a completed sample, even at month end.
+    assert not dividend_forecast.read(rows, [], ["2027-01"], TODAY)
 
 
 def test_idle_zero_is_hidden_and_zero_with_forecast_is_retained():
@@ -572,19 +583,26 @@ async def test_obligation_account_validation_uses_exact_personal_currency(monkey
 
 
 @pytest.mark.asyncio
-async def test_typed_receivable_window_preserves_indeterminate_date_and_amount_range(monkeypatch):
-    from unittest.mock import AsyncMock
+async def test_typed_receivable_window_preserves_indeterminate_date_and_amount_range(sqlite_db, monkeypatch):
+    from sqlalchemy import text
+    from test_finance_calendar_month import OBLIGATIONS
 
     monkeypatch.setattr(ledger, "today", lambda: TODAY)
-    monkeypatch.setattr(calendar_expected.calendar_links, "stored", AsyncMock(return_value=True))
-    monkeypatch.setattr(calendar_expected.scope, "confirmed_refs", AsyncMock(return_value={"manual:self"}))
-    common = {"id": 1, "obligation_id": 1, "title": "Подтверждённый долг", "kind": "debt",
-              "direction": "owed_to_me", "currency": "USD", "due_on": None, "due_latest": date(2027, 1, 2),
-              "due_text": "Подтверждённое окно", "amount": Decimal(30), "amount_is_estimate": False, "floating": True}
-    structured = {**common, "schedule": {"period": "once", "due_earliest": "2027-01-01",
-                                        "due_latest": "2027-01-02", "account_id": "a"}}
-    vague = {**common, "id": 2, "obligation_id": 2, "schedule": {"period": "once", "due_latest": "2027-01-02"}}
-    monkeypatch.setattr(calendar_expected.obligations, "plan_feed", AsyncMock(return_value=[structured, vague]))
+    monkeypatch.setenv("FINANCE_READ", "kv")
+    structured = {"period": "once", "due_earliest": "2027-01-01",
+                  "due_latest": "2027-01-02", "account_id": "a"}
+    vague = {"period": "once", "due_latest": "2027-01-02"}
+    async with sqlite_db() as session:
+        for ddl in OBLIGATIONS:
+            await session.execute(text(ddl))
+        for ident, schedule in ((1, structured), (2, vague)):
+            await session.execute(text(
+                "INSERT INTO fin_obligations VALUES (:id,'Тестовый долг','debt','owed_to_me','USD','active','manual:self',:schedule)"),
+                {"id": ident, "schedule": json.dumps(schedule)})
+            await session.execute(text(
+                "INSERT INTO fin_plan_items VALUES (:id,:id,'owed_to_me',NULL,'Подтверждённое окно','2027-01-02',30,0,'USD','planned',NULL)"),
+                {"id": ident})
+    before = await dump()
     entries = await calendar_expected.owed(date(2027, 1, 1), date(2027, 2, 1))
     assert entries[0]["timing_window"] and entries[0]["due_start"] == "2027-01-01"
     assert entries[0]["day"] == "2027-01-02" and entries[0]["floating"]
@@ -593,3 +611,4 @@ async def test_typed_receivable_window_preserves_indeterminate_date_and_amount_r
     assert [(p["low"], p["high"]) for p in result["forecast"]] == [("20", "50"), ("50", "50")]
     assert result["forecast"][0]["items"][0]["due_start"] == "2027-01-01"
     assert result["coverage"]["planned"] == result["coverage"]["incoming"] == 1
+    assert await dump() == before

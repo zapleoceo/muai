@@ -185,10 +185,13 @@ the partial projection actually includes them. Account-selection changes refresh
 the top summary as well as the centered chart.
 
 A café dividend estimate requires live, owned, positive payout reference evidence
-with verified full-payee proof or separately confirmed purpose; three adjacent months of proven,
-unpaired payouts give a low-confidence monthly window, range including zero, not
-a cash posting. Any plausible duplicate bank/ledger income or existing dividend
-forecast suppresses the extra estimate. Poster retains a comment digest, not the
+with verified full-payee proof or separately confirmed purpose. At least three
+positively evidenced months among the prior twelve completed months, with the
+latest no more than three months before the forecast month, give a low-confidence
+monthly window with a zero lower bound, not a cash posting. Unobserved months
+do not mean zero and coverage/recency are disclosed. A plausible duplicate
+bank/ledger income or dividend forecast, or an already observed payout in the
+target month, suppresses the extra estimate. Poster retains a comment digest, not the
 original comment; a generic ownership decision is not payment-purpose evidence.
 The chart shows the number of unresolved payout references and active receivables
 without structured due items. Free-text obligation terms are not interpreted as

@@ -10,7 +10,9 @@ from vera_shared.finance.plan_rules import add_months, due_day
 
 from dashboard.console.finance import purpose
 
-MONTHS = 3
+HISTORY_MONTHS = 12
+MIN_MONTHS = 3
+RECENT_MONTHS = 3
 ZERO = Decimal(0)
 
 
@@ -34,23 +36,38 @@ def _possible_duplicate(row: dict, booked: list[dict]) -> bool:
                for other in booked)
 
 
+def _dividend_purpose(row: dict) -> bool:
+    text = " ".join(str(row.get(field) or "") for field in ("title", "category", "explanation"))
+    said = " ".join(str(tx.get(field) or "") for tx in (row.get("txs") or [])
+                    for field in ("description", "explanation"))
+    return purpose.of(f"{text} {said}") == purpose.DIVIDEND
+
+
 def read(book: list[dict], expected: list[dict], months: list[str], today: date) -> list[dict]:
-    """Three adjacent complete months of proven, unpaired payouts support a low-confidence interval."""
+    """Positive proven months in a bounded complete history support only a low-confidence interval."""
     booked = [row for row in book if row.get("origin") in ("ledger", "statement", "candidate")
               and row.get("kind") == "income" and row.get("movement_day")
               and not row.get("outside_owner") and row.get("account_owner") != "other"]
     samples: dict[str, dict[str, list[dict]]] = defaultdict(lambda: defaultdict(list))
+    observed: set[tuple[str, str]] = set()
     for row in book:
         if _proven(row):
             samples[row["currency"]][row["movement_day"][:7]].append(row)
+        # An owned reference in the target month may already be the payout,
+        # even if purpose proof is still missing. Do not forecast it again.
+        if (row.get("origin") == "deposit" and row.get("kind") == "dividend"
+                and row.get("account_owner") == "self" and row.get("status") == "reference"):
+            observed.add((row["currency"], row["movement_day"][:7]))
+    today_month = today.isoformat()[:7]
+    complete = [add_months(today_month, -n) for n in range(1, HISTORY_MONTHS + 1)]
     found = []
     for currency, periods in samples.items():
+        history = sorted(key for key in complete if key in periods)
+        if len(history) < MIN_MONTHS:
+            continue
         for month in months:
-            history = [add_months(month, -n) for n in range(1, MONTHS + 1)]
-            today_month = today.isoformat()[:7]
-            if (month < today_month or month in periods or not all(key in periods for key in history)
-                    or history[0] > today_month
-                    or history[0] == today_month and today != due_day(today_month, 31)):
+            if (month < today_month or (currency, month) in observed
+                    or history[-1] < add_months(month, -RECENT_MONTHS)):
                 continue
             rows = [row for key in history for row in periods[key]]
             # If any matched or potentially matching bank income exists, let the ordinary
@@ -58,8 +75,10 @@ def read(book: list[dict], expected: list[dict], months: list[str], today: date)
             if any(_possible_duplicate(row, booked) for row in rows):
                 continue
             if any(e.get("direction") == "in" and e.get("currency") == currency
-                   and purpose.of(f"{e.get('title', '')} {e.get('category', '')}") == purpose.DIVIDEND
-                   and e.get("day", "")[:7] == month for e in expected):
+                   and _dividend_purpose(e) and e.get("day", "")[:7] == month for e in expected):
+                continue
+            if any(e.get("currency") == currency and _dividend_purpose(e)
+                   and e["movement_day"][:7] == month for e in booked):
                 continue
             totals = [sum((Decimal(row["amount"]) for row in periods[key]), ZERO) for key in history]
             start = max(date.fromisoformat(month + "-01"), today + timedelta(days=1))
@@ -74,7 +93,10 @@ def read(book: list[dict], expected: list[dict], months: list[str], today: date)
                 "amount": str(median(totals)), "min": "0", "max": str(max(totals)),
                 "estimate": True, "unconfirmed": False, "outside": False, "status": "expected",
                 "account_id": None, "confidence": "low", "category": purpose.DIVIDEND,
-                "basis": "Подтверждённые выплаты за три соседних месяца; окно месяца, не обещанная дата.",
+                "evidence_months": len(history), "latest_evidence_month": history[-1],
+                "basis": (f"Подтверждённые выплаты в {len(history)} из {HISTORY_MONTHS} завершённых месяцев,"
+                          f" последние в {history[-1]}; прочие месяцы неизвестны, не ноль."
+                          " Окно срока, не обещанная дата."),
             })
     return found
 

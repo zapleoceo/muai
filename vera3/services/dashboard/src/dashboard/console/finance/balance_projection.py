@@ -54,7 +54,8 @@ def _shown(item: dict, day: str) -> dict:
     part = calendar_windows.on([item], day)[0] if item.get("window_start") and item.get("window_end") else item
     return {**{k: part[k] for k in ("title", "kind", "estimate", "direction", "currency", "amount", "min", "max")},
             "confidence": item.get("confidence"),
-            **({"due_start": item["due_start"], "due_end": item["due_end"]} if item.get("timing_window") else {})}
+            **({"due_start": item["due_start"], "due_end": item["due_end"]} if item.get("timing_window") else {}),
+            **({"basis": item["basis"]} if item.get("evidence_months") else {})}
 
 
 def series(selected: list[dict], included: list[dict], dates: list[str], radius: int,

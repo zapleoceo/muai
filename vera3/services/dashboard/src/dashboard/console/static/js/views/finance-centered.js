@@ -14,7 +14,8 @@ function eventText(item) {
     ? ` · диапазон ${money.format(Number(item.min))} — ${value(item.max,item.currency)}` : "";
   return (item.estimate ? "Оценка · " : "")+`${item.kind} · ${item.title}`+sum+range+
     (trust[item.confidence] ? ` · уверенность ${trust[item.confidence]}` : "")+
-    (item.due_start && item.due_end ? ` · окно срока ${shortDay(item.due_start)} — ${shortDay(item.due_end)}` : "");
+    (item.due_start && item.due_end ? ` · окно срока ${shortDay(item.due_start)} — ${shortDay(item.due_end)}` : "")+
+    (item.basis ? " · "+item.basis : "");
 }
 
 function segments(points, isKnown) {
