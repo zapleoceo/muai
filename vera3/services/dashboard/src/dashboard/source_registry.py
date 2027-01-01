@@ -45,6 +45,10 @@ CATALOG: tuple[Source, ...] = (
         note="Ответы в тредах приходят отдельным обходом — history их не отдаёт.",
     ),
     Source(
+        key="instagram", title="Instagram", icon="📸",
+        how="личный Direct раз в 10 минут, включает INSTAGRAM_DIRECT",
+    ),
+    Source(
         key="voice", title="Разговоры у ноутбука", icon="🎙",
         how="vera-listener на ноутбуке → POST /v1/voice/session",
         note="В мозг уходит выжимка и дословная расшифровка — её видно в карточке события.",
@@ -81,7 +85,7 @@ BY_KEY: dict[str, Source] = {s.key: s for s in CATALOG}
 
 
 #: приём удалён, события остались в памяти: (название, значок)
-_RETIRED = {"instagram": ("Instagram", "📸"), "trello": ("Trello", "📋")}
+_RETIRED = {"trello": ("Trello", "📋")}
 
 
 def unlisted(key: str) -> Source:

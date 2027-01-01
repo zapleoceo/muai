@@ -200,15 +200,16 @@ async def test_every_loop_of_the_console_marks_its_rest(monkeypatch):
     """Новый цикл с `asyncio.sleep` вместо `pause` служба считала бы зависшим."""
     monkeypatch.setenv("FINANCE_BYBIT_LEDGER", "on")
     monkeypatch.setenv("FINANCIER", "on")
+    monkeypatch.setenv("INSTAGRAM_DIRECT", "on")
     specs = background.specs(asyncio.Event())
     names = {spec.name for spec in specs}
-    assert len(names) == len(specs) == 15
+    assert len(names) == len(specs) == 16
     assert [spec.start for spec in specs if spec.name == "threads-refresh"] == [threads_worker.loop]
     assert "office-dependency-ready" in names
     assert "office-dependency-replay" in names
     assert "office-pm" not in names
     folder = Path(loops.__file__).parent
-    for file in ("threads_worker", "watchdog_loop", "dependency_ready", "console/prompt_nightly",
+    for file in ("threads_worker", "instagram_worker", "watchdog_loop", "dependency_ready", "console/prompt_nightly",
                  "console/office_telemetry",
                  "console/inbox/worker", "console/inbox/catchup", "console/inbox/finance_worker",
                  "console/studio_team/scheduler", "console/finance/bybit_worker", "console/finance/mono_sync",

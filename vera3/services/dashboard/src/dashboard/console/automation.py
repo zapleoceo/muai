@@ -22,7 +22,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room_events import RoomEventSubscriptionRow
 from vera_shared.timeutil import parse_iso_naive, utc_naive_now
 
-from dashboard import watchdog_loop
+from dashboard import instagram_worker, watchdog_loop
 from dashboard.console import session
 from dashboard.console.actions import require_same_origin
 from dashboard.console.agents_dispatcher import dispatcher_runtime
@@ -44,6 +44,7 @@ LOOPS = {  # имя цикла в `background.specs` → (название, гд
     "office-telemetry": ("Телеметрия Офиса", None),
     "inbox-worker": ("Разбор входящих", None),
     "finance-inbox": ("Финансовые входящие", None),
+    "instagram-direct": ("Приём Instagram Direct", instagram_worker.INTERVAL_S),
     "studio-worker": ("Исполнитель Студии: расписания, обязанности, события", scheduler.INTERVAL_S),
     "finance-bybit": ("Финансы: Bybit", None),
     "finance-bybit-ledger": ("Финансы: книга Bybit", bybit_worker.LEDGER_EVERY),
