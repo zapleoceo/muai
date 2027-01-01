@@ -118,15 +118,15 @@ async def test_presence_groups_keep_focus_and_compact_idle_without_inventing_sle
           const sessions=people.map((p,i)=>({id:p.id,live:i!==2,state:i===2?'unknown':'free',sleeping:i===0}));
           draw(sessions);
           const button=floor.querySelector('[data-vo-person="person-0"]');
-          const sleeper=button.getBoundingClientRect().height;
-          const awake=floor.querySelector('[data-vo-person="person-1"]').getBoundingClientRect().height;
+          const sleeper=button.parentElement.getBoundingClientRect().height;
+          const awake=floor.querySelector('[data-vo-person="person-1"]').parentElement.getBoundingClientRect().height;
           const compact=button.parentElement.hasAttribute('data-compact');
           const asleep=button.parentElement.dataset.presence==='sleep';
           button.focus();
           people[0].state='work';
           draw(sessions.map(s=>({...s,sleeping:false,state:'work'})));
           const preserved=document.activeElement===button && button.isConnected;
-          const expanded=button.getBoundingClientRect().height>sleeper;
+          const expanded=button.parentElement.getBoundingClientRect().height>sleeper;
           draw([]);
           return {sleeper,awake,compact,asleepInitially:asleep,preserved,expanded,
             unknown:floor.querySelectorAll('[data-presence="unknown"]').length,
@@ -307,6 +307,17 @@ async def test_seventeen_zones_share_one_canvas(served, chromium, width):
         assert layout["rails"] >= 1
         assert await office_fixture.browser.no_sideways_scroll(page)
 
+        # Check the precise four demo endpoint paths before animation, to distinguish
+        # a blocked route from a geometry refresh cancelling already-started motion.
+        routes = await office.locator(".vo-scene").evaluate("""async scene => {
+          const {sceneBox,localRect}=await import('./static/js/shell/virtual-office-geometry.js');
+          const {sceneCorridor}=await import('./static/js/shell/virtual-office-routing.js');
+          const box=sceneBox(scene),node=id=>scene.querySelector('[data-vo-station='+id+']');
+          const centre=n=>{const r=localRect(n,box);return [r.left+r.width/2,r.top+Math.min(r.height/2,50)]};
+          return [['pm','finance'],['queue','check'],['ci','deploy'],['check','queue']].map(([a,b])=>
+            [a,b,Boolean(sceneCorridor(scene,box,centre(node(a)),centre(node(b)),node(a),node(b)))]);
+        }""")
+        assert all(path[2] for path in routes), routes
         # Демо ничего не читает и не пишет: четыре вымышленных номера, один возврат.
         requests = []
         page.on("request", lambda request: requests.append(request.method) if request.method != "GET" else None)

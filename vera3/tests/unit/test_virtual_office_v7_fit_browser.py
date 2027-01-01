@@ -64,7 +64,9 @@ async def test_fit_shows_one_panorama_and_fixed_workplaces(served, chromium, wid
             visibleFurniture:[...scene.querySelectorAll('.vo-rig,.vo-art')].filter(n=>getComputedStyle(n).display!=='none').length,
             rows:active.map(n=>({height:n.offsetHeight, cards:n.querySelectorAll('[data-vo-card]').length})),
             desktop:getComputedStyle(scene).gridTemplateAreas.includes('left mid right'),
-            scale:map.getBoundingClientRect().width/map.offsetWidth};
+            scale:map.getBoundingClientRect().width/map.offsetWidth, natural:[map.offsetWidth,map.offsetHeight],
+            viewport:[viewport.clientWidth,viewport.clientHeight], columns:[...scene.querySelectorAll('.vo-column')].map(n=>[n.className,n.offsetWidth,n.offsetHeight]),
+            dimensions:zones.map(n=>[n.dataset.zone,n.offsetWidth,n.offsetHeight])};
         }""")
         assert stats["zones"] and stats["fits"], stats
         assert stats["ports"] == 17 and stats["shape"] >= 1 and stats["orthogonal"], stats
@@ -75,7 +77,7 @@ async def test_fit_shows_one_panorama_and_fixed_workplaces(served, chromium, wid
         assert stats["visibleFurniture"] == 0, stats
         assert stats["desktop"] == (width >= 1280), stats
         if width == 1363:
-            assert stats["firstScreen"] and 0.45 <= stats["scale"] <= 1, stats
+            assert stats["firstScreen"] and 0.60 <= stats["scale"] <= 1, str(stats)
         assert await fixture.browser.no_sideways_scroll(page)
         await fixture.browser.shot(page, f"office-v7-fit-{width}x{height}")
         zoom = office.get_by_role("button", name="Увеличить полотно", exact=True)

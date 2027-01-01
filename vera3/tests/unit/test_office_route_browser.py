@@ -108,7 +108,7 @@ async def test_compact_scene_keeps_station_label_and_count_readable(served, chro
           range.selectNodeContents(label);
           const station = el.closest('.vo-station').getBoundingClientRect();
           const columns = getComputedStyle(el.closest('.vo-scene')).gridTemplateColumns.split(' ').length;
-          return columns === 2 && range.getClientRects().length === 1 && [label, count].every(node => {
+          return columns === 1 && range.getClientRects().length === 1 && [label, count].every(node => {
             const rect = node.getBoundingClientRect();
             return rect.left >= station.left - 1 && rect.right <= station.right + 1;
           });

@@ -15,30 +15,32 @@ export function officeViewport(map,{changed=()=>{}}={}) {
   const less=button("−",()=>set(scale/1.25)), more=button("+",()=>set(scale*1.25));
   less.setAttribute("aria-label","Уменьшить полотно");
   more.setAttribute("aria-label","Увеличить полотно");
-  const fit=button("Вписать",()=>{zoom=null;fullFit=true;update();root.scrollTo(0,0);});
+  const fit=button("Вписать",()=>{changed();zoom=null;fullFit=true;update();root.scrollTo(0,0);});
   fit.title="Вся схема по ширине и высоте";
   const controls=h("div",{class:"vo-zoom",role:"group","aria-label":"Масштаб полотна"},less,value,more,fit);
-  function set(next) {zoom=Math.max(MIN,Math.min(MAX,next));update();}
-  // Height is stable when the page scrolls or the widget is below the fold: reserve its
-  // actual header, status/legend and the desktop dock. An already visible widget also
-  // fits the remaining viewport space.
+  function set(next) {const value=Math.max(MIN,Math.min(MAX,next));if(value!==zoom)changed();zoom=value;update();}
+  // Reserve the widget header, top chrome and dock independently of page scroll.
+  // A data update must not shift the viewport budget or reset the event journal.
   function availableHeight() {
     const height=globalThis.visualViewport?.height??globalThis.innerHeight??840;
     const rect=root.getBoundingClientRect?.(), office=root.closest?.(".vo-office")?.getBoundingClientRect();
     const header=rect&&office?Math.max(0,rect.top-office.top):100;
-    const top=rect&&rect.top>=0&&rect.top<height*.45?Math.max(header,rect.top):header;
-    return Math.max(240,Math.floor(height-top-72));
+    return Math.max(240,Math.floor(height-header-112));
   }
   function update() {
     const nextWidth=root.clientWidth;
     if(!nextWidth)return;
-    const natural=nextWidth<820?Math.max(300,nextWidth):Math.max(1260,nextWidth);
+    // Use the outer width for layout; scrollbar appearance must not rearrange the scene.
+    const outer=root.offsetWidth||nextWidth;
+    const natural=outer<820?Math.max(300,outer):Math.max(1560,outer);
     map.style.width=natural+"px";
     const last=getStored(HEIGHT,null);
     map.style.setProperty("--vo-reserve",(!loading?0:last?.width===natural?last.height:usual(natural))+"px");
     const height=map.offsetHeight, budget=availableHeight();
     const nextScale=zoom??Math.min(1,nextWidth/natural,(fullFit??nextWidth>=820)&&height?budget/height:1);
-    if(width!==natural||scale!==nextScale)changed();
+    // Refit to new content without consuming a just-arrived move. Explicit zoom
+    // and real width/layout changes still stop obsolete on-screen animations.
+    if(width&&width!==natural)changed();
     width=natural;scale=nextScale;
     root.style.maxHeight=budget+"px";
     map.style.transform=`scale(${scale})`;

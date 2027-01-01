@@ -439,10 +439,10 @@ async def test_quiet_office_still_shows_who_works_with_whom_and_whose_limit_is_o
         await expect(office.locator(".vo-sheet, [data-arrived]")).to_have_count(0)
         await page.wait_for_function("""() => {
           const stage=document.querySelector('#launcher .vo-office .vo-stage');
-          return stage && stage.getAnimations({subtree:true}).every(a => a.animationName === 'vo-typing');
-        }""", timeout=6000)  # матрица при появлении столов гаснет сама примерно за две секунды
+          return stage && stage.getAnimations({subtree:true}).every(a => a.animationName === 'vo-matrix-stream' && a.effect.target.closest('[data-state=work]'));
+        }""", timeout=6000)  # В тихой сцене матрица движется только у подтверждённо работающего.
         assert await office.locator(".vo-stage").evaluate("""el => el.getAnimations({subtree:true})
-          .filter(a => a.animationName !== 'vo-typing')
+          .filter(a => a.animationName !== 'vo-matrix-stream' || !a.effect.target.closest('[data-state=work]'))
           .map(a => [a.animationName, a.effect.target.className, a.transitionProperty])""") == []
         await browser.shot(page, "virtual-office-links-1280")
         await person("Claude-A").click()

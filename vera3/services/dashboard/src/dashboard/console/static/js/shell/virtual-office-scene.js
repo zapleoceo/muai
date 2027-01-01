@@ -40,7 +40,7 @@ const blankDesk = () => h("li", {class:"vo-blank", "aria-hidden":"true"}, h("spa
 /** Только свежий снимок рабочих мест подтверждает сон; отсутствие сигнала его не доказывает. */
 function developmentSeats(people, sessions, on) {
   const states=new Map(sessions.map(session=>[session.id,session]));
-  const groups={active:[],awake:[],sleep:[],unknown:[]};
+  const groups={awake:{active:[],compact:[]},sleep:{active:[],compact:[]},unknown:{active:[],compact:[]}};
   for(const person of people) {
     const session=states.get(person.id);
     const asleep=session?.live && session.state==="free" && session.sleeping && !person.cards.length && !person.busy;
@@ -50,13 +50,13 @@ function developmentSeats(people, sessions, on) {
     node.setAttribute("data-presence",group);
     const compact=!person.cards.length && !person.busy && person.state!=="work";
     if(compact)node.setAttribute("data-compact","");
-    groups[compact?group:"active"].push(node);
+    groups[group][compact?"compact":"active"].push(node);
   }
-  const labels={active:"Рабочие места",awake:"На связи",sleep:"Подтверждённый сон",unknown:"Состояние неизвестно"};
-  return Object.entries(groups).flatMap(([group,nodes])=>nodes.length ? [
+  const labels={awake:"На связи",sleep:"Подтверждённый сон",unknown:"Состояние неизвестно"};
+  return Object.entries(groups).flatMap(([group,{active,compact}])=>{const nodes=[...active,...compact];return nodes.length ? [
     h("li",{class:"vo-group-title","data-key":"presence-"+group},h("h4",{},labels[group],h("strong",{},nodes.length))),
     ...nodes,
-  ] : []);
+  ] : [];});
 }
 
 /** @param {{stations:object, people:object[], known:boolean, loading:boolean, empty:string|null}} view @param {{open:Function, openPerson:Function, selected:string|null}} on */

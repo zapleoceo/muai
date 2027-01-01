@@ -44,6 +44,23 @@ test("fit, zoom, resizing and scene growth retain a single map and bounded contr
   view.destroy();assert.deepEqual(observers.at(-1).observed,[]);
 });
 
+test("automatic fit to more cards does not reset an already observed journal",()=>{
+  const map=new Element("map");map.offsetHeight=600;
+  let stopped=0;
+  const view=officeViewport(map,{changed:()=>stopped++});
+  view.root.clientWidth=1363;view.root.offsetWidth=1363;
+  view.hold(false,true);
+  const before=stopped, oldScale=map.style.transform;
+  map.offsetHeight=1250;observers.at(-1).fn();
+  assert.notEqual(map.style.transform,oldScale);
+  assert.equal(stopped,before);
+  view.root.clientWidth=1348;view.update();
+  assert.equal(stopped,before,"Scrollbar does not resize natural layout or reset the event log");
+  view.controls.children[2].onclick();
+  assert.ok(stopped>before,"Explicit zoom may stop stale visual motion");
+  view.destroy();
+});
+
 test("scaled, scrolled DOM keeps forward and reverse corridors in scene coordinates",()=>{
   for(const scale of [.25,.5,1,2]) {
     const left=-100,top=-40;
