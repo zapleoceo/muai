@@ -278,7 +278,7 @@ body.dark .vo-office {--vo-panel:#142a32; --vo-floor:#102128;}
 .vo-office .vo-scene .vo-presence-note h4 {font-weight:400;}
 .vo-office .vo-desks > li:not(.vo-group-title):not([data-compact]) {
  position:relative; display:grid; grid-template-columns:45px minmax(0,1fr); grid-template-rows:auto 1fr; align-items:start; min-height:84px;
- flex:0 0 var(--vo-seat-w); width:var(--vo-seat-w); max-width:var(--vo-seat-w); min-width:var(--vo-seat-w);
+ flex:1 1 var(--vo-seat-w); width:auto; max-width:100%; min-width:0;
  padding:5px; gap:3px; border:1px solid color-mix(in srgb,var(--accent) 24%,transparent);
  border-radius:5px; background:color-mix(in srgb,var(--vo-panel) 85%,var(--accent));
 }
@@ -303,20 +303,24 @@ body.dark .vo-office {--vo-panel:#142a32; --vo-floor:#102128;}
 }
 .vo-office .vo-person .vo-table::before,.vo-office .vo-person .vo-table::after {display:none;}
 .vo-office .vo-scene .vo-current {grid-column:2;grid-row:2; margin:0; min-height:0; justify-items:start; gap:2px; padding:0; color:var(--muted);}
-.vo-office .vo-scene [data-has-cards] .vo-current {grid-row:2; z-index:2; pointer-events:none;}
+.vo-office .vo-scene [data-has-cards] .vo-current {
+ grid-column:1/-1; grid-row:2; grid-template-columns:subgrid; column-gap:inherit; z-index:2; pointer-events:none;
+}
+.vo-office .vo-scene [data-has-cards] .vo-current-state {grid-column:2;}
+.vo-office .vo-scene [data-has-cards] .vo-card-numbers {grid-column:1/-1;}
 .vo-office .vo-scene [data-has-cards] .vo-current button {pointer-events:auto;}
-.vo-office .vo-scene [data-has-cards] .vo-person {min-height:16px;}
+.vo-office .vo-scene [data-has-cards] .vo-person-face {position:static;}
 .vo-office .vo-current-state {font-size:var(--fs-xs); line-height:1.2; min-width:0; overflow-wrap:anywhere;}
-.vo-office .vo-card-numbers[data-layout="desk"] {display:grid;gap:1px; width:100%; min-width:0;}
+.vo-office .vo-card-numbers[data-layout="desk"] {display:grid; grid-template-columns:minmax(0,1fr); gap:1px; width:100%; min-width:0;}
 .vo-office .vo-card-numbers[data-layout="desk"] .vo-timing-head,
 .vo-office .vo-card-numbers[data-layout="desk"] button {
- display:grid; grid-template-columns:minmax(48px,1fr) 70px; gap:2px; width:100%; min-width:0; text-align:left; border:0;
+ display:grid; grid-template-columns:minmax(0,1fr) repeat(2,minmax(12ch,1fr)); gap:2px; width:100%; min-width:0; text-align:left; border:0;
  padding:1px 0; min-height:0; height:auto; color:var(--ink); background:none; font:10px/1.2 ui-monospace,monospace;
 }
-.vo-office .vo-card-numbers[data-layout="desk"] .vo-timing-head {grid-template-columns:minmax(48px,1fr) 34px 34px;font-size:8px;color:var(--muted);}
-.vo-office .vo-card-numbers[data-layout="desk"] .vo-card-timing {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:2px;}
+.vo-office .vo-card-numbers[data-layout="desk"] .vo-timing-head {color:var(--muted);}
+.vo-office .vo-card-numbers[data-layout="desk"] .vo-card-timing {display:contents; font:inherit;}
 .vo-office .vo-card-numbers[data-layout="desk"] :is(.vo-time-label) {display:none;}
-.vo-office .vo-card-numbers[data-layout="desk"] time {overflow-wrap:anywhere; font-size:9px; line-height:1.15;}
+.vo-office .vo-card-numbers[data-layout="desk"] time {white-space:nowrap;}
 .vo-office .vo-card-numbers[data-layout="desk"] b {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .vo-office .vo-card-numbers[data-layout="desk"] button:hover {background:var(--tint);}
 .vo-office .vo-desks > [data-compact] {

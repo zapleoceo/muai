@@ -153,12 +153,12 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
           return dot.top >= face.bottom;
         }""")
         await expect(lead.locator(".vo-tasks b")).to_have_text("2")
-        # Полный смысл остаётся в панели; на фиксированном месте видны только номера и времена.
+        # Полный смысл остаётся в панели; на рабочем месте видны только номера и времена.
         assert await lead.evaluate("""el => {
           const seat=el.closest('[data-seat]');
           const box=seat.getBoundingClientRect();
-          return seat.offsetWidth===216 && [...seat.querySelectorAll('[data-vo-card]')].every(s=>{
-            const r=s.getBoundingClientRect(); return r.left>=box.left-1 && r.right<=box.right+1;
+          return [...seat.querySelectorAll('[data-vo-card]')].every(s=>{
+            const r=s.getBoundingClientRect(); return r.left>=box.left-1 && r.right<=box.right+1 && r.width>=box.width-13;
           });
         }""")
         await expect(person("Claude-B")).to_contain_text("пауза по квоте")
