@@ -1,5 +1,6 @@
 /** Сцена Офиса: 17 зон на одном полотне, стадии по ходу работы и ветви рядом. Только рисунок, данные приходят готовыми. */
 import { h } from "../dom.js";
+import { plural } from "../ui.js";
 import { silhouette } from "../faces.js";
 import { ART, stack } from "./virtual-office-art.js";
 import { cardNumbers, desk, loadDots, stationAvatar, stationName } from "./virtual-office-details.js";
@@ -42,13 +43,16 @@ function developmentSeats(people, sessions, on) {
   const states=new Map(sessions.map(session=>[session.id,session]));
   const groups={active:[],awake:[],sleep:[],unknown:[]};
   let activeUnknown=0;
-  for(const person of people) {
+  // Длинный список занимает весь ряд, поэтому такие места идут после узких: узкие заполняют ряды парами.
+  const wide=person=>person.cards.length>4;
+  for(const person of [...people.filter(p=>!wide(p)),...people.filter(wide)]) {
     const session=states.get(person.id);
     const asleep=session?.live && session.state==="free" && session.sleeping && !person.cards.length && !person.busy;
     const group=asleep?"sleep":session?.live && session.state!=="unknown"?"awake":"unknown";
     const node=desk(person,{now:on.now,nameOf:on.nameOf,selected:on.selected==="person:"+person.id,
       openTask:on.openTask,routes:on.routes,open:event=>on.openPerson(person.id,event.currentTarget)});
     node.setAttribute("data-presence",group);
+    if(wide(person))node.setAttribute("data-wide","");
     const compact=!person.cards.length && !person.busy && person.state!=="work";
     if(compact)node.setAttribute("data-compact","");
     else if(group==="unknown")activeUnknown++;
@@ -58,7 +62,7 @@ function developmentSeats(people, sessions, on) {
   // Live work and unsignalled holders share the same compact physical rows.
   // The count of unsignalled holders stays explicitly labelled, never called awake.
   const notice=activeUnknown?h("span",{class:"vo-presence-note","data-key":groups.unknown.length?"active-unknown":"presence-unknown"},
-    h("h4",{},"Состояние неизвестно у ",h("strong",{},activeUnknown)," рабочих мест")):null;
+    h("h4",{},"Состояние неизвестно у ",h("strong",{},activeUnknown)," "+plural(activeUnknown,"рабочего места","рабочих мест","рабочих мест"))):null;
   return Object.entries(groups).flatMap(([group,nodes])=>nodes.length ? [
     h("li",{class:"vo-group-title","data-key":"presence-"+group},h("h4",{},labels[group],h("strong",{},nodes.length)),
       group==="active"?notice:null),
