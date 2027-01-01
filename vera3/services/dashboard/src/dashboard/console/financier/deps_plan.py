@@ -6,6 +6,8 @@ from datetime import UTC, date
 from decimal import Decimal
 from typing import Any
 
+from sqlalchemy import bindparam, text
+from vera_shared.db.engine import get_session
 from vera_shared.finance import (
     explain_owner_rules,
     explain_pass,
@@ -21,6 +23,25 @@ from vera_shared.finance import obligations as obligations_repo
 async def obligations(refs: set[str]) -> list[dict[str, Any]]:
     return [*await obligations_repo.list_obligations(refs, "i_owe"),
             *await obligations_repo.list_obligations(refs, "owed_to_me")]
+
+
+async def evidence_obligations(refs: set[str], event_id: int, query: str) -> list[dict[str, Any]]:
+    """At most two existing owner records: an exact event link, or a literal title candidate."""
+    if not query and not event_id:
+        return []
+    # Source links also find a paid/closed obligation; a title match does not prove linkage.
+    stmt = text("SELECT o.id, o.direction, o.kind, o.title, o.currency, o.total_amount, o.remaining_amount,"
+                " o.status, o.terms, CASE WHEN EXISTS (SELECT 1 FROM fin_obligation_sources x"
+                " WHERE x.obligation_id=o.id AND x.event_id=:event) THEN 1 ELSE 0 END AS linked"
+                " FROM fin_obligations o WHERE o.scope_ref IN :refs AND o.source='owner' AND ("
+                " EXISTS (SELECT 1 FROM fin_obligation_sources x WHERE x.obligation_id=o.id AND x.event_id=:event)"
+                " OR (:query <> '' AND lower(o.title) LIKE :pattern ESCAPE '!'))"
+                " ORDER BY linked DESC, o.id LIMIT 2").bindparams(bindparam("refs", expanding=True))
+    literal = query.lower().replace('!', '!!').replace('%', '!%').replace('_', '!_')
+    async with get_session() as db:
+        found = await db.execute(stmt, {"event": event_id, "refs": obligations_repo.allowed_scope(refs),
+                                        "query": query, "pattern": f"%{literal}%"})
+        return [dict(row) for row in found.mappings()]
 
 
 async def open_plan(refs: set[str], start: date, end: date) -> list[dict[str, Any]]:

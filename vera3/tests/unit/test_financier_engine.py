@@ -915,3 +915,107 @@ async def test_inferred_veranda_receipt_remains_actual_finance_review_not_verifi
     assert await _body(sqlite_db, EVENT_KIND) is None
     assert await sql(sqlite_db, "SELECT count(*) FROM fin_tx_links") == [(0,)]
     assert await sql(sqlite_db, "SELECT count(*) FROM fin_transactions") == [(0,)]
+
+
+@pytest.mark.parametrize("linked", [True, False])
+async def test_answered_finance_evidence_navigation_is_bounded(sqlite_db, broker, linked):
+    from dashboard.console.inbox import clarifications
+
+    await _seed(sqlite_db, project="personal", money=False)
+    # Actual pre-existing owner record with or without a canonical source link.
+    await sql(sqlite_db, """CREATE TABLE fin_obligations (
+        id INTEGER PRIMARY KEY, direction TEXT, kind TEXT, title TEXT, currency TEXT,
+        total_amount NUMERIC, remaining_amount NUMERIC, status TEXT, terms TEXT,
+        scope_ref TEXT, source TEXT
+    )""")
+    await sql(sqlite_db, "CREATE TABLE fin_obligation_sources (obligation_id INTEGER, event_id INTEGER)")
+    await sql(sqlite_db, """INSERT INTO fin_obligations VALUES
+        (41, 'owed_to_me', 'debt', 'Fixture debt', 'USD', 25, 25, 'active', 'Fixture terms', 'manual:self', 'owner'),
+        (42, 'owed_to_me', 'debt', 'Fixture debt', 'USD', 25, 25, 'active', 'Foreign scope', 'foreign', 'owner')""")
+    if linked:
+        await sql(sqlite_db, "INSERT INTO fin_obligation_sources VALUES (41, 81)")
+    assert await _review() == ((1, 0), set())
+    assert (await clarifications.answer(81, {"answer": "Fixture debt already recorded"}))["accepted"]
+    original = await _body(sqlite_db, "inbox_clarification")
+    broker.replies = ['{"decision":"clarify","reason":"Проверить основание"}',
+                      '{"tool":"obligation.find","args":{"query":"Fixture debt"}}',
+                      '{"decision":"exclude","reason":"Уже учтено","evidence":"obligation:41"}']
+    assert await _review() == ((0, 0), {81})
+    await _tick(2)
+    assert (await _body(sqlite_db))["closed_question_reviewed"]
+    assert (await event_review.handover(81)).evidence
+    assert await _review() == ((0, 0), {81})
+    assert await _review() == ((0, 0), {81})
+    await _tick(6)
+    result = await _body(sqlite_db)
+    assert result["decision"] == ("exclude" if linked else "clarify")
+    assert result["evidence_pass"]["status"] == ("confirmed" if linked else "candidate")
+    assert result["evidence_pass"]["confirmed"] == ("obligation:41" if linked else None)
+    assert "Fixture debt" not in str(result)
+    assert "Foreign scope" not in str(broker.posts)
+    assert len(broker.posts) == 3
+    assert await _review() == ((0, 0), set())
+    await _tick(2)
+    assert len(broker.posts) == 3
+    assert await _body(sqlite_db, "inbox_clarification") == original
+    assert await sql(sqlite_db, "SELECT count(*) FROM fin_tx_links") == [(0,)]
+    assert await sql(sqlite_db, "SELECT remaining_amount FROM fin_obligations ORDER BY id") == [(25,), (25,)]
+
+
+async def test_answered_finance_evidence_navigation_denies_business_and_write(sqlite_db, broker, monkeypatch):
+    from dashboard.console.financier import event_evidence
+    from vera_shared.inbox.policy import Policy
+
+    forbidden = AsyncMock(side_effect=AssertionError("cross-scope read"))
+    monkeypatch.setattr(event_evidence.deps_plan, "evidence_obligations", forbidden)
+    monkeypatch.setattr(event_evidence.deps_ledger, "transactions", forbidden)
+    row = {"event_id": 81, "project": "veranda", "terminal_question": "answered"}
+    policy = Policy("veranda", "finance", "fixture", "fixture")
+    assert await event_evidence.lookup(row, policy, CTX, {"tool": "obligation.find", "args": {"query": "Fixture"}}) == {"status": "denied"}
+    forbidden.assert_not_awaited()
+    await _seed(sqlite_db, project="personal", money=False)
+    from dashboard.console.inbox import clarifications
+
+    assert await _review() == ((1, 0), set())
+    assert (await clarifications.answer(81, {"answer": "Fixture debt already recorded"}))["accepted"]
+    broker.replies = ['{"decision":"clarify","reason":"Проверить основание"}',
+                      '{"tool":"tx.record","args":{"kind":"expense"}}']
+    assert await _review() == ((0, 0), {81})
+    await _tick(2)
+    assert await _review() == ((0, 0), {81})
+    await _tick(4)
+    result = await _body(sqlite_db)
+    assert result["decision"] == "clarify" and result["evidence_pass"]["status"] == "invalid"
+    assert len(broker.posts) == 2 and await _review() == ((0, 0), set())
+    forbidden.assert_not_awaited()
+
+
+async def test_answered_finance_prior_receipt_is_only_a_candidate(sqlite_db, broker):
+    from dashboard.console.inbox import clarifications
+
+    await _seed(sqlite_db, project="personal", money=False)
+    await sql(sqlite_db, "INSERT INTO fin_accounts VALUES (1, 'Mine', 'USD', 'mono:k1'), (2, 'Foreign', 'USD', 'mono:k2')")
+    await sql(sqlite_db, """INSERT INTO fin_transactions VALUES
+        (41, 1, 'statement', '2026-12-19 10:00:00', '2026-12-19', 25, 'USD', 'Fixture sender', 'Known loan'),
+        (42, 2, 'statement', '2026-12-19 10:00:00', '2026-12-19', 25, 'USD', 'Fixture sender', 'Foreign payment')""")
+    from vera_shared.db.models import EventRow
+
+    async with sqlite_db() as db:
+        db.add(EventRow(id=82, source="telegram", source_event_id="82", occurred_at=NOW,
+                        project="personal", content_text="Private old receipt", triage_status="done", metadata_={}))
+    await sql(sqlite_db, "INSERT INTO fin_tx_links VALUES (41, 82, 'receipt', 1, 'owner')")
+    assert await _review() == ((1, 0), set())
+    assert (await clarifications.answer(81, {"answer": "Fixture sender, 25 USD, 2026-12-19"}))["accepted"]
+    broker.replies = ['{"decision":"clarify","reason":"Проверить основание"}',
+        '{"tool":"tx.search","args":{"counterparty":"Fixture sender","amount":"25","currency":"USD","day":"2026-12-19"}}',
+        '{"decision":"exclude","reason":"Совпало","evidence":"tx:41"}']
+    assert await _review() == ((0, 0), {81})
+    await _tick(2)
+    assert await _review() == ((0, 0), {81})
+    await _tick(6)
+    result = await _body(sqlite_db)
+    assert result["decision"] == "clarify" and result["evidence_pass"]["status"] == "candidate"
+    assert "prior_receipt_exists" in str(broker.posts[-1]) and "Known loan" in str(broker.posts[-1])
+    assert "Private old receipt" not in str(broker.posts) and "Foreign payment" not in str(broker.posts)
+    assert await sql(sqlite_db, "SELECT tx_id,event_id FROM fin_tx_links") == [(41, 82)]
+    assert await _review() == ((0, 0), set()) and len(broker.posts) == 3

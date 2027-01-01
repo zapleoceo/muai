@@ -182,10 +182,28 @@ async def test_answer_is_reviewed_once_and_not_equated_with_no_operation(sqlite_
     else:
         assert review["closed_question_reviewed"] and review["waiting"] is False
         assert (await event_queue.progress())["left_reasons"] == {"question_unavailable": 1}
+    expected = 2 if legacy else 1
+    if not confirmed:
+        # The new navigation is one separate, real queued step. A model that
+        # cannot name a route leaves the original unresolved decision intact.
+        assert (await event_review.handover(81)).evidence
+        before_ids = {item["id"] for item in await store.rows()}
+        assert await _review() == ((0, 0), {81})
+        expected += 1
+        assert await _review() == ((0, 0), {81}) and len(await _handed()) == expected
+        step, = (item for item in await store.rows() if item["id"] not in before_ids)
+        request = await engine_role._prepare_event(step, CTX)
+        assert isinstance(request, roles.Request) and request.memo["evidence"] == "lookup"
+        done = await engine_role._apply_event({**step, "memo": request.memo}, '{"tool":null}', CTX)
+        assert isinstance(done, roles.Done) and done.effect
+        await done.effect()
+        review = await _body(sqlite_db)
+        assert review["decision"] == "clarify" and review["reason"] == result[1]
+        assert review["evidence_pass"]["status"] == "unavailable"
     assert (await event_review.handover(81)).decided
     assert await _review() == ((0, 0), set())
     assert await _body(sqlite_db, QUESTION) == original and await _body(sqlite_db) == review
-    assert len(await _handed()) == (2 if legacy else 1)
+    assert len(await _handed()) == expected
     assert await sql(sqlite_db, "SELECT count(*) FROM fin_tx_links") == [(0,)]
 
     # Subsequent evidence invalidates this result and is actually handed to the engine.
