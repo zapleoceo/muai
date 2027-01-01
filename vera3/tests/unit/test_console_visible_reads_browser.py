@@ -2,7 +2,13 @@
 from __future__ import annotations
 
 import pytest
-from test_console_live_store_browser import AT, chromium, new_page, served, task  # noqa: F401
+from test_console_live_store_browser import (  # noqa: F401
+    AT,
+    chromium,
+    new_page,
+    served,
+    task,
+)
 
 pytestmark = pytest.mark.asyncio
 
