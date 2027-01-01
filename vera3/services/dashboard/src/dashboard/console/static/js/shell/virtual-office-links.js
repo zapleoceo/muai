@@ -1,6 +1,7 @@
 /** Кто с кем работает: тонкие неподвижные линии между местами. Видны и в тихое время, движения не дают. */
 import { localRect, sceneBox } from "./virtual-office-geometry.js";
 import { svg } from "../kit.js";
+import { sceneCorridor } from "./virtual-office-routing.js";
 
 /** @param {HTMLElement} scene сцена; слой лежит под столами и участками */
 export function workLinks(scene) {
@@ -12,9 +13,9 @@ export function workLinks(scene) {
       const r = localRect(node.querySelector(".portrait") ?? node,box);
       return [r.left + r.width / 2, r.top + r.height / 2];
     };
-    layer.replaceChildren(...pairs.filter(({from, to}) => from.isConnected && to.isConnected).map(({key, from, to}) => {
-      const [x1, y1] = centre(from), [x2, y2] = centre(to), lift = Math.min(40, Math.hypot(x2 - x1, y2 - y1) / 8);
-      return svg("path", {"data-link":key, d:`M${x1} ${y1}Q${(x1 + x2) / 2} ${(y1 + y2) / 2 - lift} ${x2} ${y2}`});
+    layer.replaceChildren(...pairs.filter(({from, to}) => from.isConnected && to.isConnected).flatMap(({key, from, to}) => {
+      const path=sceneCorridor(scene,box,centre(from),centre(to),from,to);
+      return path?.points.length>1?[svg("path",{"data-link":key,d:"M"+path.points.map(p=>p.join(" ")).join("L")})]:[];
     }));
   }
   new ResizeObserver(draw).observe(scene);

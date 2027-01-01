@@ -19,7 +19,7 @@ pytestmark = pytest.mark.asyncio
 
 
 async def _open(chromium, served, width, fixtures, clock=None):
-    context = await chromium.new_context(viewport={"width": width, "height": 840}, reduced_motion="no-preference")
+    context = await chromium.new_context(viewport={"width": width, "height": fixtures.get("height", 840)}, reduced_motion="no-preference")
     await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": browser.console_token(),
                                 "url": served}])
     await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)

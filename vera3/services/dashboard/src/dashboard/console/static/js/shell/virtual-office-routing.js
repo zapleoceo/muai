@@ -103,8 +103,9 @@ export function sceneCorridor(scene,box,from,to,source,target) {
     if(!n||[...nodes].some(parent=>parent&&parent!==n&&parent.contains(n)))continue;
     const r=localRect(n,box);
     if(!r.width||!r.height)continue;
-    rects.set(n,{left:r.left-8,right:r.right+8,
-      top:r.top-8,bottom:r.bottom+8});
+    const margin=n.hasAttribute?.("data-compact")?2:n.matches?.(".vo-desks > li[data-seat]")?5:8;
+    rects.set(n,{left:r.left-margin,right:r.right+margin,
+      top:r.top-margin,bottom:r.bottom+margin});
   }
   return corridorPath({from,to,source:rects.get(start),target:rects.get(end),
     obstacles:[...rects.values()],width:box.width,height:box.height});

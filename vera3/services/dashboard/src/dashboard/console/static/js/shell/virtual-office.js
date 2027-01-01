@@ -73,7 +73,7 @@ export function virtualOffice(ctx) {
   function settle() {s.hallReady=false;moved.reset();talked.reset();air.stop();studio.stop();floor.getAnimations().forEach(a=>a.cancel());}
 
   function draw() {
-    const priorHall=floor.querySelector(".vo-hall"), priorCount=s.people.length, priorHeight=priorHall?.getBoundingClientRect().height;
+    const priorHall=floor.querySelector(".vo-hall"), priorCount=s.people.length, priorHeight=priorHall?.offsetHeight;
     const now=Date.now(), overview=safeData("overview"), sources=peopleSources(now);
     root.dataset.activityState=sourceState("activity",now);
     s.state=mapData(safeData("board"),safeData("inbox"));
@@ -103,12 +103,13 @@ export function virtualOffice(ctx) {
     {open:select,routes:(safeData("board")?.items??[]).flatMap(i=>i.public_route?[i.public_route]:[]),openTask:(room,id)=>ctx.task(room,id),openPerson:(id,node)=>select(PERSON+id,node),selected:s.selected,now,nameOf}),snapshot),true);
     const hall=floor.querySelector(".vo-hall");
     if(priorHeight && s.hallReady && sources==="fresh" && priorCount!==s.people.length && !media.matches && shown()) {
-      const height=hall.getBoundingClientRect().height;
+      const height=hall.offsetHeight;
       if(height!==priorHeight)hall.animate([{height:priorHeight+"px"},{height:height+"px"}],{duration:320,easing:"ease-out"});
     }
     s.hallReady=sources==="fresh";
     const states=Object.values(s.stations).map(at=>at.state);
     viewport.hold(states.includes("loading"),sources==="fresh"&&sourceState("board",now)==="fresh");
+    lanes.draw();
     showLinks();
     air.keep();
     const doubtful=["board","inbox","agents","activity"].filter(k=>!["fresh","loading"].includes(sourceState(k,now))).map(k=>`${k==="activity"?"Передачи":SOURCE[k]}: ${STATUS[sourceState(k,now)]}`);

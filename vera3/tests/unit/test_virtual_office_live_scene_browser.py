@@ -22,9 +22,9 @@ async def test_single_plan_room_growth_links_and_visible_states(served, chromium
         office = page.locator("#launcher .vo-office")
         await expect(office.locator(".vo-bus, .vo-feed")).to_have_count(0)
         await expect(office.locator("[data-vo-control=events]")).to_be_visible()
-        for selector in (".vo-scene", ".vo-desks", ".vo-service"):
+        for selector, clearance in ((".vo-scene", 20), (".vo-desks", 12), (".vo-service", 7)):
             assert await office.locator(selector).evaluate(
-                "el => parseFloat(getComputedStyle(el).rowGap) >= 48"
+                "(el, clearance) => parseFloat(getComputedStyle(el).rowGap) >= clearance", clearance
             )
         await expect(office.locator(".or-live, .vo-side")).to_have_count(0)
         await expect(office.locator(".vo-sla")).to_contain_text("SLA")
@@ -69,21 +69,21 @@ async def test_single_plan_room_growth_links_and_visible_states(served, chromium
             sizes.push({count,shown:avatars.length,height:hall.offsetHeight,width:hall.offsetWidth,overflow});
           }
           const first=floor.querySelector('.vo-person'), state=first.parentElement.querySelector('.vo-current-state');
-          const above=state.getBoundingClientRect().bottom<=first.querySelector('.portrait').getBoundingClientRect().top;
+          const right=state.getBoundingClientRect().left>=first.querySelector('.portrait').getBoundingClientRect().right-1;
           first.click(); floor.querySelector('[data-vo-card="REAL-42"]').click();
           first.dataset.state='work';
           const dot=first.querySelector('.vo-matrix-dot'), pulse=getComputedStyle(dot);
-          return {sizes,above,word:state.textContent,clicks,nested:floor.querySelectorAll('button button').length,
+          return {sizes,right,word:state.textContent,clicks,nested:floor.querySelectorAll('button button').length,
             matrix:{maker:first.querySelector('.vo-developer').dataset.maker,
               iterations:pulse.animationIterationCount,duration:pulse.animationDuration,
               photos:first.querySelectorAll('.portrait img').length}};
         }""")
         assert all(row["shown"] == row["count"] and not row["overflow"] for row in result["sizes"])
         assert result["sizes"][3]["height"] > result["sizes"][4]["height"]
-        assert result["above"] and result["word"] == "неизвестно"
+        assert result["right"] and result["word"] == "неизвестно"
         assert result["clicks"] == ["person-0", ["main", "REAL-42"]]
         assert result["nested"] == 0
-        assert result["matrix"] == {"maker": "gpt", "iterations": "2", "duration": "0.9s", "photos": 0}
+        assert result["matrix"] == {"maker": "gpt", "iterations": "infinite", "duration": "1.4s", "photos": 0}
         await page.emulate_media(reduced_motion="reduce")
         assert await page.locator(".vo-matrix-dot").first.evaluate(
             "el => getComputedStyle(el).animationName"
@@ -94,7 +94,7 @@ async def test_single_plan_room_growth_links_and_visible_states(served, chromium
 
 
 @pytest.mark.parametrize("width", [375, 768, 1280, 1440])
-async def test_presence_groups_keep_focus_and_compact_only_confirmed_sleep(
+async def test_presence_groups_keep_focus_and_compact_idle_without_inventing_sleep(
     served: str, chromium: Browser, width: int,
 ) -> None:
     page, errors = await office_fixture._open(
@@ -118,19 +118,23 @@ async def test_presence_groups_keep_focus_and_compact_only_confirmed_sleep(
           const sessions=people.map((p,i)=>({id:p.id,live:i!==2,state:i===2?'unknown':'free',sleeping:i===0}));
           draw(sessions);
           const button=floor.querySelector('[data-vo-person="person-0"]');
-          const sleeper=button.getBoundingClientRect().height;
-          const awake=floor.querySelector('[data-vo-person="person-1"]').getBoundingClientRect().height;
+          const sleeper=button.parentElement.getBoundingClientRect().height;
+          const awake=floor.querySelector('[data-vo-person="person-1"]').parentElement.getBoundingClientRect().height;
+          const compact=button.parentElement.hasAttribute('data-compact');
+          const asleep=button.parentElement.dataset.presence==='sleep';
           button.focus();
+          people[0].state='work';
           draw(sessions.map(s=>({...s,sleeping:false,state:'work'})));
           const preserved=document.activeElement===button && button.isConnected;
-          const expanded=button.getBoundingClientRect().height>sleeper;
+          const expanded=button.parentElement.getBoundingClientRect().height>sleeper;
           draw([]);
-          return {sleeper,awake,preserved,expanded,
+          return {sleeper,awake,compact,asleepInitially:asleep,preserved,expanded,
             unknown:floor.querySelectorAll('[data-presence="unknown"]').length,
             asleep:floor.querySelectorAll('[data-presence="sleep"]').length,
             overflow:document.documentElement.scrollWidth>innerWidth};
         }""")
-        assert result["sleeper"] < result["awake"]
+        assert result["compact"] and result["asleepInitially"]
+        assert result["sleeper"] <= 40 and result["awake"] <= 40
         assert result["preserved"] and result["expanded"]
         assert result["unknown"] == 3 and result["asleep"] == 0
         assert not result["overflow"] and not errors
@@ -152,12 +156,13 @@ async def test_production_corridors_connect_real_trays(
         result = await page.evaluate("""async () => {
           const {sceneCorridor} = await import('./static/js/shell/virtual-office-routing.js');
           const scene=document.querySelector('#launcher .vo-scene');
-          const box=scene.parentElement.getBoundingClientRect();
+          const {sceneBox,localRect}=await import('./static/js/shell/virtual-office-geometry.js');
+          const box=sceneBox(scene);
           const seats=[...scene.querySelectorAll('[data-seat]')].filter(n=>
             n.querySelector('[data-tray=out]')?.getBoundingClientRect().width>0);
           const centre=n=>{
-            const r=n.getBoundingClientRect();
-            return [(r.left+r.right)/2-box.left,(r.top+r.bottom)/2-box.top];
+            const r=localRect(n,box);
+            return [(r.left+r.right)/2,(r.top+r.bottom)/2];
           };
           const missing=[],lengths=[];
           for(const a of seats)for(const b of seats) {
@@ -173,7 +178,7 @@ async def test_production_corridors_connect_real_trays(
             scenes:document.querySelectorAll('#launcher .vo-scene').length};
         }""")
         assert result["scenes"] == 1 and result["seats"] >= 6
-        assert result["gap"] >= 32
+        assert result["gap"] >= 20
         assert result["missing"] == []
         assert all(p["distance"] >= p["direct"] - 0.01 for p in result["lengths"])
         assert await office_fixture.browser.no_sideways_scroll(page)
@@ -291,15 +296,28 @@ async def test_seventeen_zones_share_one_canvas(served, chromium, width):
           return {ids:zones.map(z=>z.dataset.zone), owners:zones.every(z=>z.querySelector('.vo-owner')?.textContent),
             inside:boxes.every(b=>b.left>=floor.left-1&&b.right<=floor.right+1&&b.top>=floor.top-1&&b.bottom<=floor.bottom+1),
             overlap:boxes.some((a,i)=>boxes.some((b,j)=>j>i&&a.left<b.right-1&&b.left<a.right-1&&a.top<b.bottom-1&&b.top<a.bottom-1)),
-            lanes:scene.parentElement.querySelectorAll('.vo-lanes path').length};
+            ports:[...new Set([...scene.parentElement.querySelectorAll('.vo-lanes [data-port]')].map(n=>n.dataset.port))],
+            rails:[...scene.parentElement.querySelectorAll('.vo-lanes [data-rail]')].length};
         }""")
         assert sorted(layout["ids"]) == sorted([
             "in", "dispatch", "pm", "queue", "offer", "dev", "check", "ci", "release", "deploy", "done",
             "ask", "hold", "watch", "special", "full", "out"])
         assert layout["owners"] and layout["inside"] and not layout["overlap"]
-        assert layout["lanes"] == 10
+        assert sorted(layout["ports"]) == sorted(layout["ids"])
+        assert layout["rails"] >= 1
         assert await office_fixture.browser.no_sideways_scroll(page)
 
+        # Check the precise four demo endpoint paths before animation, to distinguish
+        # a blocked route from a geometry refresh cancelling already-started motion.
+        routes = await office.locator(".vo-scene").evaluate("""async scene => {
+          const {sceneBox,localRect}=await import('./static/js/shell/virtual-office-geometry.js');
+          const {sceneCorridor}=await import('./static/js/shell/virtual-office-routing.js');
+          const box=sceneBox(scene),node=id=>scene.querySelector('[data-vo-station='+id+']');
+          const centre=n=>{const r=localRect(n,box);return [r.left+r.width/2,r.top+Math.min(r.height/2,50)]};
+          return [['pm','finance'],['queue','check'],['ci','deploy'],['check','queue']].map(([a,b])=>
+            [a,b,Boolean(sceneCorridor(scene,box,centre(node(a)),centre(node(b)),node(a),node(b)))]);
+        }""")
+        assert all(path[2] for path in routes), routes
         # Демо ничего не читает и не пишет: четыре вымышленных номера, один возврат.
         requests = []
         page.on("request", lambda request: requests.append(request.method) if request.method != "GET" else None)

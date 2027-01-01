@@ -87,7 +87,7 @@ test("the development room follows the complete live composition without a seat 
     const nodes=sceneView({stations,people:Array.from({length:count},(_,i)=>person(i)),known:true,loading:false,
       empty:null,inbox:{sla:{in_time_share:.9,total:10,target_ms:1000}}},
     {now:Date.now(),nameOf:()=>"",open:()=>{},openPerson:()=>{},openTask:()=>{}});
-    const hall=nodes.find(n=>n.className==="vo-hall");
+    const hall=nodes.flatMap(walk).find(n=>n.className==="vo-hall");
     assert.equal(hall.attributes["data-people"],String(count));
     assert.equal(walk(hall).filter(n=>n.className==="vo-person").length,count);
     assert.match(nodes.map(n=>n.textContent).join(""),/SLA · 24 часа · 90/);
@@ -182,7 +182,7 @@ test("development groups require confirmed presence and keep cards and seat acti
   const clicked=[], on={now:Date.now(),nameOf:()=>"",open:()=>{},
     openPerson:(id,node)=>clicked.push([id,node]),openTask:()=>{},routes:[{room:"main",task_id:"42"}]};
   const draw=rows=>sceneView({stations,people,sessions:rows,known:true,loading:false,empty:null},on)
-    .find(node=>node.className==="vo-hall");
+    .flatMap(walk).find(node=>node.className==="vo-hall");
   const before=JSON.stringify({people,sessions});
   const hall=draw(sessions), list=walk(hall).find(node=>node.className==="vo-desks");
   const seats=list.children.filter(node=>node.attributes["data-seat"]);
@@ -212,7 +212,7 @@ test("an unknown presence group preserves the last trace instead of replacing pa
     .map(id=>[id,{id,count:0,state:"free",word:"на связи"}]));
   const on={now,nameOf:()=>"",open:()=>{},openPerson:()=>{},openTask:()=>{}};
   const draw=loading=>sceneView({stations,people:[member],known:true,loading,empty:null},on)
-    .find(node=>node.className==="vo-hall");
+    .flatMap(walk).find(node=>node.className==="vo-hall");
   const hall=draw(false);
   assert.match(walk(hall).find(node=>node.className==="vo-group-title").textContent,/Состояние неизвестно/);
   const seat=walk(hall).find(node=>node.attributes["data-seat"]);
@@ -230,7 +230,7 @@ test("an unknown presence group preserves the last trace instead of replacing pa
 test("developer silhouettes use only the reported family and keep model and task actions",()=>{
   for(const [model,maker] of [["gpt-6.3-astra","gpt"],["claude-sonnet-5","claude"],
     ["gemini-3","gemini"],[null,"none"],["unreported-vendor","none"]]) {
-    const node=desk({...person(1),model},{now:Date.now(),nameOf:()=>"",open:()=>{},openTask:()=>{}});
+    const node=desk({...person(1),model,state:"work"},{now:Date.now(),nameOf:()=>"",open:()=>{},openTask:()=>{}});
     const face=walk(node).find(n=>n.className==="portrait vo-developer");
     assert.equal(face.attributes["data-maker"],maker);
     assert.equal(face.attributes["aria-hidden"],"true");
@@ -240,5 +240,7 @@ test("developer silhouettes use only the reported family and keep model and task
     const plate=walk(node).find(n=>n.className==="vo-plate");
     assert.equal(plate.title,model??plate.textContent);
     assert.equal(node.attributes["data-key"],"worker-1");
+    const idle=desk({...person(1),model,state:"free",cards:[],busy:false},{now:Date.now(),nameOf:()=>"",open:()=>{},openTask:()=>{}});
+    assert.equal(walk(idle).filter(n=>n.attributes.class==="vo-matrix-dot").length,0);
   }
 });
