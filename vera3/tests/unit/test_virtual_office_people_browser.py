@@ -143,8 +143,8 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
         await expect(lead.locator(".vo-person-doing")).to_have_text("Собрать отчёт по сверке операций…")
         await expect(lead.locator(".vo-tasks [title^='в работе: 2']")).to_have_count(1)
         # Справа от портрета только имя и карточка; состояние точкой под ним, модель и отметки в панели.
-        assert (await lead.locator(".vo-person-text").inner_text()).split("\n") == [
-            "Claude-A", "Собрать отчёт по сверке операций…"]
+        assert (await lead.locator(".vo-person-text").inner_text()).strip() == "Claude-A"
+        await expect(lead.locator(".vo-person-doing")).to_be_hidden()
         await expect(lead.locator(".vo-under .vo-state")).to_have_attribute("title", re.compile("^работает"))
         # The scroll or scene may move between two Playwright calls.
         assert await lead.evaluate("""el => {
@@ -153,14 +153,13 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
           return dot.top >= face.bottom;
         }""")
         await expect(lead.locator(".vo-tasks b")).to_have_text("2")
-        # Все четыре вида счётчиков с двузначными числами остаются внутри карточки участника.
+        # Полный смысл остаётся в панели; на фиксированном месте видны только номера и времена.
         assert await lead.evaluate("""el => {
-          const row = el.querySelector('.vo-tasks'), kept = row.innerHTML, box = el.getBoundingClientRect();
-          row.replaceChildren(...Array.from({length:4}, () => row.querySelector('span').cloneNode(true)));
-          for (const n of row.querySelectorAll('b')) n.textContent = '28';
-          const fits = [...row.children].every(s => { const r = s.getBoundingClientRect(); return r.left >= box.left && r.right <= box.right; });
-          row.innerHTML = kept;
-          return fits;
+          const seat=el.closest('[data-seat]');
+          const box=seat.getBoundingClientRect();
+          return seat.offsetWidth===216 && [...seat.querySelectorAll('[data-vo-card]')].every(s=>{
+            const r=s.getBoundingClientRect(); return r.left>=box.left-1 && r.right<=box.right+1;
+          });
         }""")
         await expect(person("Claude-B")).to_contain_text("пауза по квоте")
         await expect(person("Duet-1")).to_have_attribute("data-state", "stuck")
@@ -506,7 +505,8 @@ async def test_missing_portrait_is_asked_once_and_leaves_a_fallback(served, chro
         office = page.locator("#launcher .vo-office")
         await expect(office.locator(".vo-person")).to_have_count(11)
         await expect(office.locator(".vo-person", has_text="Claude-A").locator(".vo-matrix-dot").first).to_be_visible()
-        await expect(office.locator(".vo-person", has_text="Codex-A").locator(".portrait svg")).to_have_count(2)
+        await expect(office.locator(".vo-person", has_text="Codex-A").locator(".portrait svg")).to_have_count(1)
+        await expect(office.locator(".vo-person", has_text="Codex-A").locator(".vo-matrix-dot")).to_have_count(0)
         await office.locator("[data-vo-control=refresh]").click()
         await expect(office.locator("[data-vo-control=refresh]")).to_be_enabled()
         await expect(office.locator(".portrait img")).to_have_count(0)

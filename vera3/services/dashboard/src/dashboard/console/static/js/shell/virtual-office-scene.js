@@ -40,7 +40,7 @@ const blankDesk = () => h("li", {class:"vo-blank", "aria-hidden":"true"}, h("spa
 /** Только свежий снимок рабочих мест подтверждает сон; отсутствие сигнала его не доказывает. */
 function developmentSeats(people, sessions, on) {
   const states=new Map(sessions.map(session=>[session.id,session]));
-  const groups={awake:[],sleep:[],unknown:[]};
+  const groups={active:[],awake:[],sleep:[],unknown:[]};
   for(const person of people) {
     const session=states.get(person.id);
     const asleep=session?.live && session.state==="free" && session.sleeping && !person.cards.length && !person.busy;
@@ -48,9 +48,11 @@ function developmentSeats(people, sessions, on) {
     const node=desk(person,{now:on.now,nameOf:on.nameOf,selected:on.selected==="person:"+person.id,
       openTask:on.openTask,routes:on.routes,open:event=>on.openPerson(person.id,event.currentTarget)});
     node.setAttribute("data-presence",group);
-    groups[group].push(node);
+    const compact=!person.cards.length && !person.busy && person.state!=="work";
+    if(compact)node.setAttribute("data-compact","");
+    groups[compact?group:"active"].push(node);
   }
-  const labels={awake:"На связи",sleep:"Подтверждённый сон",unknown:"Состояние неизвестно"};
+  const labels={active:"Рабочие места",awake:"На связи",sleep:"Подтверждённый сон",unknown:"Состояние неизвестно"};
   return Object.entries(groups).flatMap(([group,nodes])=>nodes.length ? [
     h("li",{class:"vo-group-title","data-key":"presence-"+group},h("h4",{},labels[group],h("strong",{},nodes.length))),
     ...nodes,
@@ -60,15 +62,19 @@ function developmentSeats(people, sessions, on) {
 /** @param {{stations:object, people:object[], known:boolean, loading:boolean, empty:string|null}} view @param {{open:Function, openPerson:Function, selected:string|null}} on */
 export function sceneView({stations, people, known, loading, empty, inbox, sessions = []}, on) {
   const at = ids => ids.filter(id => stations[id]).map(id => station(stations[id], {...on,inbox}));
-  // Порядок в документе — ход работы: по нему идут клавиатура и чтение с экрана, место задаёт сетка.
+  // Порядок внутри каждой колонки следует маршруту и остаётся постоянным.
+  const hall=h("section", {class:"vo-hall", "data-key":"hall", "data-zone":"dev", "aria-label":"Исполнители", "aria-busy":loading ? "true" : null, "data-people":people.length},
+    h("h3", {}, "Разработка", h("strong", {}, loading ? "" : people.length || known ? String(people.length) : "—"), h("small", {class:"vo-owner"}, OWNERS.dev)),
+    loading ? h("ul", {class:"vo-desks"}, ...Array.from({length:4}, blankDesk)) : people.length ? h("ul", {class:"vo-desks"}, ...developmentSeats(people,sessions,on)) : null,
+    empty ? h("p", {class:"vo-note"}, empty) : null);
+  const service=h("div", {class:"vo-service", "data-key":"service", "data-zone":"special", role:"group", "aria-label":"Службы"},
+    h("h3", {}, "Службы и Студия", h("small", {class:"vo-owner"}, OWNERS.special)), ...at(["finance", "vera"]));
+  const column=(name,...children)=>h("section",{class:"vo-column vo-"+name,"data-key":"column-"+name},...children);
+  // Independent column heights: a tall room no longer stretches the neighbouring release stages.
   return [
-    ...at(["in", "dispatch", "pm", "queue", "offer", "ask", "hold"]),
-    h("section", {class:"vo-hall", "data-key":"hall", "data-zone":"dev", "aria-label":"Исполнители", "aria-busy":loading ? "true" : null, "data-people":people.length},
-      h("h3", {}, "Разработка", h("strong", {}, loading ? "" : people.length || known ? String(people.length) : "—"), h("small", {class:"vo-owner"}, OWNERS.dev)),
-      loading ? h("ul", {class:"vo-desks"}, ...Array.from({length:4}, blankDesk)) : people.length ? h("ul", {class:"vo-desks"}, ...developmentSeats(people,sessions,on)) : null,
-      empty ? h("p", {class:"vo-note"}, empty) : null),
-    ...at(["check", "ci", "release", "deploy", "done", "full", "watch", "out"]),
-    h("div", {class:"vo-service", "data-key":"service", "data-zone":"special", role:"group", "aria-label":"Службы"},
-      h("h3", {}, "Службы и Студия", h("small", {class:"vo-owner"}, OWNERS.special)), ...at(["finance", "vera"])),
+    column("top",...at(["in","dispatch","pm"])),
+    column("left",...at(["ask","watch"]),hall,...at(["out"])),
+    column("mid",...at(["queue","offer","check","ci","release","deploy","done"])),
+    column("right",...at(["hold"]),service,...at(["full"])),
   ];
 }
