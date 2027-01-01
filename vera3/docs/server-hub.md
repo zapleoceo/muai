@@ -74,7 +74,7 @@ bash /var/www/muai-checkout/vera3/scripts/hub_executor_add.sh codex-2
 
 Чтение базы идёт под ролью `vera_office_ro` (миграция 166). Она видит только представления схемы `office_ro`:
 `tasks`, `task_events`, `broker_runs`, `task_dispatch`, `executors`, `executor_events`, `guards`, `hub_calls`,
-`hub_upstreams`, `hub_agents`, `migrations`. Личные карточки отсеяны по отметке `personal`. Пароля у роли нет,
+`hub_upstreams`, `hub_agents`, `migrations`. После миграции 168 карточки, их события, запуски брокера и записи раздачи видны при любом значении отметки «личное», включая пустое. Пароля у роли нет,
 по сети она не входит.
 
 Поставить или обновить службу хоста после правки её файлов:
