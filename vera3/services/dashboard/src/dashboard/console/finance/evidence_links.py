@@ -21,12 +21,14 @@ async def read(book: list[dict], docs: list[dict]) -> list[tuple[dict, dict, dic
         if ident is None:
             continue
         sources = await src.sources({ident}, own)
-        bank = src.bank(sources[ident], own) if ident in sources else None
-        if bank is None or bank[0]["id"] != peer:
-            continue
-        candidate = bank[0]
-        fields = await agent_pair_evidence.fields([doc], book, [candidate])
         kept = next(k for k in pair if k != peer)
+        bank = src.bank(sources[ident], own) if ident in sources else None
+        candidate = bank[0] if bank else None
+        if ident in sources and doc["agent_evidence"].get("relation") == "total":
+            candidate = src._receipt_total(sources[ident], rows[kept], own)
+        if candidate is None or candidate["id"] != peer:
+            continue
+        fields = await agent_pair_evidence.fields([doc], book, [candidate])
         if kept in fields and peer in fields:
             result.append((rows[kept], candidate, doc))
     return result

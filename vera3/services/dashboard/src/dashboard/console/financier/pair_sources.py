@@ -157,6 +157,57 @@ def bank(row: Row, own: frozenset[str]) -> tuple[Row, str] | None:
     return (exact[0], visible(found.party)) if len(exact) == 1 else None
 
 
+def _itemized_total(row: Row, saved: Row, items: list[Row]) -> Row | None:
+    """An unfolded itemized receipt with repeated totals and an exact component sum."""
+    subject = str((row["meta"] or {}).get("subject") or "")
+    text = body(row)
+    if (not receipt.PAID_SUBJECT.search(subject) or receipt.OTHER_SUBJECT.search(subject)
+            or any(pattern.search(text) for pattern in (lw.DECLINE, lw.HOLD, lw.OFFER))
+            or not items or not all(item["classification"] == "receipt" and item["kind"] == "expense"
+                                    and item["payer"] == item["account_owner"] == "self"
+                                    and item["currency"] == saved["currency"]
+                                    and not (item["cited"] or item["inner"] or item["lead"]) for item in items)):
+        return None
+    totals, components = [], []
+    net = Decimal(0)
+    lines = [line.strip() for line in text.splitlines() if MONEY.search(line)]
+    if len(lines) != len(items) or len(list(MONEY.finditer(text))) != len(items):
+        return None
+    for line, item in zip(lines, items, strict=True):
+        match = MONEY.search(line)
+        if line[match.end():].strip() or parse_money(match) != (item["currency"], Decimal(item["amount"])):
+            return None
+        label = line[:match.start()].strip().rstrip(":").strip().casefold()
+        amount = Decimal(item["amount"])
+        if receipt.TOTAL.fullmatch(label):
+            if not same_money(saved, item):
+                return None
+            totals.append(item)
+        elif label in {"item", "subtotal", "delivery", "shipping", "tax", "fee", "discount",
+                       "товар", "доставка", "скидка", "налог", "комиссия"}:
+            components.append(item["id"])
+            net += -amount if label in {"discount", "скидка"} else amount
+        else:
+            return None
+    if len(totals) < 2 or not components or net != Decimal(saved["amount"]):
+        return None
+    return {**totals[0], "components": components, "repeated_totals": [item["id"] for item in totals[1:]]}
+
+
+def _receipt_total(row: Row, saved: Row, own: frozenset[str]) -> Row | None:
+    """One direct paid document. Its folded components cannot stand for a payment."""
+    items = letter_extract.extract(row, set(), own)
+    totals = [item for item in items if not item["inner"]]
+    if len(totals) != 1:
+        return _itemized_total(row, saved, items)
+    item = totals[0]
+    if (item["lead"] and not item["cited"] and item["classification"] == "receipt"
+            and item["payer"] == item["account_owner"] == "self" and same_money(saved, item)
+            and all(part["group"] == item["group"] for part in items)):
+        return item
+    return None
+
+
 def receipt_view(row: Row) -> str:
     return visible(body(row))
 
