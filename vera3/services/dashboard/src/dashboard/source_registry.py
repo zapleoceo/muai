@@ -45,10 +45,6 @@ CATALOG: tuple[Source, ...] = (
         note="Ответы в тредах приходят отдельным обходом — history их не отдаёт.",
     ),
     Source(
-        key="instagram", title="Instagram", icon="📸",
-        how="личный Direct раз в 10 минут, включает INSTAGRAM_DIRECT",
-    ),
-    Source(
         key="voice", title="Разговоры у ноутбука", icon="🎙",
         how="vera-listener на ноутбуке → POST /v1/voice/session",
         note="В мозг уходит выжимка и дословная расшифровка — её видно в карточке события.",
@@ -84,8 +80,9 @@ CATALOG: tuple[Source, ...] = (
 BY_KEY: dict[str, Source] = {s.key: s for s in CATALOG}
 
 
-#: приём удалён, события остались в памяти: (название, значок)
-_RETIRED = {"trello": ("Trello", "📋")}
+#: не действующие источники, события остались в памяти: (название, значок, как получали)
+_RETIRED = {"instagram": ("Instagram", "📸", "личный Direct, только при INSTAGRAM_DIRECT=on"),
+            "trello": ("Trello", "📋", "приём удалён, события из истории")}
 
 
 def unlisted(key: str) -> Source:
@@ -95,8 +92,8 @@ def unlisted(key: str) -> Source:
     строки в списке и есть сигнал «пора добавить запись в каталог».
     """
     if key in _RETIRED:
-        title, icon = _RETIRED[key]
-        return Source(key=key, title=title, icon=icon, how="приём удалён, события из истории")
+        title, icon, how = _RETIRED[key]
+        return Source(key=key, title=title, icon=icon, how=how)
     return Source(key=key, title=key, icon="•", how="нет записи в каталоге")
 
 
