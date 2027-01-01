@@ -99,7 +99,7 @@ stateless, JSON-ответы), за которым стоят все серве�
   `vera3-mcp` выпускает грант мира `hub` (ресурс `HUB_RESOURCE` =
   `https://dima.veranda.my/hub/mcp`, область `hub:use`, discovery
   `HUB_METADATA_PATH`); кому можно — `hub_actors()` (`HUB_OAUTH_ACTORS`, по умолчанию
-  `claude-duet,dot,claude-cloud`), владелец подтверждает на обычной странице согласия. Хаб
+  `claude-duet,dot,claude-cloud,codex-cloud`), владелец подтверждает на обычной странице согласия. Хаб
   (`agent_for_bearer`) принимает токен `vhub_…` как раньше, а иначе ищет живой
   грант в `room_oauth_grants` по sha256 (`agent_by_grant`): ресурс хаба, область
   `hub:use`, субъект из `hub_actors()`, включённый агент хаба с тем же именем. 401 хаба

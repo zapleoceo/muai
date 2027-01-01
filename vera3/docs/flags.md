@@ -137,7 +137,7 @@
 | `HUB_RESPONSE_CACHE` | toggle | `off` | on, off | постоянный | mcp-hub | Кэш ответов хаба. |
 | `HUB_SOURCE_STATS` | toggle | `off` | on, off | постоянный | mcp-hub | Статистика полезности источников хаба. |
 | `HUB_INTERNAL_HOSTS` | text | `mcp` | текст | постоянный | mcp-hub | Внутренние адреса, куда хабу можно ходить. |
-| `HUB_OAUTH_ACTORS` | text | `claude-duet,dot,claude-cloud` | текст | постоянный | mcp, mcp-hub | Кому владелец может выдать хаб. |
+| `HUB_OAUTH_ACTORS` | text | `claude-duet,dot,claude-cloud,codex-cloud` | текст | постоянный | mcp, mcp-hub | Кому владелец может выдать хаб. |
 | `HUB_DELEGATE_CLIENTS` | text | `hub` | текст | постоянный | mcp | Клиенты, которые передают имя агента хаба. |
 | `DB_STATEMENT_TIMEOUT_S` | number | `30` | число | постоянный | gateway, mcp, mcp-hub, brain-triage, brain-search, bot-telegram, ingestor-gmail, ingestor-telegram, ingestor-slack, media-worker, dashboard, dispatcher, finance | Срок запроса к Postgres, секунд; 0 — без срока. |
 | `DB_LOCK_TIMEOUT_S` | number | `10` | число | постоянный | gateway, mcp, mcp-hub, brain-triage, brain-search, bot-telegram, ingestor-gmail, ingestor-telegram, ingestor-slack, media-worker, dashboard, dispatcher, finance | Срок ожидания замка Postgres, секунд; 0 — без срока. |

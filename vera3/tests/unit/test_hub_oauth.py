@@ -33,7 +33,7 @@ async def _hub_agent(name: str, allow: list[str], enabled: bool = True) -> None:
 def test_hub_realm_comes_from_resource_or_scope(monkeypatch):
     assert requested_realm(HUB_RESOURCE, None) == (HUB, HUB_SCOPES)
     assert requested_realm(None, HUB_SCOPES) == (HUB, HUB_SCOPES)
-    assert hub_actors() == {"claude-duet", "dot", "claude-cloud"}
+    assert hub_actors() == {"claude-duet", "dot", "claude-cloud", "codex-cloud"}
     monkeypatch.setenv("HUB_OAUTH_ACTORS", "dot")
     assert hub_actors() == {"dot"}
 
