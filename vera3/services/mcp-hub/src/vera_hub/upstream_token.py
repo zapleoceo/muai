@@ -14,7 +14,7 @@ from vera_shared.hub.upstream_oauth import (
     OAuthError,
     is_meta_ads,
     is_meta_ads_target,
-    meta_read_scope,
+    meta_scope,
 )
 
 from vera_hub.errors import UpstreamError
@@ -37,7 +37,7 @@ class OAuthToken:
 
     def _access(self) -> str:
         if self._meta_ads and (not is_meta_ads(self._grant.get("resource", ""))
-                               or not meta_read_scope(self._grant.get("scope"))):
+                               or not meta_scope(self._grant.get("scope"))):
             raise UpstreamError("down", "sign-in required")
         return self._grant["access"]
 
