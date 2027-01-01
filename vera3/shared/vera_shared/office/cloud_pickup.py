@@ -27,4 +27,6 @@ async def _fire(launcher: cloud_launchers.Launcher, task_id: str) -> tuple[str, 
         reply = await cloud_launchers.fire(launcher, task_id)
     except httpx.HTTPError:
         return "unknown", None
+    if reply.code == httpx.codes.GATEWAY_TIMEOUT:      # вызов дошёл, сессия могла начаться
+        return "unknown", None
     return ("accepted" if 200 <= reply.code < 300 else "refused"), reply.session

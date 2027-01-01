@@ -307,3 +307,31 @@ async def test_card_goes_to_the_launch_with_the_model_the_pm_named(sqlite_db, la
         pm = await s.get(Item, ("office_pm", "card"))
         pm.body = {**pm.body, "models": models}
     assert await repo.reserve("main", "card", launchers) == chosen
+
+
+async def test_codex_shares_the_mark_the_window_and_the_return_to_the_server(sqlite_db, monkeypatch, fire):
+    monkeypatch.setattr(cloud_launchers, "load", AsyncMock(
+        return_value=[Launcher("Codex Astra", "codex", "aib.zapleo.com", "private")]))
+    fire.return_value = Reply(200, "0199f3a1-1111")
+    await ready(sqlite_db)
+    await cloud_pickup.pickup_pass()
+    await cloud_pickup.pickup_pass()
+    later(monkeypatch, minutes=11)
+    await cloud_pickup.pickup_pass()
+    assert fire.await_count == 1                     # та же карточка второй раз не запускается
+    written = await events(sqlite_db)
+    assert [e.data["state"] for e in written if e.data and "state" in e.data] == ["reserved", "accepted", "not_claimed"]
+    assert "Сессия: 0199f3a1-1111" in next(e.text for e in written if (e.data or {}).get("state") == "accepted")
+    with pytest.raises(tasks.TaskBusy, match="cloud_launch_late"):
+        await claim("cloud", "codex-cloud")
+    assert await claim("cloud")
+
+
+async def test_a_working_codex_session_takes_a_cloud_slot(sqlite_db, monkeypatch, fire):
+    monkeypatch.setenv("OFFICE_CLOUD_SLOTS", "1")
+    await ready(sqlite_db, "one")
+    await ready(sqlite_db, "two")
+    await cloud_pickup.pickup_pass()
+    await claim("one", "codex-cloud")
+    await cloud_pickup.pickup_pass()
+    assert fire.await_count == 1

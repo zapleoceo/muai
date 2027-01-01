@@ -22,7 +22,7 @@ _SNAPSHOT = re.compile(r"-(?:\d{8}|\d{4}-\d{2}-\d{2})$")
 SERVICES = {"vera": "Вера", "owner": "Дима", "system": "Система", "watchdog": "Сторож", "janitor": "Сторож карточек",
             "office_dashboard": "Пульт", "office-qa": "ОТК", "office-release": "Выпуск", "server_dispatcher": "Диспетчер", "dispatcher": "Диспетчер",
             "e2e-script": "Автопроверка"}
-PRINCIPALS = ("claude", "claude-cloud", "claude-duet", "dot", "codex", "broker-claude", "broker-codex", "broker-opencode-kimi",
+PRINCIPALS = ("claude", "claude-cloud", "codex-cloud", "claude-duet", "dot", "codex", "broker-claude", "broker-codex", "broker-opencode-kimi",
               *SERVICES)
 _PROGRAMS = (("Claude", re.compile(r"claude|opus|sonnet|haiku|fable", re.I)),
              ("Codex", re.compile(r"codex|gpt|astra|\bdot|(?:^|[^a-z])sol(?:$|[^a-z])|acer_|fork10", re.I)),
@@ -89,7 +89,7 @@ def _place(principal: str, places: tuple[str | None, ...], texts: tuple[str, ...
     """Место из паспорта, без него — слово в подписи или метке. Код компьютера местом не становится."""
     if principal.startswith("broker-"):
         return "сервер"
-    if principal == "claude-cloud":
+    if principal in ("claude-cloud", "codex-cloud"):
         return _SPOKEN["Облако"]
     place = place_title(*places)
     if place in _SPOKEN or any(place == name for name, _ in _PLACES) or _PLAIN_PLACE.fullmatch(place):

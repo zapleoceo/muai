@@ -12,7 +12,6 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 
 KIND = "office_cloud_pickup"
-CLOUD = "claude-cloud"
 DEADLINE = timedelta(minutes=10)
 #: облако смотрит очередь каждые 5 секунд: столько серверные исполнители уступают ему новую карточку
 HEAD_START = timedelta(seconds=30)
