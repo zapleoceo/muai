@@ -24,6 +24,7 @@ _TX = ("SELECT t.id, t.account_id, t.at, t.day, t.amount, t.currency, t.counterp
 
 
 async def transactions(refs: set[str], *, after_id: int = 0, since: datetime | None = None,
+                       on_day: date | None = None, exact_counterparty: str | None = None,
                        tx_id: int | None = None, amount: Decimal | None = None, currency: str | None = None,
                        counterparty: str | None = None, ids: list[int] | None = None,
                        limit: int = 50) -> list[dict[str, Any]]:
@@ -33,7 +34,8 @@ async def transactions(refs: set[str], *, after_id: int = 0, since: datetime | N
     if since is not None and since.tzinfo is None:
         since = since.replace(tzinfo=UTC)  # at — timestamptz: asyncpg не сравнивает его с наивным временем
     sql, params = _TX, {"refs": sorted(refs), "kinds": list(POSTINGS), "limit": max(1, min(limit, 200))}
-    filters = {"t.id > :after_id": after_id or None, "t.at >= :since": since, "t.id = :tx_id": tx_id, "t.id IN :ids": ids,
+    filters = {"t.id > :after_id": after_id or None, "t.at >= :since": since, "t.day = :day": on_day,
+               "lower(t.counterparty_raw) = :exact_party": exact_counterparty and exact_counterparty.lower(), "t.id = :tx_id": tx_id, "t.id IN :ids": ids,
                "abs(t.amount) = :amount": amount, "upper(t.currency) = :currency": currency and currency.upper(),
                "lower(coalesce(t.counterparty_raw, '') || ' ' || coalesce(t.description, '')) LIKE :like":
                counterparty and f"%{counterparty.lower()}%"}
@@ -49,6 +51,22 @@ async def transactions(refs: set[str], *, after_id: int = 0, since: datetime | N
     stmt = text(sql + " ORDER BY t.id LIMIT :limit").columns(at=DateTime(timezone=True)).bindparams(*binds)
     async with get_session() as s:
         return rows(await s.execute(stmt, params))
+
+
+async def prior_receipt_exists(refs: set[str], tx_id: int) -> bool:
+    """A confirmed historical receipt exists in the personal contour, without reading it."""
+    if not refs:
+        return False
+    async with get_session() as db:
+        stmt = text(
+            "SELECT 1 FROM fin_tx_links l JOIN fin_transactions t ON t.id=l.tx_id"
+            " JOIN fin_accounts a ON a.id=t.account_id JOIN events e ON e.id=l.event_id"
+            " WHERE l.tx_id=:tx AND l.kind='receipt' AND a.provider_ref IN :refs"
+            " AND t.op_type IN :kinds AND e.project='personal'"
+            f" AND {not_hidden_sql('e')} AND {personal_event_sql(db)} LIMIT 1"
+        ).bindparams(bindparam("refs", expanding=True), bindparam("kinds", expanding=True))
+        return bool(await db.scalar(stmt, {"tx": tx_id, "refs": sorted(refs), "kinds": list(POSTINGS),
+                                           "veranda_mail_pattern": veranda_mail_pattern()}))
 
 
 async def opposite(refs: set[str], ids: list[int], window: timedelta) -> list[dict[str, Any]]:
