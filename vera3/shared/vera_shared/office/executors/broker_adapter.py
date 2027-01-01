@@ -5,7 +5,8 @@
 в процессе (без MCP), отвечает на пробы живости, пока брокер отвечает, сам берёт карточки проектов
 OFFICE_SELF_PICKUP (broker_pickup.py), а в остальных проектах берёт оферы
 через тот же CAS office_accept — только при свободной ёмкости профиля брокера, иначе
-office_decline busy/quota. Доступ к проекту по-прежнему решает ProjectAccess
+office_decline busy/quota. Ручную передачу
+room_task_handoff принимает broker_handoff.py тем же CAS handoff.accept. Доступ к проекту по-прежнему решает ProjectAccess
 (в проде NoVerifiedAccess — accept отвечает not_allowed).
 
 Здесь такт исполнителя, доведение прогонов и остановка. Части исполнителя: поля и пределы —
@@ -19,6 +20,7 @@ from typing import Any
 
 from vera_shared.office.executors.broker_decline import quota_until
 from vera_shared.office.executors.broker_faults import note_end
+from vera_shared.office.executors.broker_handoff import take_handoffs
 from vera_shared.office.executors.broker_hello import HelloCycle
 from vera_shared.office.executors.broker_intake import TaskIntake
 from vera_shared.office.executors.broker_runs import pump_run
@@ -50,6 +52,7 @@ class BrokerExecutor(HelloCycle, TaskIntake):
         for offer in waited["offers"]:
             await self.consider(offer)
         await self.pump()
+        await take_handoffs(self)
         await self._refresh_claim()
         await self._pick()
         await self._store_account()

@@ -1276,6 +1276,8 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
   `lease_seconds` (по умолчанию `DEFAULT_HANDOFF_LEASE_S` = 900), `fencing_token` растёт на 1
   (токен отправителя сразу устаревает — `StaleLease`), `holder_session`/`holder_account`
   берутся из приёма, `pending_handoff_to` сбрасывается, событие `handoff_accept`.
+- Получатель `broker-*` принимает или отклоняет предложение сам, с причиной отправителю:
+  [«Ручная передача серверному исполнителю»](./office-broker-executors.md#ручная-передача-серверному-исполнителю).
 - `room_task_handoff_decline(task_id, …)` → `handoff.decline` (получатель) и с `cancel=true`
   → `handoff.cancel` (отправитель, нужен токен): сбрасывают `pending_handoff_to`, задача
   остаётся у отправителя. Отдельных видов событий нет: пишется `handoff_offer` с

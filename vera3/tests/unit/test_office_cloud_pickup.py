@@ -64,8 +64,9 @@ async def events(db):
         return list(await s.scalars(select(Event).order_by(Event.id)))
 
 
-async def test_mark_precedes_call_and_card_can_be_claimed(sqlite_db, monkeypatch, fire):
-    await ready(sqlite_db)
+@pytest.mark.parametrize("personal", [False, True])
+async def test_mark_precedes_call_and_card_can_be_claimed(sqlite_db, monkeypatch, fire, personal):
+    await ready(sqlite_db, personal=personal)
 
     async def call(target, text):
         async with sqlite_db() as s:
@@ -74,7 +75,7 @@ async def test_mark_precedes_call_and_card_can_be_claimed(sqlite_db, monkeypatch
             card = await s.get(Task, ("main", "cloud"))
             assert card.status == "open" and card.lease_holder is None
         assert text == "cloud" and target.token == "private"
-        await claim(text)
+        await claim(text, "claude-cloud")
         return Reply(200, "session_01")
 
     fire.side_effect = call
@@ -101,7 +102,7 @@ async def test_failed_or_uncertain_launch_is_not_retried(sqlite_db, fire, reply,
 
 
 @pytest.mark.parametrize("fields", [
-    {"personal": True}, {"auto_pickup": False}, {"status": "blocked"},
+    {"auto_pickup": False}, {"status": "blocked"},
     {"waiting_until": utc_naive_now() + timedelta(hours=1)},
     {"depends_on": ["unfinished"]},
 ])

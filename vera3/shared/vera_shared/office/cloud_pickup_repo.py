@@ -17,7 +17,6 @@ from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.pm_estimates import shown_estimate
 from vera_shared.office.pm_owner_choice import CHOOSING, ISSUED, owner_assigned, policy_for
 from vera_shared.room.claim_gate import broker_run_refusal
-from vera_shared.room.personal import is_personal
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_store import _locked
 from vera_shared.timeutil import utc_naive_now
@@ -89,7 +88,7 @@ async def reserve(room: str, task_id: str, launchers: list[str]) -> str | None:
             return None
         task = await _locked(s, room, task_id)
         now = utc_naive_now()
-        if (task is None or is_personal(task)
+        if (task is None
                 or task.responsible not in {None, "PM", *DISPATCHERS}
                 or await s.get(Item, (KIND, task_id))
                 or await owner_assigned(s, task)):
