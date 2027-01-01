@@ -271,17 +271,18 @@ body.dark .vo-office {--vo-panel:#142a32; --vo-floor:#102128;}
  border-color:transparent; border-radius:4px; padding:2px 5px;
 }
 .vo-office .vo-scene .vo-place > .vo-card-numbers .vo-card-timing {display:none;}
-.vo-office .vo-scene .vo-desks {display:flex; flex-wrap:wrap; justify-content:flex-start; align-items:flex-start; gap:18px 12px; margin:0;}
+.vo-office .vo-scene .vo-desks {display:flex; flex-wrap:wrap; justify-content:flex-start; align-items:stretch; gap:18px 12px; margin:0;}
 .vo-office .vo-scene .vo-desks > .vo-group-title {flex:0 0 100%; max-width:100%; margin:0 -1px -12px;}
 .vo-office .vo-scene .vo-group-title {display:flex;flex-wrap:wrap;gap:2px 9px;align-items:baseline;}
 .vo-office .vo-scene .vo-group-title h4 {margin:0; line-height:1.3;}
 .vo-office .vo-scene .vo-presence-note h4 {font-weight:400;}
 .vo-office .vo-desks > li:not(.vo-group-title):not([data-compact]) {
  position:relative; display:grid; grid-template-columns:45px minmax(0,1fr); grid-template-rows:auto 1fr; align-items:start; min-height:84px;
- flex:1 1 var(--vo-seat-w); width:auto; max-width:100%; min-width:0;
- padding:5px; gap:3px; border:1px solid color-mix(in srgb,var(--accent) 24%,transparent);
+ flex:1 1 236px; width:auto; max-width:100%; min-width:0;
+ padding:8px; gap:3px; border:1px solid color-mix(in srgb,var(--accent) 24%,transparent);
  border-radius:5px; background:color-mix(in srgb,var(--vo-panel) 85%,var(--accent));
 }
+.vo-office .vo-desks > li[data-wide]:not([data-compact]) {flex-basis:100%;}
 .vo-office .vo-desks > li.vo-blank {min-height:56px;}
 .vo-office .vo-scene .vo-desks .vo-person {
  position:relative; grid-column:1/-1; grid-row:1; display:grid; grid-template-columns:43px minmax(0,1fr); width:100%; height:auto; min-height:16px; overflow:visible;
@@ -303,25 +304,36 @@ body.dark .vo-office {--vo-panel:#142a32; --vo-floor:#102128;}
 }
 .vo-office .vo-person .vo-table::before,.vo-office .vo-person .vo-table::after {display:none;}
 .vo-office .vo-scene .vo-current {grid-column:2;grid-row:2; margin:0; min-height:0; justify-items:start; gap:2px; padding:0; color:var(--muted);}
-.vo-office .vo-scene [data-has-cards] .vo-current {
- grid-column:1/-1; grid-row:2; grid-template-columns:subgrid; column-gap:inherit; z-index:2; pointer-events:none;
-}
-.vo-office .vo-scene [data-has-cards] .vo-current-state {grid-column:2;}
-.vo-office .vo-scene [data-has-cards] .vo-card-numbers {grid-column:1/-1;}
+.vo-office .vo-scene [data-has-cards] .vo-current {grid-column:1/-1; min-height:1px; z-index:2; pointer-events:none;}
 .vo-office .vo-scene [data-has-cards] .vo-current button {pointer-events:auto;}
-.vo-office .vo-scene [data-has-cards] .vo-person-face {position:static;}
 .vo-office .vo-current-state {font-size:var(--fs-xs); line-height:1.2; min-width:0; overflow-wrap:anywhere;}
-.vo-office .vo-card-numbers[data-layout="desk"] {display:grid; grid-template-columns:minmax(0,1fr); gap:1px; width:100%; min-width:0;}
+/* Имя, модель и состояние стоят тремя строками рядом с силуэтом, таблица начинается сразу под ними. */
+.vo-office .vo-scene .vo-desks [data-has-cards] .vo-person {min-height:60px;}
+.vo-office .vo-scene .vo-desks [data-has-cards] .vo-current-state {
+ position:absolute; top:40px; left:53px; right:8px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+}
+.vo-office .vo-desks li:not([data-compact]) .vo-developer.portrait {width:30px;height:49px;}
+.vo-office .vo-card-numbers[data-layout="desk"] {
+ display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,222px),1fr)); gap:0 20px; width:100%; min-width:0; container-type:inline-size;
+}
+.vo-office .vo-card-numbers[data-layout="desk"]:empty {display:none;}
+.vo-office .vo-desks li:not([data-wide]) .vo-card-numbers[data-layout="desk"] {grid-template-columns:minmax(0,1fr);}
 .vo-office .vo-card-numbers[data-layout="desk"] .vo-timing-head,
 .vo-office .vo-card-numbers[data-layout="desk"] button {
- display:grid; grid-template-columns:minmax(0,1fr) repeat(2,minmax(12ch,1fr)); gap:2px; width:100%; min-width:0; text-align:left; border:0;
- padding:1px 0; min-height:0; height:auto; color:var(--ink); background:none; font:10px/1.2 ui-monospace,monospace;
+ display:grid; grid-template-columns:minmax(0,1fr) repeat(2,74px); gap:4px; align-items:center; width:100%; min-width:0; min-height:0; height:auto;
+ padding:3px 4px; border:0; border-radius:0; background:none; color:var(--ink); text-align:left; font:inherit; font-size:11px; line-height:1.3; font-variant-numeric:tabular-nums;
 }
-.vo-office .vo-card-numbers[data-layout="desk"] .vo-timing-head {color:var(--muted);}
+.vo-office .vo-card-numbers[data-layout="desk"] .vo-timing-head {padding-block:0 2px; color:var(--muted); font-size:10px;}
+.vo-office .vo-card-numbers[data-layout="desk"] .vo-timing-head + .vo-timing-head {display:none;}
+@container (min-width:464px) {
+ .vo-office .vo-desks [data-wide] .vo-card-numbers[data-layout="desk"] .vo-timing-head + .vo-timing-head {display:grid;}
+}
+.vo-office .vo-card-numbers[data-layout="desk"] button {border-top:1px solid color-mix(in srgb,var(--accent) 16%,transparent);}
 .vo-office .vo-card-numbers[data-layout="desk"] .vo-card-timing {display:contents; font:inherit;}
-.vo-office .vo-card-numbers[data-layout="desk"] :is(.vo-time-label) {display:none;}
+.vo-office .vo-card-numbers[data-layout="desk"] .vo-time-label {display:none;}
 .vo-office .vo-card-numbers[data-layout="desk"] time {white-space:nowrap;}
-.vo-office .vo-card-numbers[data-layout="desk"] b {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.vo-office .vo-card-numbers[data-layout="desk"] .vo-card-timing > span:first-child {color:var(--muted);}
+.vo-office .vo-card-numbers[data-layout="desk"] b {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:var(--fw-semibold);}
 .vo-office .vo-card-numbers[data-layout="desk"] button:hover {background:var(--tint);}
 .vo-office .vo-desks > [data-compact] {
  display:block; flex:0 1 auto; width:auto; max-width:100%; min-width:0; padding:0;

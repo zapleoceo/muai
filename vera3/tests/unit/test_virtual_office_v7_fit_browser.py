@@ -62,6 +62,10 @@ async def test_fit_shows_one_panorama_and_responsive_workplaces(served, chromium
               return Math.abs(Math.max(...row.map(other=>other.getBoundingClientRect().right))
                 - n.parentElement.getBoundingClientRect().right)<=1;
             }),
+            wide:[...scene.querySelectorAll('.vo-desks > [data-wide]')].map(n=>({
+              full:Math.abs(n.offsetWidth-n.parentElement.clientWidth)<=1,
+              columns:new Set([...n.querySelectorAll('[data-vo-card]')].map(c=>c.offsetLeft)).size,
+              heads:[...n.querySelectorAll('.vo-timing-head')].filter(c=>c.offsetHeight).length})),
             timestamps:[...scene.querySelectorAll('.vo-desks time')].map(t=>{
               const range=document.createRange(); range.selectNodeContents(t);
               return range.getClientRects().length===1 && t.parentElement.scrollWidth<=t.parentElement.clientWidth+1;
@@ -82,6 +86,8 @@ async def test_fit_shows_one_panorama_and_responsive_workplaces(served, chromium
         assert stats["ports"] == 17 and stats["shape"] >= 1 and stats["orthogonal"], stats
         assert stats["active"] and stats["filled"], stats
         assert stats["timestamps"] and all(stats["timestamps"]), stats
+        assert stats["wide"] and all(seat["full"] and seat["heads"] == seat["columns"] for seat in stats["wide"]), stats
+        assert {seat["columns"] for seat in stats["wide"]} == {1 if width == 375 else 2}, stats
         assert stats["compact"] and max(stats["compact"]) <= 40, stats
         busy = max(stats["rows"], key=lambda row: row["cards"])
         assert busy["cards"] >= 7 and busy["height"] > min(row["height"] for row in stats["rows"]), stats
