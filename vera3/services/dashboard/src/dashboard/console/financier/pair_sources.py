@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import Counter
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -108,8 +109,52 @@ async def _misfiled(saved: Row, own: frozenset[str], at: datetime) -> set[int] |
             if refusal(row, chats, own) is None and (found := bank(row, own)) and same_money(saved, found[0])}
 
 
-async def near_ids(saved: Row, own: frozenset[str]) -> set[int] | None:
-    """Amount/currency/date are only a candidate index, never proof. Refuse an overfull group."""
+def _amount_pattern(amount: str) -> str:
+    """The digits of one sum with any thousands separator: a database prefilter, not a proof of the amount."""
+    whole, _, cents = f"{Decimal(amount):.2f}".partition(".")
+    head = len(whole) % 3 or 3
+    pattern = "[., \u00a0\u202f]?".join([whole[:head], *(whole[i:i + 3] for i in range(head, len(whole), 3))])
+    return pattern + ("[.,]" + cents.rstrip("0") if cents.rstrip("0") else "")
+
+
+def _holds(row: Row, saved: Row, chats: set[str], own: frozenset[str]) -> bool:
+    """The letter itself names this purchase: a confirmed receipt amount or an own-card bank notice."""
+    if any(item["classification"] == "receipt" and same_money(saved, item)
+           for item in letter_extract.extract(row, chats, own)):
+        return True
+    return bool((found := bank(row, own)) and same_money(saved, found[0]))
+
+
+async def _unindexed(saved: Row, own: frozenset[str], at: datetime, known: set[int],
+                     sizes: Counter[str]) -> set[int] | None:
+    """Personal letters of these days that hold the purchase but have no money index row.
+
+    The index is filled by backfills, not when a letter arrives, while Finance reviews the letters themselves.
+    A letter that is scanned and not taken is counted by an impersonal code. None: too many letters to read."""
+    stmt = (select(*_columns()).where(*_scope(), E.project == "personal",
+                                      E.occurred_at >= at - timedelta(days=4), E.occurred_at < at + timedelta(days=5),
+                                      E.content_text.regexp_match(_amount_pattern(saved["amount"])))
+            .order_by(E.id).limit(SCAN + 1))
+    async with get_session() as db:
+        rows = [dict(v) for v in (await db.execute(stmt)).mappings()]
+    sizes["scanned"] += len(rows)
+    if len(rows) > SCAN:
+        return None
+    chats = await repo.work_chats()
+    found: set[int] = set()
+    for row in rows:
+        if row["id"] in known:
+            continue
+        if _holds(row, saved, chats, own):
+            found.add(row["id"])
+        else:
+            sizes["unmatched_" + (refusal(row, chats, own) or "money")] += 1
+    return found
+
+
+async def near_ids(saved: Row, own: frozenset[str], sizes: Counter[str] | None = None) -> set[int] | None:
+    """Amount/currency/date only find candidates, never prove. Refuse an overfull group."""
+    sizes = Counter() if sizes is None else sizes
     if not lq.enabled():
         return None
     at = datetime.fromisoformat(saved["day"])
@@ -119,10 +164,17 @@ async def near_ids(saved: Row, own: frozenset[str]) -> set[int] | None:
             .distinct().order_by(M.event_id).limit(LIMIT + 1))
     async with get_session() as db:
         ids = set((await db.execute(stmt)).scalars())
+    sizes["indexed"] += len(ids)
     misfiled = await _misfiled(saved, own, at)
     if misfiled is None:
         return None
+    sizes["misfiled"] += len(misfiled)
     ids |= misfiled
+    letters = await _unindexed(saved, own, at, ids, sizes)
+    if letters is None:
+        return None
+    sizes["unindexed"] += len(letters)
+    ids |= letters
     return ids if len(ids) <= LIMIT else None
 
 
