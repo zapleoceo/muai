@@ -24,6 +24,7 @@ from dashboard.console.financier import (
     deps_ledger,
     event_evidence,
     event_outcome,
+    review_handoff,
     review_memory,
 )
 from dashboard.console.financier.event_queue import (
@@ -215,7 +216,7 @@ async def save(row: dict, policy: Policy, previous: dict, result: tuple[str, str
         if (await repo.get_body(db, KIND, str(ident), lock=True) or {}) != previous:
             return False
         body = {key: value for key, value in row.items() if key not in (
-            "money", "legacy_answer_facts", "legacy_context", "terminal_question", "terminal_prompt", "route_input", "route_pending", "route_candidates", "route_answer_kind")}
+            "money", "legacy_answer_facts", "legacy_context", "review_source_stamp", "terminal_question", "terminal_prompt", "route_input", "route_pending", "route_candidates", "route_answer_kind")}
         body.update(policy=policy.receipt, at=utc_naive_now().isoformat())
         if result:
             decision, reason = result
@@ -236,6 +237,9 @@ async def save(row: dict, policy: Policy, previous: dict, result: tuple[str, str
             body["evidence_pass"] = evidence
         elif _same(row, policy, previous) and previous.get("evidence_pass"):
             body["evidence_pass"] = previous["evidence_pass"]
+        if receipt := previous.get("reviewer_receipt"):
+            body["reviewer_receipt"] = (receipt if _same(row, policy, previous) and receipt.get("source_stamp") == row.get("review_source_stamp")
+                                        else {**receipt, "status": "stale"})
         await repo.upsert(db, KIND, str(ident), body)
     return True
 
@@ -323,6 +327,16 @@ async def review_events(ctx: Ctx, engine: Engine, limit: int, waiting: set[int])
                 policies[project] = await load_policy(project, "finance")
             policy = policies[project]
             old = docs.get(row["event_id"], {})
+            if (old.get("reviewer_receipt") or {}).get("status") == "pending":
+                try:
+                    if await review_handoff.consume(row, policy, old, ctx):
+                        handled += 1
+                except Exception as exc:  # noqa: BLE001 — the remaining page still proceeds
+                    log.warning("financier: reviewer receipt %s: %s", row["event_id"], type(exc).__name__)
+                    failed += 1
+                if handled + failed + len(waiting) >= limit:
+                    break
+                continue  # never invoke a model or repeat the owner question for this receipt
             if not _wanted(row, policy, old):
                 continue
             try:

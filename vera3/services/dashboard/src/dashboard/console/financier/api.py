@@ -1,14 +1,14 @@
 """Финансист в пульте: карточка для экрана «Агенты», текущий вопрос владельцу, его отказы и правила из ответов."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 from vera_shared.finance import auto_journal, explain_owner_rules
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console import actions
 from dashboard.console.finance import scope
-from dashboard.console.financier import owner_queue, suggestions
+from dashboard.console.financier import owner_queue, review_handoff, suggestions
 from dashboard.console.financier.card import FinancierCard, financier_card
 
 router = APIRouter()
@@ -99,3 +99,21 @@ async def undo_auto(tx_id: int = Path(ge=1)) -> dict:
     if undone is None:
         raise HTTPException(404, "нет объяснения, записанного кодом")
     return {"ok": True, **undone}
+
+
+@router.get("/financier/evidence-reviews")
+async def get_evidence_reviews(after: str = Query("", max_length=19), limit: int = Query(50, ge=1, le=100)) -> dict:
+    """Private DOT/Duet handoff: only identifiers, source snapshot and typed candidate provenance."""
+    return await review_handoff.queue(after, limit)
+
+
+@router.get("/financier/evidence-reviews/{event_id}")
+async def evidence_review(event_id: int = Path(ge=1, lt=2**63)) -> dict:
+    """Current source-bound reviewer request or consumed result for this exact input."""
+    return await review_handoff.detail(event_id)
+
+
+@router.post("/financier/evidence-reviews/{event_id}", dependencies=[Depends(actions.require_same_origin)])
+async def review_evidence(body: review_handoff.Review, event_id: int = Path(ge=1, lt=2**63)) -> dict:
+    """Typed reviewer receipt; the next natural Finance pass rechecks canonical proof."""
+    return await review_handoff.submit(event_id, body)

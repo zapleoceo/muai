@@ -58,6 +58,9 @@ const EVENT_LEFT_WHY = {unreviewed:"ещё не разобраны", changed:"р
   project_route_pending:"ответ получен, определяется проект",
   closed_question_pending:"вопрос завершён, ждёт итог финансового разбора",
   question_mismatch:"решение и вопрос не совпадают", question_unavailable:"вопрос недоступен во Входящих"};
+const REVIEWER_OUTCOME = {pending:"ждёт проверки", verified_no_operation:"нет операции (подтверждено)",
+  verified_already_recorded:"уже учтено (подтверждено)", candidate:"кандидат, не подтверждён",
+  unresolved:"не хватает доказательства", denied:"нет доступа", stale:"проверка устарела"};
 const counts = (names, values) => Object.entries(values || {}).map(([k, n]) => `${names[k] || k}: ${n}`).join(", ");
 
 export function backlogFacts(b) {
@@ -70,6 +73,7 @@ export function backlogFacts(b) {
     ["Осталось", b.left ? `${b.left} · ${counts(BACKLOG_WHY, b.reasons)}` : "0"],
     ["Последний проход очереди", `${when(b.at)} · ${counts(BACKLOG_RESULT, b.result) || "нечего разбирать"}`],
     ...(b.events?.total ? [["Финансовые события", `решено ${b.events.done} из ${b.events.total} · ждут ответа во Входящих ${b.events.waiting_owner} · осталось ${b.events.left}${eventReasons ? ` (${eventReasons})` : ""}`]] : []),
+    ...(Object.keys(b.events?.reviewer_outcomes || {}).length ? [["Сверка DOT/Duet", counts(REVIEWER_OUTCOME, b.events.reviewer_outcomes)]] : []),
     ...(b.events?.closed_reports ? [["Вопросы закрыты как отчёты проекта", String(b.events.closed_reports)]] : []),
     ...(b.events?.no_operation ? [["Нет связанной операции, вопрос не задан", `${b.events.no_operation} · из них закрыто старых вопросов ${b.events.closed_no_operation}`]] : []),
     ...(b.events?.waiting_recognition ? [["Фото сотрудников ждут распознавания", String(b.events.waiting_recognition)]] : []),

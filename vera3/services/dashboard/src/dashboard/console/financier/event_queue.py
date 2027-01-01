@@ -136,7 +136,7 @@ async def reports(db: AsyncSession, *, ids: list[int], lock: bool = False) -> di
 async def _split(db: AsyncSession, ids: list[int], lock: bool, *,
                  progress_view: bool = False) -> tuple[list[dict[str, Any]], dict[int, str]]:
     query = select(Item, Event.id, Event.project, Event.source, Event.account, Event.metadata_, Event.nature,
-                   Event.triage_metadata, Event.triage_status, Event.content_text, Event.occurred_at).join(
+                   Event.triage_metadata, Event.triage_status, Event.content_text, Event.occurred_at, Event.source_event_id).join(
         Event, Item.source_ref == cast(Event.id, String)).where(
         in_queue(), Event.triage_status.is_distinct_from("hidden"))
     query = query.where(Event.id.in_(ids))
@@ -144,8 +144,8 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool, *,
         await db.execute(select(Event.id).where(Event.id.in_(ids)).with_for_update())
         query = query.with_for_update(of=Item)
     rows = await db.execute(query.order_by(Item.id.desc()))
-    batch, events, actual_projects = [], [], {}
-    for item, ident, project, source, account, meta, nature, triage, status, content, at in rows:
+    batch, events, actual_projects, source_ids = [], [], {}, {}
+    for item, ident, project, source, account, meta, nature, triage, status, content, at, source_id in rows:
         receipt = item.kv_receipt or {}
         if (is_sepay_sender(source, meta) or is_veranda_mail(source, account, meta)
                 or is_veranda_mail(item.source, item.account, meta)
@@ -155,6 +155,7 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool, *,
                       "project": inbox_project_key(receipt.get("project") or project),
                       "tx_id": item.tx_id})
         actual_projects[ident] = project
+        source_ids[ident] = source_id
         events.append({"id": ident, "source": source, "account": account, "meta": meta, "nature": nature,
                        "triage": triage, "status": status, "content": content, "at": at})
     if not batch:
@@ -209,6 +210,11 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool, *,
                                       trusted.get(row["event_id"]), candidates, revision, denied_policies)
         # Read-side state only: never persist the question or its answer in the finance review.
         row["terminal_question"] = terminal_question(question, row["event_id"])
+        if row["terminal_question"] == "answered":
+            # Source version for a typed reviewer receipt. This is the exact handoff
+            # already read above, not another source read or a model payload.
+            event = media[row["event_id"]]
+            row["review_source_stamp"] = fingerprint(event, source_ids[row["event_id"]], actual_projects[row["event_id"]], question)
         if row["terminal_question"] == "answered" and row["project"] == "personal":
             event = media[row["event_id"]]
             actual = actual_projects[row["event_id"]]
@@ -294,6 +300,7 @@ async def progress() -> dict[str, int | dict[str, int]]:
     count = {"total": 0, "done": 0, "waiting_owner": 0, "left": 0}
     mismatch_reasons: Counter[str] = Counter()
     left_reasons: Counter[str] = Counter()
+    reviewer_outcomes: Counter[str] = Counter()
     async with get_session() as db:
         for name, kind, field, value in (
                 ("closed_reports", QUESTION, "closed_by", business.RULE),
@@ -316,6 +323,8 @@ async def progress() -> dict[str, int | dict[str, int]]:
                     result["left_reasons"] = dict(left_reasons)
                 if mismatch_reasons:
                     result["question_mismatch_reasons"] = dict(mismatch_reasons)
+                if reviewer_outcomes:
+                    result["reviewer_outcomes"] = dict(reviewer_outcomes)
                 return result
             before = page[-1].id
             ids = [int(ref) for _, ref in page if ref.isdecimal() and int(ref) < 2**63]
@@ -325,7 +334,14 @@ async def progress() -> dict[str, int | dict[str, int]]:
         visible = {question["event_id"]: question["question"] for question in await clarifications.pending(ids=open_ids)}
         for item in items:
             count["total"] += 1
-            bucket = _progress_bucket(item, docs.get(item["event_id"], {}), visible)
+            review = docs.get(item["event_id"], {})
+            receipt = review.get("reviewer_receipt") or {}
+            if (receipt.get("source_stamp") == item.get("review_source_stamp") and receipt.get("source_stamp")
+                    and receipt.get("revision") == item["revision"] and receipt.get("policy") == review.get("policy")):
+                status = receipt.get("result") if receipt.get("status") == "consumed" else receipt.get("status")
+                if status in {"pending", "verified_no_operation", "verified_already_recorded", "candidate", "unresolved", "denied", "stale"}:
+                    reviewer_outcomes[status] += 1
+            bucket = _progress_bucket(item, review, visible)
             if bucket in ("done", "waiting_owner"):
                 count[bucket] += 1
             else:
