@@ -15,7 +15,6 @@ from vera_shared.office import common_pool, fitness, pm_access, pm_presence
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pick import reserve
-from vera_shared.room.personal import is_personal, private_recipient
 
 # A name that nobody has used for a day is a typo or a closed session, not an address.
 _KNOWN = timedelta(days=1)
@@ -76,7 +75,7 @@ class _Alive:
     seen: datetime
 
 
-async def _alive(db: AsyncSession, task: Task, name: str, now: datetime) -> list[_Alive]:
+async def _alive(db: AsyncSession, name: str, now: datetime) -> list[_Alive]:
     """Sessions under the name that may hold the card, before the access check of server executors."""
     session = Instance.client_info["session"].as_string()
     rows = (await db.scalars(select(Instance).where(
@@ -89,7 +88,6 @@ async def _alive(db: AsyncSession, task: Task, name: str, now: datetime) -> list
         label = info.get("session") or inst.label
         seen = max(inst.last_seen_at, reg.last_seen_at) if reg and reg.last_seen_at else inst.last_seen_at
         if (pm_presence.detached(info, inst.epoch, seen, now)
-                or is_personal(task) and not private_recipient(inst.principal, label)
                 or label == name and name in common_pool.DIRECTORY and not common_pool.in_directory(inst.principal, label)):
             continue
         heard = pm_presence.listening_at(info, inst.epoch, office_room(), now) is not None
@@ -100,7 +98,7 @@ async def _alive(db: AsyncSession, task: Task, name: str, now: datetime) -> list
 async def _sessions(db: AsyncSession, task: Task, name: str, now: datetime, needs: fitness.Needs) -> list[_Session]:
     known = []
     percent = (await reserve.current(db)).percent
-    for entry in await _alive(db, task, name, now):
+    for entry in await _alive(db, name, now):
         inst, heard, seen = entry.inst, entry.heard, entry.seen
         if await pm_access.server_barred(db, task.project, inst.principal, inst.instance_id, now):
             continue
@@ -117,7 +115,7 @@ async def denied(db: AsyncSession, task: Task, now: datetime) -> str:
     name = await _name(db, task)
     if not name or name in DISPATCHERS:
         return ""
-    online = [entry for entry in await _alive(db, task, name, now) if entry.heard or entry.seen >= now - _FRESH]
+    online = [entry for entry in await _alive(db, name, now) if entry.heard or entry.seen >= now - _FRESH]
     named = [entry for entry in online if entry.label == name] or [
         entry for entry in online if entry.inst.principal == name]
     if not named:
