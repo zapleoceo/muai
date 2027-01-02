@@ -53,7 +53,7 @@ async def deliver(db: AsyncSession, event_id: int, receipt: Item, brief: Item | 
     task = await db.get(Task, (office_room(), task_id), with_for_update=True, populate_existing=True)
     if task is not None and task.status not in FINAL_STATUSES:
         # An agent never answers after the owner, so one question is replaced once. No text is copied.
-        # A personal card is taken only by DOT and Duet, and they read every message.
+        # A free personal card waits for the check below, and every executor of the Office reads the message.
         held = task.lease_holder is not None and task.lease_until is not None and task.lease_until > utc_naive_now()
         reads = await holder_reads(db, task, event_id) or (not held and is_personal(task))
         await add_message(db, room=office_room(), message_id=f"inbox-q-{event_id}-owner", from_agent=OWNER,

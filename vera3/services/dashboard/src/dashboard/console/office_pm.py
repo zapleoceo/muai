@@ -60,6 +60,7 @@ CLOSED = "closed"  # stopped on purpose: not a failure, not shown among the prep
 STOPPED = "Обработка остановлена"  # the reason of a record whose event ended without an error text
 STOPPED_REASON = "Остановлено владельцем: подготовка ТЗ не нужна, закрыто с этой причиной"
 HELP = "help-"
+PRIVATE_HELP = "pm-help-"  # help- is the id of voice requests, the common pool leaves them alone
 PREPARATION_FAILED = ("Подготовка ТЗ остановлена. Проверь причину в записи PM и возобнови подготовку "
                       "этой карточки либо зафиксируй решение в ней. Без оценки карточку не передавать.")
 Row = dict[str, Any]
@@ -446,6 +447,8 @@ async def _escalate(db: AsyncSession, live: dict, reason: str, *, notify: bool =
     if live.get("event_id") is not None:
         refs.append({"kind": "event", "ref": str(live["event_id"])})
     personal = await initial_mark(db, live["project"], card, refs)
+    if personal:
+        card = PRIVATE_HELP + key
     if live.get("notification_only"):
         if notify and not personal and not private_project(live["project"]):
             await _unassigned_failure_notice(db, live, reason)

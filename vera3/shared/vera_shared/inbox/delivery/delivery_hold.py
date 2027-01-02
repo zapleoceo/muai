@@ -16,6 +16,7 @@ from vera_shared.office import common_pool, fitness
 from vera_shared.room.personal import is_personal
 
 HOLD_CHECK = timedelta(seconds=15)
+DEVICE = "в карточке названо устройство, нужна сессия на нём"
 
 
 async def shared(db: AsyncSession, task: Task) -> Row | None:
@@ -31,7 +32,10 @@ async def obstacle(db: AsyncSession, task: Task, now: datetime) -> str:
     routes = await selection.pm_routes(
         db, now, task.project, task.title or "", private=is_personal(task), skip_task=task.task_id,
         common_pool=bool(await shared(db, task)), needs=await fitness.card_needs(db, task), lacking=lacking)
-    return "" if routes else "; ".join(selection.shortage(lacking))
+    if routes:
+        return ""
+    device = [DEVICE] if await common_pool.card_closed(db, task) else []
+    return "; ".join([*device, *selection.shortage(lacking)])
 
 
 async def _withdrawn(db: AsyncSession, task: Task, ticket: Row) -> bool:

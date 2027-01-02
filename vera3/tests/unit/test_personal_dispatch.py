@@ -12,6 +12,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.inbox import jobs
 from vera_shared.inbox.delivery import delivery_hold, delivery_issue, selection
+from vera_shared.office import personal_wait
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.owner_mail import box
 from vera_shared.room.personal import is_personal
@@ -114,6 +115,46 @@ async def test_a_personal_card_with_a_named_computer_stays_out_of_the_pool(sqlit
     assert "названо устройство" in await _reason(sqlite_db)
     assert await _next(other, "claude", "Other") is None
     assert (await _next(here, "claude", "Here"))["task_id"] == "work"
+
+
+@pytest.mark.parametrize("text", ["Ответить Ивану: звук на Asus пропал", "Проверить звук у Acer"])
+@pytest.mark.parametrize(("principal", "name"), [("claude-duet", "Duet"), ("dot", "DOT")])
+async def test_a_keeper_takes_the_card_it_was_offered_when_a_device_is_only_mentioned(sqlite_db, principal, name, text):
+    joined = await _member(sqlite_db, principal, name)
+    now = await _personal(sqlite_db, text=text)
+    assert await _step(sqlite_db, now) == (name, "sent")
+    assert (await _next(joined, principal, name))["task_id"] == "work"
+
+
+async def test_a_keeper_without_the_named_computer_is_not_asked(sqlite_db):
+    duet = await _member(sqlite_db, "claude-duet", "Duet", {**WINDOWS, "name": "Acer"}, "claude-code")
+    now = await _personal(sqlite_db, text="Проверить звук на ноутбуке Asus")
+    assert await _step(sqlite_db, now) == WAITS
+    assert await _next(duet, "claude-duet", "Duet") is None
+
+
+async def test_a_change_of_the_shortage_updates_the_ticket_and_not_the_journal(sqlite_db):
+    now = await _personal(sqlite_db)
+    assert await _step(sqlite_db, now) == WAITS
+    first = await _reason(sqlite_db)
+    await _member(sqlite_db, "claude", "Linux", LINUX, "claude-code")
+    assert await _step(sqlite_db, now + timedelta(seconds=30)) == WAITS
+    assert first != await _reason(sqlite_db) and "паспорт свободных" in await _reason(sqlite_db)
+    async with sqlite_db() as db:
+        assert len(list(await db.scalars(select(RoomTaskEventRow.id).where(
+            RoomTaskEventRow.kind == "metadata_updated")))) == 1
+
+
+async def test_the_line_for_the_owner_names_an_absent_assignee(sqlite_db):
+    await _member(sqlite_db, "claude", "Fresh", WINDOWS, "claude-code")
+    await _personal(sqlite_db)
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "work"))
+        row.responsible, row.created_at = "Nina", utc_naive_now() - timedelta(hours=1)
+    async with sqlite_db() as db:
+        now = utc_naive_now()
+        card, = await personal_wait.untaken(db, "main", now)
+        assert await personal_wait.obstacle(db, "main", card, now) == "назначен Nina, но задачу не берёт"
 
 
 @pytest.mark.parametrize(("member", "text"), [

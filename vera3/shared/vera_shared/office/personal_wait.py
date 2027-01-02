@@ -10,7 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import personal_keepers
-from vera_shared.office.waiting_cards import _available_since, _free, shown_title
+from vera_shared.office.dispatcher_names import DISPATCHERS
+from vera_shared.office.name_book import shown_name
+from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE
+from vera_shared.office.waiting_cards import NO_ONE_FREE, _available_since, _free, _reason, shown_title
 from vera_shared.room.privacy import personal_card
 from vera_shared.room.queue_filters import _no_live_lease
 from vera_shared.room.task_fields import ASSIGNED
@@ -45,4 +48,10 @@ async def obstacle(s: AsyncSession, room: str, card: Untaken, now: datetime) -> 
     from vera_shared.inbox.delivery import delivery_hold
 
     task = await s.get(Task, (room, card.task_id))
-    return await delivery_hold.obstacle(s, task, now) if task else ""
+    if task is None:
+        return ""
+    if task.responsible and task.responsible not in (*DISPATCHERS, PM_WAITING_ASSIGNEE):
+        return f"назначен {await shown_name(s, task.responsible)}, но задачу не берёт"
+    if (known := await _reason(s, task, False)) and known != NO_ONE_FREE:
+        return known
+    return await delivery_hold.obstacle(s, task, now)

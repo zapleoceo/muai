@@ -16,6 +16,7 @@ from vera_shared.office import device_route, fitness, pm_access, pm_owner_choice
 from vera_shared.office.device_places import places
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
+from vera_shared.room.personal import is_personal, private_recipient
 
 # muai is the same project as vera, see inbox_project_key.
 _SAME = {"vera": ("vera", "muai")}
@@ -62,7 +63,9 @@ async def device_refuses(db: AsyncSession, task: Task, principal: str, session: 
         return False
     inst = await db.get(Instance, instance_id) if instance_id else None
     label = _session(inst) if inst else session
-    if (in_directory(principal, label) or _holds(task, principal, label, instance_id, now)
+    # DOT passes by its name in any project, Duet in a personal card. What the card needs is still checked by fitness.
+    if (in_directory(principal, label) or is_personal(task) and private_recipient(principal, label)
+            or _holds(task, principal, label, instance_id, now)
             or label and label == task.responsible and await pm_owner_choice.owner_assigned(db, task)):
         return False
     if not await card_closed(db, task):

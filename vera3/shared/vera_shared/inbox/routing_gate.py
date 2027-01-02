@@ -39,7 +39,7 @@ _URGENT = re.compile(
 
 
 async def server_pickup(db: AsyncSession, project: str) -> bool:
-    """Leave the choice to the dispatcher: private cards go to Duet and DOT, a grant names who is asked first."""
+    """Leave the choice to the dispatcher: a personal card is offered to Duet and DOT first, a grant names who is asked first."""
     return private_project(project) or is_self_pickup(project) or await pm_access.configured(db, project)
 
 
