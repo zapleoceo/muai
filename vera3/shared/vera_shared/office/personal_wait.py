@@ -9,9 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import personal_keepers, pm_executor_profiles
+from vera_shared.office import personal_keepers
 from vera_shared.office.waiting_cards import _available_since, _free, shown_title
-from vera_shared.room.personal import private_recipient
 from vera_shared.room.privacy import personal_card
 from vera_shared.room.queue_filters import _no_live_lease
 from vera_shared.room.task_fields import ASSIGNED
@@ -41,7 +40,9 @@ async def untaken(s: AsyncSession, room: str, now: datetime) -> list[Untaken]:
     return sorted((card for card in found if card.since <= cut), key=lambda card: card.since)
 
 
-async def keepers_here(s: AsyncSession, now: datetime) -> bool:
-    """На связи ли хоть одна сессия, которой можно брать личное."""
-    known = await pm_executor_profiles.profiles(s, now, unknown=True)
-    return any(private_recipient(principal, name) for principal, name, _ in known.values())
+async def obstacle(s: AsyncSession, room: str, card: Untaken, now: datetime) -> str:
+    """Почему карточку не получил никто из тех, кто на связи. Тот же подбор, что у диспетчера."""
+    from vera_shared.inbox.delivery import delivery_hold
+
+    task = await s.get(Task, (room, card.task_id))
+    return await delivery_hold.obstacle(s, task, now) if task else ""

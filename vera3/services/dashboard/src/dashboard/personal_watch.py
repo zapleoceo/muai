@@ -22,9 +22,9 @@ TITLE_CHARS = 100
 SETTINGS = "https://my.zapleo.com/#department"
 
 
-def _line(cards: list[personal_wait.Untaken], here: bool, now: datetime) -> str:
-    who = "DOT и Claude Duet на связи, но не берут их" if here else "взять их некому: DOT и Claude Duet не на связи"
-    return f"Личных карточек без исполнителя: {len(cards)}, дольше всех {humanize(now - cards[0].since)}: «{short(cards[0].title, TITLE_CHARS)}»; {who}."
+def _line(cards: list[personal_wait.Untaken], obstacle: str, now: datetime) -> str:
+    why = f"причина: {obstacle}" if obstacle else "свободный исполнитель есть, но карточку ещё не взял"
+    return f"Личных карточек без исполнителя: {len(cards)}, дольше всех {humanize(now - cards[0].since)}: «{short(cards[0].title, TITLE_CHARS)}»; {why}."
 
 
 async def check_personal() -> None:
@@ -42,7 +42,7 @@ async def check_personal() -> None:
         cards = await personal_wait.untaken(s, room, now)
         if all(state["told"].get(card.task_id) == card.fence for card in cards):
             return
-        text = _line(cards, await personal_wait.keepers_here(s, now), now)
+        text = _line(cards, await personal_wait.obstacle(s, room, cards[0], now), now)
         await box.post(s, f"personal-wait:{room}:{now.isoformat()}", Topic.PERSONAL_WAIT,
                        f'{escape(text, quote=False)} <a href="{SETTINGS}">Кто ведёт личное</a>', now,
                        plain=f"{text} Кто ведёт личное: {SETTINGS}")

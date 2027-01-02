@@ -99,12 +99,13 @@ async def test_named_executor_off_line_keeps_the_old_text(sqlite_db, presence):
     assert reason.startswith(NOBODY) and "нет доступа" not in reason
 
 
-async def test_card_without_a_named_executor_keeps_the_old_text(sqlite_db):
+async def test_card_without_a_named_executor_names_the_shortage_once(sqlite_db):
     await _join(sqlite_db, "broker-claude", "Worker")
     await add(sqlite_db, _grant("muai", "broker-claude"))
     now = await _card(sqlite_db, SERVER_DISPATCHER)
     for wait in (0, 30):
         assert await _step(sqlite_db, now + timedelta(seconds=wait)) == (SERVER_DISPATCHER, "waiting_executor")
         reason = await _reason(sqlite_db)
-        assert reason.startswith(NOBODY) and "нет доступа" not in reason
+        assert reason.startswith(NOBODY) and "у серверных исполнителей нет доступа к проекту" in reason
+        assert "Worker" not in reason
     assert await _texts(sqlite_db, reason) == 1

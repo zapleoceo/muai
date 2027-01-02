@@ -142,7 +142,7 @@ async def _after_close(db: AsyncSession, event_id: int, receipt: Item, closed: s
     key = await _open(db, event_id, f"Карточка {closed} сделана по ответу агента {agent} и закрыта, потом владелец ответил "
                                     "иначе. Сверить сделанное с новым ответом, доделать или исправить.")
     receipt.body = {**receipt.body, "decision": "action", "task_id": key, "closed_task_id": closed, "review": False,
-                    "pm_preparing": False, "reason": "Новый ответ владельца · передано DOT и Claude Duet"}
+                    "pm_preparing": False, "reason": "Новый ответ владельца · передано в общую очередь Офиса"}
     return (f"Ответ записан, но карточка {closed} уже закрыта. DOT и Claude Duet сверят сделанное с новым ответом "
             f"в карточке {key}.")
 

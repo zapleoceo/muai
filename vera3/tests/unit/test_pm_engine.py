@@ -661,13 +661,13 @@ async def test_exhausted_estimate_preparation_notifies_on_the_original_card(brok
     assert [(m.task_id, m.to_agent) for m in notices] == [("c", "claude-duet"), ("c", "dot")]
 
 
-async def test_private_preparation_help_is_assigned_in_its_existing_scope(broker):
+async def test_private_preparation_help_goes_to_the_common_queue(broker):
     await order(project="personal", trusted=False)
     async with st.atomic():
         await office_pm.give_up("c", "Не вышло")
     doc = await brief_doc()
     card, = await _help_cards()
-    assert (card.task_id, card.personal, card.responsible, card.auto_pickup) == ("help-c", True, "claude-duet", False)
+    assert (card.task_id, card.personal, card.responsible, card.auto_pickup) == ("help-c", True, "Server_Dispatcher", True)
     assert (doc["help_card"], doc["owner"]) == (card.task_id, card.responsible)
     notices = await messages.history(room="main", limit=10)
     assert len(notices) == 2 and all(m["task_id"] == card.task_id for m in notices)

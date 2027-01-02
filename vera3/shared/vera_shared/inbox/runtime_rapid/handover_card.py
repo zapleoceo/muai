@@ -113,7 +113,7 @@ def marks(kind: str) -> Row:
 
 
 def reason(kind: str) -> str:
-    return f"{_TITLES[kind]} · передано DOT и Claude Duet"
+    return f"{_TITLES[kind]} · передано в общую очередь Офиса"
 
 
 async def escalate(db: AsyncSession, task: str) -> None:

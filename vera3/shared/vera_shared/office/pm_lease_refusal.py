@@ -16,10 +16,8 @@ from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room import release_queue
 
 
-def waiting(private: bool = False) -> str:
-    need = ("Личные и семейные карточки берут только Дуэт и DOT. Нужна их свободная сессия, которая слушает Room."
-            if private else "Нужен свободный зарегистрированный исполнитель.")
-    return f"{need} Подбор повторится автоматически."
+def waiting() -> str:
+    return "Нужен свободный зарегистрированный исполнитель. Подбор повторится автоматически."
 
 
 async def refusal(db, task, now, agent, session, identity, *, chosen: bool = False,

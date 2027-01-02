@@ -18,6 +18,7 @@ from vera_shared.inbox import jobs
 from vera_shared.office import common_pool as pool_rules
 from vera_shared.office import (
     fitness,
+    pm_access,
     pm_executor_profiles,
     pm_lease_refusal,
     pm_model_fit,
@@ -215,7 +216,17 @@ def route_reason(route: _Route) -> str:
 
 
 # Availability reasons for a waiting card.
-NOBODY, BUSY = "nobody", "busy"
+BUSY, UNFIT, BARRED = "busy", "unfit", "barred"
+
+
+def shortage(lacking: Counter) -> list[str]:
+    """Why no live session got the card. No counts and no names: the text stays equal while the cause is the same."""
+    found = [text for key, text in (
+        (BUSY, "подходящие исполнители заняты"), (UNFIT, "паспорт свободных исполнителей не подтверждает нужную среду"),
+        (BARRED, "у серверных исполнителей нет доступа к проекту")) if lacking[key]]
+    if not (lacking[BUSY] or lacking[UNFIT]):
+        found.insert(0, "на связи нет сессии, которой можно отдать карточку")
+    return found
 
 
 def waiting_for(models: Collection[str], lacking: Counter | None = None) -> str:
@@ -226,8 +237,12 @@ def waiting_for(models: Collection[str], lacking: Counter | None = None) -> str:
     found = []
     if lacking[BUSY]:
         found.append(f"подходящие заняты — {lacking[BUSY]}")
+    if lacking[UNFIT]:
+        found.append(f"паспорт не подтверждает нужную среду — {lacking[UNFIT]}")
     if not found:
         found.append("нет живой сессии с доступом к проекту")
+    if lacking[BARRED]:
+        found.append(f"без доступа к проекту — {lacking[BARRED]}")
     return f"{need} Не хватает: {'; '.join(found)}."
 
 
@@ -240,16 +255,16 @@ async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, man
     standby returns only the common pool. common_pool adds it after the project's own sessions.
     busy collects suitable sessions that are left out only because of their load.
     account is the one to keep for DOT while its sessions under both accounts listen, avoid is left out.
-    needs comes from the card, without it from the words of the goal. A manual or a private choice is not checked.
+    needs comes from the card, without it from the words of the goal. The owner's choice is not checked.
     models are the families recommended by the PM brief, judged by `pm_model_fit.judge` as on every other hand-out.
     They only order: the family, a stronger reserve, a weaker one and an unknown model, within each a known quota
     before an unknown one, then the earliest finish (the share of busy slots), then the price. A session without a declared model takes part.
-    lacking counts busy sessions with access."""
+    lacking counts live sessions left out as busy, without a suitable passport or without access."""
     room = office_room()
     private = private_project(project) if private is None else private
-    # The owner's choice and a personal card are not judged by the brief.
+    # The owner's choice and a personal card are not judged by the models of the brief.
     models = () if manual or private else tuple(models or ())
-    if private or manual:
+    if manual:
         needs = fitness.Needs()
     elif needs is None:
         needs = fitness.text_needs(goal, fitness.direct_role(goal), project=project)
@@ -277,7 +292,13 @@ async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, man
         if manual and label != manual or label == "DOT" and principal in avoid:
             continue
         way = await reach.way(db, ident, fixed=fixed, manual=bool(manual), standby=standby)
-        if not way or not await fitness.fits(db, ident, needs):
+        if not way:
+            if lacking is not None and await pm_access.server_barred(db, project, principal, ident, now):
+                lacking[BARRED] += 1
+            continue
+        if not await fitness.fits(db, ident, needs):
+            if lacking is not None:
+                lacking[UNFIT] += 1
             continue
         own, pooled, at = way
         reg = reach.registrations.get(ident)
@@ -322,11 +343,13 @@ async def select_executor(project: str, role: str, goal: str, hint: str = "acer"
     if private_project(project) if private is None else private:
         async with get_session() as db:
             routes = await pm_routes(db, utc_naive_now(), project, goal, private=True, skip_task=skip_task, busy=busy,
-                                     avoid=avoid)
+                                     common_pool=bool(pool_rules.evidence(project, skip_task or "")
+                                                      and not pool_rules.device_closed(goal)),
+                                     avoid=avoid, needs=needs)
         for name, route in routes.items():
             if name not in exclude:
                 return name, route.principal, "Подходит по профилю и загрузке"
-        return await _manager(), None, pm_lease_refusal.waiting(True)
+        return await _manager(), None, pm_lease_refusal.waiting()
     active, load = await presence(utc_naive_now(), skip_task=skip_task, avoid=avoid)
     named = project_name(project)
     candidates = [s for s, pattern in SPECIALTIES.get(named, ()) if re.search(pattern, goal, re.I)]
