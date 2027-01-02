@@ -139,6 +139,20 @@ def valid_estimate(value: object) -> dict | None:
     return {"hours": hours, "reason": reason} if reason and hours <= estimate.MAX_HOURS else None
 
 
+# The medians of the PM's own estimates by complexity, 02.01.2027; a simple card has no history yet.
+FALLBACK_HOURS = {"simple": 2.0, "standard": 6.0, "complex": 10.0}
+_LEVELS = {"simple": "простая", "standard": "обычная", "complex": "сложная"}
+
+
+def fallback_estimate(row: dict) -> dict:
+    """The same hours for the same complexity, when the PM gave no usable estimate."""
+    level = row.get("complexity")
+    level = level if level in FALLBACK_HOURS else "complex"
+    return {"hours": FALLBACK_HOURS[level],
+            "reason": f"Запасная оценка: PM не дал часов с обоснованием. Взято обычное время, сложность «{_LEVELS[level]}». "
+                      "Исполнитель уточнит её после взятия."}
+
+
 def estimate_reply(answer: str) -> dict | None:
     raw = answer.strip()
     try:
@@ -174,5 +188,5 @@ def brief(row: dict, answer: str) -> dict:
     if row.get("ci_event_id") and row.get("ci_deploy_review"):
         # Retain the PM decision and estimate, but never issue implementation instructions for a review.
         text = f"PM · {families}\n{header}\n{row['goal']}"
-    return {"brief": text, "brief_complete": not missing, **chosen,
+    return {"brief": text, **chosen,
             "work_estimate": valid_estimate(data.get("work_estimate"))}

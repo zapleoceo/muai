@@ -14,6 +14,7 @@ from dashboard.console.pm_brief import (
     EMPTY_BRIEF,
     brief,
     estimate_reply,
+    fallback_estimate,
     order_terms,
     valid_estimate,
 )
@@ -39,6 +40,10 @@ async def intake() -> None:
             await _take(found["id"])
         except Exception as exc:  # one brief must not hold the others
             log.warning("Brief %s was not taken: %s", found["id"], type(exc).__name__)
+    try:
+        await office_pm.restore_estimates()
+    except Exception as exc:  # the queue above must go on
+        log.warning("Missing estimates were not restored: %s", type(exc).__name__)
     try:
         await office_pm.escalate_failed()
     except Exception as exc:  # the queue above must go on
@@ -80,6 +85,10 @@ async def _follow(row: Row) -> None:
         # A stop by the owner is a decision: the record is closed with its reason and nobody is asked.
         if event["state"] == "cancelled" and not event.get("error"):
             await office_pm.close(row["id"], office_pm.STOPPED_REASON)
+            return
+        if (event.get("memo") or {}).get("estimate_only") and await _estimate_due(row):
+            async with st._use() as db:
+                await office_pm.issue(db, {**row, **_with_fallback(row)})
             return
         # The engine itself has given up, for example the Broker keeps failing.
         if event["state"] == "failed" and (ready := await _unprepared(row, FAILED)):
@@ -214,7 +223,20 @@ def _wait(event: Row, reason: str, ready: Row, seconds: int = 60) -> roles.Done 
     return roles.Done(reason, effect)
 
 
+async def _estimate_due(row: Row) -> bool:
+    """Only the estimate of a saved brief is missing and the rules it was written by still hold."""
+    policy, basis = await _basis(row["project"])
+    return bool(policy.allowed and row.get("estimate_pending") and row.get("estimate_draft") and row.get("models")
+                and all(row.get(k) == v for k, v in basis.items()))
+
+
+def _with_fallback(row: Row, estimate: Row | None = None) -> Row:
+    return {"brief": row["estimate_draft"], "work_estimate": estimate or fallback_estimate(row), "estimate_draft": None}
+
+
 async def on_quota(event: Row, message: str) -> roles.Done | roles.Wait:
+    if (event.get("memo") or {}).get("estimate_only") and (row := await _live(event)) and await _estimate_due(row):
+        return _issue(event, _with_fallback(row))
     return _wait(event, message, {})
 
 
@@ -246,13 +268,10 @@ async def prepare(event: Row) -> roles.Request | roles.Done | roles.Fail | roles
     related = await pm_research.research(row)
     if related is None:
         return _wait(event, "Подготовка приостановлена до повторной проверки карточки", {})
-    if (row.get("estimate_pending") and row.get("estimate_draft") and row.get("models")
-            and all(row.get(k) == v for k, v in basis.items())):
-        draft = {"brief": row["estimate_draft"], "estimate_draft": None}
-        if office_pm.holder_can_estimate({**row, **draft}):
-            return _issue(event, draft)
-        retry = bool((event.get("memo") or {}).get("estimate_only"))
-        return pm_role.estimate_request(row, policy.prompt, basis, retry=retry)
+    if await _estimate_due(row):
+        if (event.get("memo") or {}).get("estimate_only"):  # the one extra request has failed
+            return _issue(event, _with_fallback(row))
+        return pm_role.estimate_request(row, policy.prompt, basis)
     correction = event.get("correction")
     memo = event.get("memo") or {}
     empty = 0
@@ -280,10 +299,7 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail | r
     if event["memo"].get("estimate_only"):
         if not row.get("estimate_pending") or not row.get("estimate_draft"):
             return roles.Again("Подготовка изменилась")
-        if estimate := estimate_reply(answer.text):
-            return _issue(event, {"brief": row["estimate_draft"], "work_estimate": estimate, "estimate_draft": None})
-        reason = "PM не получил часы и обоснование после запроса оценки готового ТЗ"
-        return _failed(event, reason) if event["memo"].get("retry") else roles.Again(reason)
+        return _issue(event, _with_fallback(row, estimate_reply(answer.text)))
     try:
         ready = brief(row, answer.text)
     except (ValueError, TypeError) as exc:

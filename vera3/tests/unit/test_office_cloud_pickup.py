@@ -141,7 +141,26 @@ async def test_pm_brief_and_estimate_are_required(sqlite_db, fire, change):
         pm = await s.get(Item, ("office_pm", "cloud"))
         pm.body = {**pm.body, **change}
     await cloud_pickup.pickup_pass()
+    await cloud_pickup.pickup_pass()
     fire.assert_not_awaited()
+    told = [e.text for e in await events(sqlite_db) if (e.data or {}).get("state") == "no_estimate"]
+    assert told == (["Облако карточку не берёт: PM не записал оценку работы."] if "work_estimate" in change else [])
+
+
+@pytest.mark.parametrize("slots", ["0", "1"])
+@pytest.mark.parametrize("estimated", [True, False])
+async def test_the_server_route_does_not_need_the_estimate(sqlite_db, monkeypatch, fire, slots, estimated):
+    monkeypatch.setenv("OFFICE_CLOUD_SLOTS", slots)
+    await ready(sqlite_db)
+    async with sqlite_db() as s:
+        pm = await s.get(Item, ("office_pm", "cloud"))
+        pm.body = {**pm.body, **({} if estimated else {"work_estimate": None})}
+    await cloud_pickup.pickup_pass()
+    assert fire.await_count == int(estimated)
+    async with sqlite_db() as s:
+        task = await s.get(Task, ("main", "cloud"))
+        held = await cloud_first(s, task, utc_naive_now() + timedelta(minutes=1))
+    assert held is (slots == "1" and estimated)  # without a launch the server waits 30 seconds only
 
 
 async def test_no_cloud_setting_does_not_consume_attempt(sqlite_db, monkeypatch, fire):
