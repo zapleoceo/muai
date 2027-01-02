@@ -16,12 +16,15 @@ import httpx
 from fastapi import HTTPException
 from vera_shared.beer_ai import (
     POST_KIND,
+    cadence,
     caption_problem,
+    current_edition,
     edition_of,
     photo_name,
     post_key,
     post_request_id,
 )
+from vera_shared.db import beer_ai_delivery
 from vera_shared.db.duet_media import CHUNK
 
 from dashboard.console.department import editor_cover, editor_hub
@@ -46,18 +49,34 @@ def _view(row: st.Row) -> st.Row:
 
 async def queue(target: Target, caption: str, scheduled_at: datetime, request_id: str) -> st.Row:
     """Reserve the only post of the planned edition for this destination. A repeat returns its state."""
-    edition = edition_of(scheduled_at)
+    period, now = cadence(), datetime.fromisoformat(st.clock())
+    edition = edition_of(scheduled_at, period)
+    if period == "daily" and not current_edition(edition, period, now):
+        return {"edition": edition, "target": target, "state": "skipped", "reason": "Сутки выпуска прошли"}
     key = post_key(edition, target)
     async with st.atomic():
         row = await st.find(KIND, key)
+        if row and row.get("cadence", "weekly") != period:
+            return {"edition": edition, "target": target, "state": "skipped", "reason": "Выпуск прежнего расписания не повторяется"}
         if row is None:
             check_caption(caption)
-            if not await st.find(editor_cover.KIND, edition):
+            if period == "daily" and target != "owner":
+                prior = await st.rows(KIND, limit=30)
+                if await beer_ai_delivery.occupied(edition, now) or any(
+                    p.get("target") == target and p.get("caption") == caption and
+                    p.get("state") in ("sent", "unconfirmed", "preparing", "prepared") for p in prior
+                ):
+                    row = await st.put(KIND, key, {"edition": edition, "cadence": period, "target": target,
+                                                  "caption": caption, "state": "skipped", "at": st.clock(),
+                                                  "error": "Сегодня уже есть публикация или этот текст уже отправлялся"})
+                    return _view(row)
+            cover = await st.find(editor_cover.KIND, edition)
+            if not cover or cover.get("cadence", "weekly") != period:
                 raise HTTPException(409, "Сначала закажите обложку")
-            row = await st.put(KIND, key, {"edition": edition, "target": target, "caption": caption,
+            row = await st.put(KIND, key, {"edition": edition, "cadence": period, "target": target, "caption": caption,
                                            "state": "queued", "at": st.clock(), "request": request_id})
         elif row["caption"] != caption:
-            raise HTTPException(409, "Для этой недели уже подготовлен другой текст")
+            raise HTTPException(409, "Для этого выпуска уже подготовлен другой текст")
     return _view(row)
 
 
@@ -97,6 +116,11 @@ async def _upload(chat: int, edition: str, cover: bytes) -> str:
 async def _prepare(row: st.Row) -> None:
     """The Hub returns the first send for a repeated request_id, so a lost reply never makes a second post."""
     fresh, chat = row["state"] == "queued", _chat(row["target"])
+    if fresh and row.get("cadence") == "daily" and row["target"] != "owner" and await beer_ai_delivery.occupied(
+        row["edition"], datetime.fromisoformat(st.clock())
+    ):
+        await _move(row, "skipped", error="Сегодня уже есть публикация")
+        return
     if fresh:
         cover = await editor_cover.image(row["edition"])
         if cover is None:
@@ -131,8 +155,20 @@ async def _receipt(row: st.Row) -> None:
 
 
 async def step(row: st.Row) -> None:
-    if row["edition"] != edition_of(datetime.fromisoformat(st.clock())):
-        await _move(row, "failed" if row["state"] == "queued" else "unconfirmed", error="Неделя выпуска прошла")
+    period = row.get("cadence", "weekly")
+    if not current_edition(row["edition"], period, datetime.fromisoformat(st.clock())):
+        # A prepared send may already have happened. The receipt is read-only, so it may
+        # still be recovered outside the slot; never prepare an expired edition again.
+        if row["state"] == "prepared" and period == "daily":
+            try:
+                await _receipt(row)
+                if (current := await st.find(KIND, row["id"])) and current["state"] == "prepared":
+                    await _move(current, "unconfirmed", error="Сутки выпуска прошли, нет квитанции")
+            except (HTTPException, httpx.HTTPError, KeyError):
+                await _move(row, "unconfirmed", error="Сутки выпуска прошли, нет квитанции")
+            return
+        await _move(row, "failed" if row["state"] == "queued" else "unconfirmed",
+                    error="Сутки выпуска прошли" if period == "daily" else "Неделя выпуска прошла")
         return
     try:
         await (_receipt(row) if row["state"] == "prepared" else _prepare(row))

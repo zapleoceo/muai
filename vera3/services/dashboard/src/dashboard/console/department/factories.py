@@ -86,9 +86,9 @@ _TOOLS = {
                            ops.save_document, ops.SaveDocument, write=True),
     "editor.text_photo": Tool("Подготовить выпуск BEER AI", editor_media.queue, EditorialPost, write=True,
                               dated=True),
-    "editor.cover": Tool("Обложка BEER AI на неделю", editor_cover.cover, editor_cover.Order, write=True, dated=True),
+    "editor.cover": Tool("Обложка выпуска BEER AI", editor_cover.cover, editor_cover.Order, write=True, dated=True),
     "editor.public_search": Tool(
-        "Новости недели из официальных лент, интерес к ним, текст страниц первоисточников (page) "
+        "Новости окна выпуска из проверенных лент, интерес к ним, текст страниц первоисточников (page) "
         "и состояние выпуска: окно, адресаты, прошлая отправка (delivery)", editor_brief.search, dated=True),
     "editor.release_notes": Tool("Опубликованные релизы публичного репозитория", public_releases.releases,
                                  public_releases.ReleaseQuery),

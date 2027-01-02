@@ -1,12 +1,15 @@
 """The editor sees the source pages and the delivery state; nothing outside the publisher list is opened."""
 from __future__ import annotations
 
+from datetime import timedelta
+
 import httpx
 import pytest
 from dashboard.console.department import editor_brief, factories, public_news
 from dashboard.console.studio_team import state as st
 from editor_kit import CAPTION, EDITION, PLANNED, install
 from vera_shared.beer_ai import CHANNEL, caption_problem, post_key
+from vera_shared.db import beer_ai_delivery
 
 pytestmark = pytest.mark.asyncio
 PAGE = ("<html><head><title>Launch &amp; more</title></head><body><nav>Menu</nav><article><script>x()</script>"
@@ -138,3 +141,37 @@ async def test_caption_limit_counts_utf16_units():
     link = "[OpenAI](https://openai.com/a)"
     assert caption_problem("😀" * 508 + " " + "a" + link) is None  # 1016 + 2 + 6 = 1024
     assert "1025" in (caption_problem("😀" * 508 + " " + "ab" + link) or "")
+
+
+async def test_daily_granted_search_opens_verified_daily_feed_and_shows_24h_window(sqlite_db, monkeypatch, web):
+    monkeypatch.setenv("BEER_AI_DAILY_EDITION", "on")
+    install(monkeypatch)
+    url = "https://www.neowin.net/news/ai"
+    web["items"] = [item(url, "reporting"), item("https://example.com/a", "discovery")]
+    web["pages"][url] = httpx.Response(200, text=PAGE)
+    found = await factories.execute("editor.public_search", {}, "daily", scheduled_at=PLANNED)
+    assert found["items"][0]["page"]["title"] == "Launch & more"
+    assert "error" in found["items"][1]["page"] and web["asked"] == [url]
+    delivery = found["delivery"]
+    assert delivery["cadence"] == "daily" and delivery["posting_time"] and not delivery["daily_channel_occupied"]
+    assert delivery["window"] == {"from": "2026-12-25T11:00:00+07:00", "to": "2026-12-26T11:00:00+07:00"}
+    assert "не публикуй" in delivery["rule"]
+
+
+async def test_daily_brief_reports_civil_day_occupied_and_does_not_revive_old_slot(sqlite_db, monkeypatch):
+    monkeypatch.setenv("BEER_AI_DAILY_EDITION", "on")
+    install(monkeypatch)
+    # Yesterday's late edition was reserved on today's actual civil day.
+    assert await beer_ai_delivery.reserve("2026-12-25", "prior-pending", PLANNED - timedelta(hours=2))
+    delivery = await editor_brief.status(PLANNED)
+    assert delivery["daily_channel_occupied"] and not delivery["posting_time"]
+    stale = await editor_brief.status(PLANNED - timedelta(days=2))
+    assert not stale["posting_time"] and stale["edition"] == "2026-12-24"
+
+
+async def test_weekly_brief_does_not_fetch_new_daily_hosts(sqlite_db, monkeypatch, web):
+    install(monkeypatch)
+    url = "https://www.neowin.net/news/ai"
+    web["pages"][url] = httpx.Response(200, text=PAGE)
+    assert await pages(web, item(url, "reporting")) == [{"error": "адрес ведёт на другой сайт"}]
+    assert not web["asked"]

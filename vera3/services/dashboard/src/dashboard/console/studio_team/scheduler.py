@@ -12,7 +12,8 @@ from datetime import UTC, datetime, timedelta
 from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import HTTPException
-from vera_shared import flags
+from vera_shared import beer_ai, flags
+from vera_shared.db import beer_ai_delivery
 from vera_shared.llm.usage_receipts import save_receipt
 
 from dashboard.console import studio_broker
@@ -35,7 +36,47 @@ INTERVAL_S = 8
 FLAG = "CONSOLE_STUDIO_SCHEDULER"
 
 
+_DAILY_INSTRUCTION = (
+    "\n\nЭтот слот BEER AI — один выпуск за предыдущие 24 часа по ICT, не недельная подборка. "
+    "Выбери не больше одной сильной, вовлекающей и проверяемой главной новости о практическом AI. "
+    "Нет достойной новости — закончи без обложки и публикации. Не повторяй вчерашнее. "
+    "Различай первоисточник, независимое освещение и обсуждение; дата обсуждения не доказывает свежесть новости. Подлинный пост X — первоисточник только точного заявления автора, если есть permalink, дата и подтверждённое авторство. "
+    "Сначала текст и ссылки на конкретные источники, затем обложка по главной мысли, "
+    "публикация только в @aibeernhatrang. Если источник недоступен, не выдумывай факты."
+)
+
+
+async def _daily_due(plan: st.Row, now: str) -> None:
+    """The existing plan has one latest due slot, not a backlog of historical editions."""
+    clock = datetime.fromisoformat(now)
+    slot = beer_ai.edition_end(clock, "daily")
+    due = datetime.fromisoformat(plan["next"])
+    if plan.get("time") != "11:00" or plan.get("tz") not in (None, "", "Asia/Ho_Chi_Minh") or due > slot:
+        return  # wrong configuration; never launch a differently timed edition
+    key = uuid5(NAMESPACE_URL, f"studio:{plan['id']}:{slot.astimezone(UTC).isoformat(timespec='seconds')}")
+    if not await st.scheduled_run(plan["id"], slot):
+        if await st.plan_busy(plan["id"]):
+            return  # retry admission within the same slot; do not silently move the schedule
+        steps = [{**step, "prompt": step["prompt"] + _DAILY_INSTRUCTION}
+                 if step["agent"] == "staff-beer-ai" else step for step in plan["steps"]]
+        run = await engine.enqueue({**plan, "steps": steps, "next": slot.astimezone(UTC).isoformat(timespec="seconds")},
+                                   str(key), "schedule")
+        run = await st.put("run", run["id"], {**run, "cadence": "daily"})
+        edition = slot.date().isoformat()
+        existing = await st.find(beer_ai.POST_KIND, beer_ai.post_key(edition, beer_ai.CHANNEL))
+        if existing or await beer_ai_delivery.occupied(edition, clock):
+            await engine.change(run, "done", "Выпуск уже учтён; повторной публикации не будет")
+    await st.put("plan", plan["id"], {**plan, "next": schedule.next_time(plan, clock)})
+
+
 async def _due_one(plan: st.Row, now: str) -> None:
+    if plan["id"] == beer_ai.PLAN:
+        if beer_ai.cadence() == "daily":
+            if plan["trigger"] == "daily":
+                await _daily_due(plan, now)
+            return
+        if plan["trigger"] == "daily":
+            return  # fail closed during a partial cadence cutover
     key = uuid5(NAMESPACE_URL, f"studio:{plan['id']}:{plan['next']}")
     if await st.plan_busy(plan["id"]):
         await st.put("plan", plan["id"], {**plan, "next": schedule.next_time(plan), "last_skip": now})
@@ -71,6 +112,20 @@ async def poll(row: st.Row) -> None:
 
 
 async def _step(row: st.Row) -> None:
+    if row.get("cadence") == "daily":
+        edition = beer_ai.edition_of(datetime.fromisoformat(row["scheduled_at"]), "daily")
+        if not beer_ai.current_edition(edition, "daily", datetime.fromisoformat(st.clock())):
+            # Do not start an expired editorial edition after downtime or a quota wait.
+            # In-flight uncertain submissions keep the original recovery path and send guard.
+            if row.get("department"):
+                await plan_runs._expire(row)
+                latest = await st.require("run", row["id"])
+                if latest["state"] == "running":
+                    await plan_runs.follow(latest)
+                return
+            if row["state"] == "queued" and not row.get("submission"):
+                await engine.transition(row, "failed", "Сутки выпуска прошли; прежний запуск не повторяется")
+                return
     if (row.get("due") or "") > st.clock():
         return
     elapsed = datetime.now(UTC) - datetime.fromisoformat(row["updated"])

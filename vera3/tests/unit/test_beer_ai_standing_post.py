@@ -330,3 +330,56 @@ async def test_whole_way_from_the_editor_to_the_receipt(sqlite_db, monkeypatch, 
         assert (await stored("@aibeernhatrang"))["receipt"]["message_id"] == 42
         assert len(bot.files) == 1 and (await stored())["state"] == "sent"
         a.telegram.send_file.assert_awaited_once()
+
+
+async def test_daily_late_send_and_next_slot_cannot_publish_twice_on_same_civil_day(sqlite_db, monkeypatch):
+    async with editor(monkeypatch) as a:
+        monkeypatch.setenv("BEER_AI_DAILY_EDITION", "on")
+        for stamp, edition, expected in [
+            (datetime(2026, 12, 28, 0, 30, tzinfo=ICT), "2026-12-27", "sent"),
+            (datetime(2026, 12, 28, 11, 5, tzinfo=ICT), "2026-12-28", "revoked"),
+            (datetime(2026, 12, 29, 11, 5, tzinfo=ICT), "2026-12-29", "sent"),
+        ]:
+            monkeypatch.setattr(duet_standing, "_now", lambda stamp=stamp: stamp)
+            await save(edition=edition, cadence="daily")
+            ident = await staged(a, filename=photo_name(edition))
+            opts = {"request_id": post_request_id(edition, CHANNEL)}
+            sent = payload(await prepare(a, ident, **opts))
+            assert sent["status"] == expected
+            again = payload(await prepare(a, ident, **opts))
+            assert again["pending_id"] == sent["pending_id"] and again["status"] == expected
+        assert a.telegram.send_file.await_count == 2
+        assert (await st.require("editor_day_send", "2026-12-28"))["edition"] == "2026-12-27"
+        assert (await st.require("editor_day_send", "2026-12-29"))["edition"] == "2026-12-29"
+
+
+async def test_daily_unknown_send_is_not_repeated_or_replaced_same_day(sqlite_db, monkeypatch):
+    async with editor(monkeypatch) as a:
+        monkeypatch.setenv("BEER_AI_DAILY_EDITION", "on")
+        monkeypatch.setattr(duet_standing, "_now", lambda: datetime(2026, 12, 28, 0, 30, tzinfo=ICT))
+        await save(edition="2026-12-27", cadence="daily")
+        ident = await staged(a, filename=photo_name("2026-12-27"))
+        a.telegram.send_file.side_effect = TimeoutError("synthetic unknown")
+        opts = {"request_id": post_request_id("2026-12-27", CHANNEL)}
+        assert payload(await prepare(a, ident, **opts))["status"] == "unknown"
+        assert payload(await prepare(a, ident, **opts))["status"] == "unknown"
+        monkeypatch.setattr(duet_standing, "_now", lambda: datetime(2026, 12, 28, 11, 5, tzinfo=ICT))
+        await save(edition="2026-12-28", cadence="daily")
+        assert payload(await prepare(a, await staged(a, filename=photo_name("2026-12-28")),
+                                     request_id=post_request_id("2026-12-28", CHANNEL)))["status"] == "revoked"
+        a.telegram.send_file.assert_awaited_once()
+
+
+async def test_daily_cutover_revokes_legacy_pending_even_on_same_saturday(sqlite_db, monkeypatch):
+    from vera_shared.db.duet_usage import Denied
+
+    async with editor(monkeypatch, permit="off") as a:
+        ready = payload(await prepare(a, await staged(a)))
+        bot = Files()
+        await duet_approval._show_previews(bot, OWNER)
+        assert await pending.decide(ready["pending_id"], bot.next_id, True) == "approved"
+        monkeypatch.setenv("BEER_AI_DAILY_EDITION", "on")
+        with pytest.raises(Denied, match="revoked_before_send"):
+            await duet_approved.execute_approved(a.telegram, ready["pending_id"])
+        assert (await pending.get(ready["pending_id"])).status == "revoked"
+        a.telegram.send_file.assert_not_awaited()

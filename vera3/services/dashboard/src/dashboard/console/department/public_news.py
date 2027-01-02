@@ -1,4 +1,4 @@
-"""Public weekly news and separate evidence of reader interest."""
+"""Public candidates in the configured edition window; discussion and publication dates are separate."""
 from __future__ import annotations
 
 import asyncio
@@ -14,7 +14,7 @@ from xml.etree import ElementTree
 
 import httpx
 from fastapi import HTTPException
-from vera_shared.beer_ai import ICT, WEEK, edition_end
+from vera_shared.beer_ai import ICT, cadence, edition_end, edition_span
 
 from dashboard.console.department.public_releases import releases
 
@@ -39,7 +39,20 @@ FEEDS = {
                               ("technologyreview.com",)),
     "Wired": ("https://www.wired.com/feed/tag/ai/latest/rss", ("wired.com",)),
 }
-_REPORTERS = frozenset({"Ars Technica", "MIT Technology Review", "Wired"})
+# Only feeds whose public HTTPS response and dated RSS metadata were verified.
+# Broad editorial sources require an explicit AI signal; no article/paywall scraping.
+DAILY_FEEDS = {
+    "MacRumors": ("https://feeds.macrumors.com/MacRumors-Front", ("macrumors.com",)),
+    "Neowin": ("https://www.neowin.net/news/rss/", ("neowin.net",)),
+    "Apple Developer": ("https://developer.apple.com/news/rss/", ("developer.apple.com",)),
+    "Tom's Hardware": ("https://www.tomshardware.com/feeds.xml", ("tomshardware.com",)),
+}
+_REPORTERS = frozenset({"Ars Technica", "MIT Technology Review", "Wired", "MacRumors", "Neowin", "Tom's Hardware"})
+_AI_RELEVANT = re.compile(
+    r"\b(?:AI|artificial intelligence|machine learning|LLMs?|GPT[\w.-]*|OpenAI|Claude|Gemini|"
+    r"DeepMind|Copilot|Mistral|Llama|agentic|AI agents?|xAI|Hugging Face|Apple Intelligence)\b", re.I,
+)
+_SOCIAL = frozenset({"news.ycombinator.com", "reddit.com", "x.com", "twitter.com", "mobile.twitter.com", "t.co", "mobile.x.com"})
 _HN = "https://hn.algolia.com/api/v1/search_by_date"
 _HN_QUERIES = (("AI", None), ("LLM", None), ("automation", None), ("reuters.com", "url"))
 _FAILURES = (httpx.HTTPError, ElementTree.ParseError, ValueError, KeyError, TypeError)
@@ -76,7 +89,7 @@ def _address(url: str) -> str:
     return f"{_host(url)}{path}{fragment}"
 
 
-def _timestamp(value: str) -> datetime | None:
+def _timestamp(value: str, *, strict: bool = False) -> datetime | None:
     if not value:
         return None
     try:
@@ -86,7 +99,7 @@ def _timestamp(value: str) -> datetime | None:
             published = parsedate_to_datetime(value)
         except ValueError:
             return None
-    return published if published.tzinfo else published.replace(tzinfo=UTC)
+    return published if published.tzinfo else None if strict else published.replace(tzinfo=UTC)
 
 
 def _topic(title: str, summary: str) -> str | None:
@@ -97,11 +110,13 @@ def _topic(title: str, summary: str) -> str | None:
     return None
 
 
-def _article(title: str, url: str, publisher: str, published: datetime, summary: str, *,
-             topic: str, source: str = "publisher", date_precision: str = "time") -> Row:
+def _article(title: str, url: str, publisher: str, published: datetime | None, summary: str, *,
+             topic: str, source: str = "publisher", date_precision: str = "time",
+             discussion: datetime | None = None) -> Row:
     clean = " ".join(unescape(re.sub(r"<[^>]*>", " ", summary)).split())
     return {"title": title.strip(), "url": url, "publisher": publisher,
-            "published_at": published.astimezone(ICT).isoformat(), "date_precision": date_precision,
+            "published_at": published.astimezone(ICT).isoformat() if published else None,
+            "discussion_at": discussion.astimezone(ICT).isoformat() if discussion else None, "date_precision": date_precision,
             "summary": clean, "topic": topic, "source": source}
 
 
@@ -119,9 +134,12 @@ def _articles(body: bytes, publisher: str, first: datetime, last: datetime) -> l
                      if node.get("rel", "alternate") == "alternate")
             url, title = next(links, "").strip(), entry.findtext(f"{_ATOM}title", "")
             date, summary = entry.findtext(f"{_ATOM}published", ""), entry.findtext(f"{_ATOM}summary", "")
-        published = _timestamp(date)
+        published = _timestamp(date, strict=cadence() == "daily")
+        hosts = (FEEDS | DAILY_FEEDS)[publisher][1]
         if not (title.strip() and published and first <= published < last
-                and _public_https(url) and _host(url) in FEEDS[publisher][1]):
+                and _public_https(url) and _host(url) in hosts):
+            continue
+        if publisher in DAILY_FEEDS and not _AI_RELEVANT.search(title + " " + summary):
             continue
         topic = _topic(title, summary)
         if topic is None and publisher in {"Zapier", "GitHub", "Google Safety"}:
@@ -133,7 +151,7 @@ def _articles(body: bytes, publisher: str, first: datetime, last: datetime) -> l
 
 async def _publisher(client: httpx.AsyncClient, name: str, first: datetime, last: datetime) -> list[Row] | None:
     try:
-        response = await client.get(FEEDS[name][0])
+        response = await client.get((FEEDS | DAILY_FEEDS)[name][0])
         response.raise_for_status()
         return _articles(response.content, name, first, last)
     except _FAILURES:
@@ -147,7 +165,7 @@ async def _n8n(first: datetime, last: datetime) -> list[Row] | None:
         return None
     found = []
     for row in entries:
-        published = _timestamp(row["published_at"])
+        published = _timestamp(row["published_at"], strict=cadence() == "daily")
         if published and first <= published < last and re.fullmatch(r"n8n@\d+\.\d+\.\d+", row["tag"]):
             found.append(_article(row["title"], row["url"], "n8n", published, row["summary"], topic="automation"))
     return found
@@ -190,9 +208,10 @@ async def _stories(client: httpx.AsyncClient, query: str, attribute: str | None,
         return []
 
 
-def _discovery(hits: list[Row], official: list[Row], first: datetime, last: datetime) -> list[Row]:
+def _discovery(hits: list[Row], official: list[Row], first: datetime, last: datetime,
+               feeds: dict | None = None) -> list[Row]:
     by_address = {_address(row["url"]): row for row in official}
-    domains = {host for _, hosts in FEEDS.values() for host in hosts} | {"help.make.com"}
+    domains = {host for _, hosts in (feeds or FEEDS).values() for host in hosts} | {"help.make.com"}
     candidates = []
     for hit in hits:
         try:
@@ -211,18 +230,20 @@ def _discovery(hits: list[Row], official: list[Row], first: datetime, last: date
                     row["interest"]["points"], row["interest"]["comments"],
                 ):
                     row["interest"] = interest
+                    if discussed := _timestamp(hit.get("created_at") or "", strict=True):
+                        row["discussion_at"] = discussed.astimezone(ICT).isoformat()
                 continue
             title = hit.get("title") or ""
-            published = _timestamp(hit.get("created_at") or "")
+            discussed = _timestamp(hit.get("created_at") or "", strict=True)
             topic = _topic(title, "")
-            if (host in domains or host in {"news.ycombinator.com", "reddit.com", "x.com"}
-                    or not (topic and published and first <= published < last)
+            if (host in domains or host in _SOCIAL
+                    or not (topic and discussed and first <= discussed < last)
                     or points < 8 or comments == 0):
                 continue
             publisher = "Reuters" if host == "reuters.com" else host
             summary = hit.get("story_text") or title
-            row = _article(title, url, publisher, published, summary, topic=topic,
-                           source="discovery", date_precision="discussion")
+            row = _article(title, url, publisher, None, summary, topic=topic,
+                           source="discovery", date_precision="discussion", discussion=discussed)
             row["interest"] = interest
             candidates.append(row)
         except (AttributeError, KeyError, TypeError, ValueError):
@@ -236,7 +257,7 @@ def _ranked(items: list[Row]) -> list[Row]:
     by_title: dict[str, Row] = {}
     for row in sorted(items, key=lambda a: (
         a["source"] == "publisher", (a["interest"] or {}).get("comments", -1),
-        (a["interest"] or {}).get("points", -1), a["published_at"],
+        (a["interest"] or {}).get("points", -1), a["published_at"] or a.get("discussion_at") or "",
     ), reverse=True):
         url = _address(row["url"])
         title = re.sub(r"\W+", " ", row["title"].casefold()).strip()
@@ -261,18 +282,22 @@ def _ranked(items: list[Row]) -> list[Row]:
 
 
 async def search(scheduled_at: datetime) -> Row:
-    """Candidates in the seven days before the scheduled ICT edition."""
-    last = edition_end(scheduled_at)
-    first = last - WEEK
-    names = (*FEEDS, "n8n", "Make")
+    """Candidates in the 24h daily or legacy seven-day window before the planned 11:00 ICT slot."""
+    period = cadence()
+    last = edition_end(scheduled_at, period)
+    first = last - edition_span(period)
+    feeds = FEEDS | DAILY_FEEDS if period == "daily" else FEEDS
+    names = (*feeds, "n8n", "Make")
     async with httpx.AsyncClient(timeout=10, trust_env=False, follow_redirects=True) as client:
         found = await asyncio.gather(
-            *(_publisher(client, name, first, last) for name in FEEDS), _n8n(first, last), _make(client, first, last),
+            *(_publisher(client, name, first, last) for name in feeds), _n8n(first, last), _make(client, first, last),
         )
         if all(articles is None for articles in found):
             raise HTTPException(502, "Не удалось прочитать публичные новости")
         matches = await asyncio.gather(*(_stories(client, q, a, first, last) for q, a in _HN_QUERIES))
     official = [{**row, "interest": None} for articles in found for row in articles or ()]
-    discovery = _discovery([hit for hits in matches for hit in hits], official, first, last)
-    return {"edition": last.date().isoformat(), "items": _ranked(official + discovery),
+    discovery = _discovery([hit for hits in matches for hit in hits], official, first, last, feeds)
+    items = _ranked(official + discovery)
+    return {"edition": last.date().isoformat(), "cadence": period, "window_start": first.isoformat(),
+            "window_end": last.isoformat(), "items": items, "no_news": not items,
             "unavailable": [name for name, articles in zip(names, found, strict=True) if articles is None]}

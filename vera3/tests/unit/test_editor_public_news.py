@@ -137,3 +137,45 @@ async def test_release_anchors_on_one_changelog_are_distinct(web: dict) -> None:
         "Claude Code 2.1.357": {"points": 50, "comments": 8, "url": "https://news.ycombinator.com/item?id=9"},
         "Claude Code 2.1.358": None,
     }
+
+
+@pytest.mark.asyncio
+async def test_daily_window_verified_broad_feeds_and_discussion_dates(web, monkeypatch):
+    monkeypatch.setenv("BEER_AI_DAILY_EDITION", "on")
+    # Exactly 24 hours, first included and the scheduled slot excluded.
+    day = [
+        item("AI agent launch", "https://www.neowin.net/news/launch", "Fri, 25 Dec 2026 04:00:00 GMT"),
+        item("AI agent launch", "https://www.neowin.net/news/launch?ref=tracking", "Fri, 25 Dec 2026 04:01:00 GMT"),
+        item("A new DVD drive", "https://www.neowin.net/news/dvd", "Fri, 25 Dec 2026 10:00:00 GMT"),
+        item("AI right at boundary", "https://www.neowin.net/news/late", "Sat, 26 Dec 2026 04:00:00 GMT"),
+        item("AI missing timezone", "https://www.neowin.net/news/unknown", "2026-12-25T11:00:00"),
+    ]
+    web["feeds"]["www.neowin.net"] = "<rss><channel>" + "".join(day) + "</channel></rss>"
+    web["feeds"]["openai.com"] = "<rss><channel>" + item(
+        "Unknown zone from existing feed", "https://openai.com/index/unknown", "2026-12-25T11:00:00"
+    ) + "</channel></rss>"
+    web["votes"].extend([
+        {"objectID": "22", "title": "New AI discussion", "url": "https://example.com/ai",
+         "created_at": "2026-12-25T05:00:00Z", "points": 20, "num_comments": 3},
+        {"objectID": "23", "title": "AI social claim", "url": "https://twitter.com/example/status/1",
+         "created_at": "2026-12-25T06:00:00Z", "points": 50, "num_comments": 10},
+    ])
+    found = await news.search(PLANNED)
+    assert (found["cadence"], found["edition"], found["window_start"], found["window_end"]) == (
+        "daily", "2026-12-26", "2026-12-25T11:00:00+07:00", "2026-12-26T11:00:00+07:00")
+    assert {r["title"] for r in found["items"]} == {"AI agent launch", "New AI discussion"}
+    direct = next(r for r in found["items"] if r["publisher"] == "Neowin")
+    assert direct["source"] == "reporting" and direct["published_at"] and direct["discussion_at"] is None
+    discussion = next(r for r in found["items"] if r["source"] == "discovery")
+    assert discussion["published_at"] is None and discussion["discussion_at"] == "2026-12-25T12:00:00+07:00"
+    assert not found["no_news"]
+
+
+@pytest.mark.asyncio
+async def test_daily_empty_readable_feeds_are_no_news_not_an_error(web, monkeypatch):
+    monkeypatch.setenv("BEER_AI_DAILY_EDITION", "on")
+    web["feeds"] = {"openai.com": "<rss><channel/></rss>"}
+    web["votes"] = []
+    found = await news.search(PLANNED)
+    assert found["no_news"] and found["items"] == []
+    assert "OpenAI" not in found["unavailable"]

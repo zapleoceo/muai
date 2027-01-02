@@ -169,3 +169,19 @@ async def test_studio_loop_runs_the_check(sqlite_db, monkeypatch):
     await run("failed")
     await scheduler.tick(schedule=False)
     assert len(await told()) == 1
+
+
+async def test_daily_skip_is_silent_and_unknown_outcome_notifies_once(sqlite_db, monkeypatch):
+    monkeypatch.setenv("BEER_AI_DAILY_EDITION", "on")
+    install(monkeypatch, "2026-12-28T04:35:00+00:00")
+    await st.put("run", "daily", {"plan": editor_alert.PLAN, "cadence": "daily", "trigger": "schedule",
+                                 "scheduled_at": "2026-12-28T04:00:00+00:00", "state": "done",
+                                 "at": "2026-12-28T04:00:00+00:00"})
+    await editor_alert.check()
+    assert await told() == []
+    await st.put("editor_post", post_key("2026-12-28", CHANNEL), {
+        "edition": "2026-12-28", "cadence": "daily", "target": CHANNEL, "state": "unconfirmed", "at": st.clock()})
+    await editor_alert.check()
+    await editor_alert.check()
+    [message] = await told()
+    assert "дневной пост BEER AI" in message and "второй раз сервер не отправит" in message

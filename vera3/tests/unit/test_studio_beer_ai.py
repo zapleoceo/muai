@@ -139,3 +139,59 @@ async def test_editor_schedule_survives_downtime_policy_edit_and_temporary_refus
     transport.assert_awaited_once()
     assert "Current editorial rules" in str(transport.await_args.args[0]["messages"])
     assert (await st.require("plan", PLAN))["rev"] == plan["rev"]
+
+
+async def test_daily_plan_catches_latest_slot_once_and_retains_original_edition(transport, monkeypatch):
+    monkeypatch.setenv("BEER_AI_DAILY_EDITION", "on")
+    plan = await plans.save(PLAN, plans.Plan(
+        rev=0, title="BEER AI", trigger="daily", time="11:00", tz="Asia/Ho_Chi_Minh", enabled=True,
+        steps=[plans.Step(agent=EDITOR, prompt="Prepare the issue")]), await plans.roster())
+    clock = ["2026-12-29T02:00:00+00:00"]  # 09:00 ICT, yesterday's 11:00 slot still open
+    monkeypatch.setattr(st, "clock", lambda: clock[0])
+    await st.put("plan", PLAN, {**plan, "next": "2026-12-26T04:00:00+00:00"})
+    await scheduler.due()
+    await scheduler.due()
+    [first] = await st.rows("run")
+    assert first["cadence"] == "daily" and first["scheduled_at"] == "2026-12-28T04:00:00+00:00"
+    assert "Нет достойной новости" in first["steps"][0]["prompt"]
+    assert (await st.require("plan", PLAN))["next"] == "2026-12-29T04:00:00+00:00"
+    # A busy previous slot must not permanently discard today's due release.
+    clock[0] = "2026-12-29T04:05:00+00:00"
+    await scheduler.due()
+    assert len(await st.rows("run")) == 1
+    assert (await st.require("plan", PLAN))["next"] == "2026-12-29T04:00:00+00:00"
+    await st.put("run", first["id"], {**first, "state": "done"})
+    await scheduler.due()
+    await scheduler.due()
+    assert {r["scheduled_at"] for r in await st.rows("run")} == {
+        "2026-12-28T04:00:00+00:00", "2026-12-29T04:00:00+00:00"}
+    transport.assert_not_awaited()  # admission alone never calls a real/synthetic model
+
+
+async def test_daily_switch_ignores_mismatched_weekly_plan(transport, monkeypatch):
+    monkeypatch.setenv("BEER_AI_DAILY_EDITION", "on")
+    plan = await plans.save(PLAN, plans.Plan(
+        rev=0, title="BEER AI", trigger="weekly", weekday=5, time="11:00", enabled=True,
+        steps=[plans.Step(agent=EDITOR, prompt="Prepare the issue")]), await plans.roster())
+    await st.put("plan", PLAN, {**plan, "next": "2026-12-26T04:00:00+00:00"})
+    await scheduler.due()
+    assert await st.rows("run") == []
+    transport.assert_not_awaited()
+
+
+async def test_expired_daily_run_does_not_dispatch_after_downtime(transport, monkeypatch):
+    monkeypatch.setenv("BEER_AI_DAILY_EDITION", "on")
+    plan = await plans.save(PLAN, plans.Plan(
+        rev=0, title="BEER AI", trigger="daily", time="11:00", enabled=True,
+        steps=[plans.Step(agent=EDITOR, prompt="Prepare the issue")]), await plans.roster())
+    clock = ["2026-12-29T04:05:00+00:00"]
+    monkeypatch.setattr(st, "clock", lambda: clock[0])
+    await st.put("plan", PLAN, {**plan, "next": "2026-12-29T04:00:00+00:00"})
+    await scheduler.due()
+    clock[0] = "2026-12-30T04:05:00+00:00"
+    await scheduler.advance_runs()
+    [expired] = await st.rows("run")
+    assert expired["state"] == "failed"
+    transport.assert_not_awaited()
+    await scheduler.due()
+    assert len(await st.rows("run")) == 2

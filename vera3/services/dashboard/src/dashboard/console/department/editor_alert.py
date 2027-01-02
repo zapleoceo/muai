@@ -10,8 +10,11 @@ from html import escape
 
 from vera_shared.beer_ai import (
     CHANNEL,
+    DAY,
+    PLAN,
+    Cadence,
+    cadence,
     edition_end,
-    edition_of,
     in_posting_window,
     post_key,
 )
@@ -23,7 +26,6 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard.console.department import editor_cover, editor_media
 from dashboard.console.studio_team import state as st
 
-PLAN = "beer-ai-weekly"
 WATCH, LATE = timedelta(days=1), timedelta(hours=3)  # a run of the plan also lives three hours
 START = timedelta(minutes=30)  # the planned run appears within seconds
 GRACE = timedelta(minutes=10)  # a send begun before midnight gets its answer
@@ -42,7 +44,7 @@ DELAYED = ("Субботний пост BEER AI задерживается",
 EARLY = (UNCLEAR, DELAYED)  # one of them per edition
 
 
-def _post_trouble(post: st.Row, cover: st.Row | None, now: datetime) -> tuple[str, str] | None:
+def _post_trouble(post: st.Row, cover: st.Row | None, now: datetime, slot: datetime, period: Cadence) -> tuple[str, str] | None:
     state, asked = post["state"], post.get("delivery") == "pending"  # asked: he has the buttons, not the permit
     if state == "unconfirmed":
         return UNCLEAR
@@ -56,38 +58,55 @@ def _post_trouble(post: st.Row, cover: st.Row | None, now: datetime) -> tuple[st
         return NO_COVER
     if asked:
         return None
-    if not in_posting_window(now - GRACE):
+    if (now - slot >= DAY + GRACE if period == "daily" else not in_posting_window(now - GRACE)):
         return NOT_SENT if state == "queued" else UNCLEAR  # the others may have reached Telegram
-    return DELAYED if now - edition_end(now) > LATE else None
+    return DELAYED if now - slot > LATE else None
 
 
-async def _trouble(edition: str, now: datetime) -> tuple[str, str] | None:
+async def _trouble(slot: datetime, now: datetime, period: Cadence, *, previous: bool = False) -> tuple[str, str] | None:
+    edition = slot.date().isoformat()
     cover = await st.find(editor_cover.KIND, edition)
-    if post := await st.find(editor_media.KIND, post_key(edition, CHANNEL)):
-        return _post_trouble(post, cover, now)
-    slot = edition_end(now)
+    post = await st.find(editor_media.KIND, post_key(edition, CHANNEL))
+    if post and post.get("cadence", "weekly") == period:
+        return _post_trouble(post, cover, now, slot, period)
     run = await st.scheduled_run(PLAN, slot)
+    if period == "daily":
+        if post or (cover and cover.get("cadence", "weekly") != period) or (run and run.get("cadence") != "daily"):
+            return None  # the former schedule is not replayed or reported as a new daily failure
+        if previous and run is None:
+            return None  # no invented missed edition before the cutover
     if run is None:
         return NOT_STARTED if now - slot > START else None
     # A cover is ordered only for an edition worth publishing: without it a finished run is a skip.
     return NOT_WRITTEN if run["state"] == "failed" or (run["state"] == "done" and cover) else None
 
 
-async def check() -> None:
-    now = datetime.fromisoformat(st.clock())
-    if not os.getenv("BEER_AI_CHANNEL_ID", "").strip() or now - edition_end(now) > WATCH:
-        return
-    edition = edition_of(now)
+async def _notify(slot: datetime, now: datetime, period: Cadence, *, previous: bool = False) -> None:
+    edition = slot.date().isoformat()
     final = f"beer-ai:{edition}"
-    if await box.posted(final) or not (trouble := await _trouble(edition, now)):
+    if await box.posted(final) or not (trouble := await _trouble(slot, now, period, previous=previous)):
         return
-    # A delay or an unknown result does not use up the message about the final failure.
     key = f"{final}:early" if trouble in EARLY else final
     if await box.posted(key):
         return
     title, text = trouble
+    if period == "daily":
+        title = title.replace("Субботний", "Дневной").replace("субботний", "дневной")
+        text = text.replace("до полуночи", "до 11:00 ICT следующего дня").replace("вечером", "к концу окна")
     async with get_session() as db:
         await box.post(db, key, Topic.ORDER_FAILED,
                        f'<b>{title}</b>\n{escape(text, quote=False)}\n<a href="{PULT}">Подробности в Пульте</a>',
                        utc_naive_now(), plain=f"{title}\n{text}\nПодробности в Пульте: {PULT}")
         await db.commit()
+
+
+async def check() -> None:
+    now, period = datetime.fromisoformat(st.clock()), cadence()
+    slot = edition_end(now, period)
+    if not os.getenv("BEER_AI_CHANNEL_ID", "").strip() or now - slot > WATCH:
+        return
+    if period == "daily" and now - slot <= DAY:
+        # The previous daily run may have reached its final state just after 11:00.
+        # Never fabricate a missing run for dates before mode activation.
+        await _notify(slot - DAY, now, period, previous=True)
+    await _notify(slot, now, period)

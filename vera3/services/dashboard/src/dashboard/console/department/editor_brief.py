@@ -1,4 +1,4 @@
-"""What the BEER AI editor needs before writing: weekly news, the source pages and the state of the edition.
+"""What the BEER AI editor needs before writing: edition news, the source pages and the state of the edition.
 
 The Hub and the saved post stay the real guards. Here the editor only sees what they know.
 """
@@ -16,11 +16,13 @@ import httpx
 from vera_shared.beer_ai import (
     CHANNEL,
     OWNER,
-    WEEK,
+    cadence,
     edition_end,
+    edition_span,
     in_posting_window,
     post_key,
 )
+from vera_shared.db import beer_ai_delivery
 
 from dashboard.console.department import editor_cover, editor_media, public_news
 from dashboard.console.studio_team import state as st
@@ -29,12 +31,17 @@ Row = dict[str, Any]
 TEXT_LIMIT, PAGE_BYTES, HOPS, PAGE_SECONDS = 1500, 3_000_000, 4, 15
 # Only publishers from the fixed list. A Hacker News address can lead anywhere, so it is never opened.
 _HOSTS = {host for _, hosts in public_news.FEEDS.values() for host in hosts} | {"help.make.com", "github.com"}
+_DAILY_HOSTS = {host for _, hosts in public_news.DAILY_FEEDS.values() for host in hosts}
 _HIDDEN = re.compile(r"<(script|style|noscript|svg|nav|header|footer|aside|form)\b.*?</\1\s*>|<!--.*?-->", re.I | re.S)
 _TITLE = re.compile(r"<title\b[^>]*>(.*?)</title>", re.I | re.S)
 _MAIN = re.compile(r"<(?:article|main)\b", re.I)
 RULE = ("Повтор исключает сервер: на неделю и адресата есть одна запись и один request_id, другой текст отклоняется. "
         "Адресат, право на отправку и время ещё раз проверяются перед отправкой. Отдельной проверки от тебя не нужно. "
         "already_sent=true или state=unconfirmed значит, что новый выпуск этому адресату не готовят.")
+DAILY_RULE = ("Повтор исключает сервер: на выпуск и адресата есть одна запись и один request_id; в канал не более "
+              "одной редакции в календарный день ICT. already_sent=true, state=unconfirmed или "
+              "daily_channel_occupied=true означают, что новый пост в этот канал не готовят. "
+              "Нет достойной подтверждённой новости за последние сутки выпуска — не заказывай обложку и не публикуй.")
 
 
 class _Unreadable(Exception):
@@ -64,7 +71,8 @@ def _extract(html: str, fragment: str) -> Row:
 async def _html(client: httpx.AsyncClient, url: str) -> str:
     """Redirects are followed by hand: every address must belong to a known publisher."""
     for _ in range(HOPS):
-        if not public_news._public_https(url) or public_news._host(url) not in _HOSTS:
+        hosts = _HOSTS | _DAILY_HOSTS if cadence() == "daily" else _HOSTS
+        if not public_news._public_https(url) or public_news._host(url) not in hosts:
             raise _Unreadable("адрес ведёт на другой сайт")
         async with client.stream("GET", url) as response:
             if response.is_redirect:
@@ -103,13 +111,20 @@ async def _post(edition: str, target: str) -> Row:
 
 async def status(scheduled_at: datetime) -> Row:
     """Delivery of the planned edition as the server has it."""
-    last = edition_end(scheduled_at)
+    period = cadence()
+    last = edition_end(scheduled_at, period)
     edition, now = last.date().isoformat(), datetime.fromisoformat(st.clock())
     cover = await st.find(editor_cover.KIND, edition) or {}
-    return {"edition": edition, "window": {"from": (last - WEEK).isoformat(), "to": last.isoformat()},
-            "cover": cover.get("state", "none"),
-            "posts": [await _post(edition, target) for target in (CHANNEL, OWNER)],
-            "posting_time": edition_end(now) == last and in_posting_window(now), "rule": RULE}
+    posting_time = edition_end(now, period) == last and in_posting_window(now, period)
+    result = {"edition": edition, "window": {"from": (last - edition_span(period)).isoformat(), "to": last.isoformat()},
+              "cover": cover.get("state", "none"),
+              "posts": [await _post(edition, target) for target in (CHANNEL, OWNER)],
+              "posting_time": posting_time, "rule": RULE}
+    if period == "daily":
+        occupied = await beer_ai_delivery.occupied(edition, now)
+        result.update(cadence=period, daily_channel_occupied=occupied,
+                      posting_time=posting_time and not occupied, rule=DAILY_RULE)
+    return result
 
 
 async def search(scheduled_at: datetime) -> Row:
