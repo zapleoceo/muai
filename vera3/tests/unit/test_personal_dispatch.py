@@ -10,6 +10,7 @@ from test_inbox_dispatch import add
 from test_pool_rules import _step
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox import jobs
 from vera_shared.inbox.delivery import delivery_hold, delivery_issue, selection
 from vera_shared.office import personal_wait
@@ -173,3 +174,20 @@ async def test_the_counter_for_the_owner_names_the_actual_cause(sqlite_db, monke
     async with sqlite_db() as db:
         row, = await db.scalars(select(Item).where(Item.kind == box.KIND))
     assert row.body["plain"].startswith("Личных карточек без исполнителя: 1") and text in row.body["plain"]
+
+
+async def test_every_missed_request_of_a_named_executor_is_journaled(sqlite_db):
+    joined = await _member(sqlite_db, "helper", "helper-main", WINDOWS, "claude-code")
+    now = await _personal(sqlite_db)
+    async with sqlite_db() as db:
+        row, inst = await db.get(RoomTaskRow, ("main", "work")), await db.get(Instance, joined["instance_id"])
+        row.responsible, row.created_by = "helper", "dot"
+        inst.client_info = {**inst.client_info, "rules_version": 0}  # only what is addressed to it, no pool
+    missed = now + delivery_issue.ACK + timedelta(seconds=5)
+    states = [(await _step(sqlite_db, at))[1] for at in (
+        now, missed, missed + timedelta(minutes=3), missed + timedelta(minutes=3) + delivery_issue.ACK + timedelta(seconds=5))]
+    assert states == ["sent", "waiting_executor"] * 2
+    async with sqlite_db() as db:
+        texts = list(await db.scalars(select(RoomTaskEventRow.text).where(
+            RoomTaskEventRow.kind == "metadata_updated", RoomTaskEventRow.text.contains("не подтвердил приём"))))
+    assert len(texts) == 2
