@@ -15,10 +15,10 @@ from vera_shared.redact_view import redact_tree
 from dashboard.console import studio, studio_broker
 from dashboard.console.department import adapters as ops
 from dashboard.console.department import (
+    editor_brief,
     editor_cover,
     editor_media,
     memory,
-    public_news,
     public_releases,
     reads,
     threads_tools,
@@ -87,7 +87,9 @@ _TOOLS = {
     "editor.text_photo": Tool("Подготовить выпуск BEER AI", editor_media.queue, EditorialPost, write=True,
                               dated=True),
     "editor.cover": Tool("Обложка выпуска BEER AI", editor_cover.cover, editor_cover.Order, write=True, dated=True),
-    "editor.public_search": Tool("Новости окна выпуска BEER AI из проверенных лент и интерес к ним", public_news.search, dated=True),
+    "editor.public_search": Tool(
+        "Новости окна выпуска из проверенных лент, интерес к ним, текст страниц первоисточников (page) "
+        "и состояние выпуска: окно, адресаты, прошлая отправка (delivery)", editor_brief.search, dated=True),
     "editor.release_notes": Tool("Опубликованные релизы публичного репозитория", public_releases.releases,
                                  public_releases.ReleaseQuery),
 }

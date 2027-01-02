@@ -38,6 +38,14 @@ async def _guard(db, row):
         raise TaskBusy("Владелец изменил ответ после сдачи PR. Прочитайте новый ответ и сдайте результат повторно.")
 
 
+async def held_by_question_only(db, row) -> bool:
+    """An open question and nothing else: no pause, handoff or owner wait. It must not keep a deployed release."""
+    label = (await attention_map(db, [row], utc_naive_now()))[row.room, row.task_id]
+    return bool((label.state == "needs_owner" or label.question_with)
+                and not (row.pending_handoff_to or label.owner_paused or owner_wait(row))
+                and not any((await pause_state(db, row.room, row.task_id)).values()))
+
+
 KINDS = ("qa_required", "qa_submitted", "qa_running", "qa_fallback", "qa_passed", "qa_rejected", "qa_deployed")
 
 # Only projects with an active development route. Veranda has its own record-only rule.

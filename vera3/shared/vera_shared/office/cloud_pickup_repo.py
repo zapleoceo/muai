@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import cloud_quota
 from vera_shared.office.cloud_launchers import CLOUD_AGENTS
@@ -86,6 +87,18 @@ async def _least_used(s: AsyncSession, room: str, launchers: list[str]) -> str:
     return min(launchers, key=lambda name: last[name])
 
 
+async def _tell_no_estimate(s: AsyncSession, task: Task) -> None:
+    """Причина отказа видна в журнале карточки, один раз."""
+    if await s.scalar(select(Event.id).where(
+            Event.room == task.room, Event.task_id == task.task_id,
+            Event.data["action"].as_string() == KIND, Event.data["state"].as_string() == "no_estimate").limit(1)):
+        return
+    await record_event(s, room=task.room, task_id=task.task_id, kind="progress", agent=AUTHOR,
+                       text="Облако карточку не берёт: PM не записал оценку работы.",
+                       data={"action": KIND, "state": "no_estimate"}, source_kind="service")
+    await s.commit()
+
+
 async def reserve(room: str, task_id: str, launchers: list[str]) -> str | None:
     """Имя подписки, которой достался запуск, или None."""
     async with get_session() as s:
@@ -101,9 +114,12 @@ async def reserve(room: str, task_id: str, launchers: list[str]) -> str | None:
                 or await owner_assigned(s, task)):
             return None
         policy = await policy_for(s, task)
-        if (not policy or policy.get("stage") not in (CHOOSING, ISSUED)
-                or not shown_estimate(policy)
-                or await broker_run_refusal(s, task)
+        if not policy or policy.get("stage") not in (CHOOSING, ISSUED):
+            return None
+        if not shown_estimate(policy):
+            await _tell_no_estimate(s, task)
+            return None
+        if (await broker_run_refusal(s, task)
                 or not await can_receive_offer(s, task, now, CLOUD_OFFER)
                 or await _server_takes(s, task, now)):
             return None

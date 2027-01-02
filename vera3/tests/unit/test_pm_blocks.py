@@ -98,7 +98,7 @@ async def test_pm_finished_keeps_the_current_release_remainder(sqlite_db, engine
     assert stopped.status == "blocked"
     event = await _event(engine)
     result = "Изменения выпущены. Полная визуальная сверка остаётся отдельной работой."
-    await _finish(await _run(event, _reply("finished", text=result)))
+    assert isinstance(await _run(event, _reply("finished", text=result)), roles.Again)  # it must name the next step
 
     task = await _row()
     assert task.status == "blocked" and task.note == stopped.note
@@ -262,6 +262,10 @@ async def test_an_answer_returns_a_released_card_only_for_its_remainder(sqlite_d
     await _finish(await _run(await _event(engine), _reply("question", text="Что удалить?")))
     question, = await _questions()
     await questions.answer(room="main", task_id="t", qid=question.qid, text="Очистить кэш", by="dot")
+    assert (await _row()).status == "blocked"  # the code is out, so PM reads the answer before anybody works
+    again = await _event(engine)
+    assert "Очистить кэш" in _sent(await pm_blocks.prepare(again))["reason"]
+    await _finish(await _run(again, _reply("resume", text="Очистить кэш сборки")))
     assert (await _still_released()).status == "open"
 
 

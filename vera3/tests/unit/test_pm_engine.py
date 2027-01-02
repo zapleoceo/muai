@@ -47,11 +47,16 @@ from vera_shared.office import (
     question_route,
 )
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
-from vera_shared.office.pm_estimates import MISSING_ESTIMATE, PREPARATION
+from vera_shared.office.pm_estimates import (
+    MISSING_ESTIMATE,
+    PREPARATION,
+    shown_estimate,
+)
 from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE
 from vera_shared.office.request_terms import OWNER_WAITS
 from vera_shared.room import messages, questions, queue_list, task_queue, tasks
 from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.owner_actions import pause_by_owner, resume_by_owner
 from vera_shared.room.privacy import reading_as
 from vera_shared.room.task_cancel import cancel
 from vera_shared.room.task_card import read_card
@@ -642,9 +647,8 @@ async def test_exhausted_estimate_preparation_notifies_on_the_original_card(brok
         await office_pm.issue(db, {**live, **pm_brief.brief(live, BRIEF), "work_estimate": None})
     live = await brief_doc()
     assert live["estimate_pending"]
-    await st.put(office_pm.KIND, "c", {**live, "until": ""})
-    broker.replies = [FAULTS["answer"]]
-    assert (await drive())["state"] == "failed"
+    async with st.atomic():
+        await office_pm.give_up("c", "Не вышло")
     await office_pm.escalate_failed()
     doc = await brief_doc()
     assert doc["state"] == office_pm.FAILED and doc["help_card"] is None
@@ -1113,18 +1117,9 @@ async def test_pm_retries_a_preparation_card_when_a_valid_estimate_arrives(broke
     assert not (await read_card(room="main", task_id="c", events=4))["task"]["attention"]["estimate_pending"]
 
 
-@pytest.mark.parametrize("missing", [None, {"hours": None, "reason": "Нужны данные"}])
-@pytest.mark.parametrize("recover", [True, False])
-async def test_bounded_estimate_repair_preserves_brief_and_gate(broker, missing, recover):
-    bad = json.dumps({"work_estimate": missing})
-    final = json.dumps({"work_estimate": {"hours": 0.75, "reason": "Проверить два маршрута"},
-                        "qa_required": False, "brief": "ignore this"})
-    broker.replies = [json.dumps({**json.loads(BRIEF), "work_estimate": missing}), bad, final if recover else bad]
-    await order(trusted=False)
-    await drive()
-    pending = await brief_doc()
-    assert pending["estimate_draft"] and pending["estimate_pending"]
-    await st.put(office_pm.KIND, "c", {**pending, "until": ""})
+async def _finish_estimate(broker):
+    """Run the estimate step of `c` to its end. Pauses are skipped."""
+    await st.put(office_pm.KIND, "c", {**await brief_doc(), "until": ""})
     for _ in range(22):
         await worker.tick(schedule=False)
         for row in await store.rows():
@@ -1132,17 +1127,83 @@ async def test_bounded_estimate_repair_preserves_brief_and_gate(broker, missing,
                 await store.save({**row, "due": None})
         if (await brief_doc())["state"] not in office_pm.ACTIVE:
             break
-    result = await brief_doc()
-    assert len(broker.bodies) == 3
-    assert "Прошлый ответ" in broker.bodies[-1]["messages"][0]["content"]
-    if recover:
-        assert result["state"] == "ready"
-        assert result["work_estimate"]["hours"] == 0.75
-        assert result["brief"] == pending["estimate_draft"] and result["qa_required"]
+    return await brief_doc()
+
+
+@pytest.mark.parametrize("trusted", [True, False])
+@pytest.mark.parametrize("missing", [None, {"hours": None, "reason": "Нужны данные"}])
+@pytest.mark.parametrize("second", ["estimate", "empty", "not json", "cli_error", "quota", "refused", "invalid"])
+async def test_one_estimate_request_then_the_fallback(broker, trusted, missing, second):
+    replies = {
+        "estimate": json.dumps({"work_estimate": {"hours": 0.75, "reason": "Проверить два маршрута"},
+                                "qa_required": False, "brief": "ignore this"}),
+        "empty": json.dumps({"work_estimate": missing}), "not json": "не JSON",
+        "cli_error": {"status": "error", "error_code": "cli_error"}, "quota": SPENT,
+        "refused": studio_broker.BrokerError(429, "Занят", status=429),
+        "invalid": studio_broker.BrokerError(422, "Плохой запрос", status=422)}
+    broker.replies = [json.dumps({**json.loads(BRIEF), "work_estimate": missing}), replies[second]]
+    await order(trusted=trusted)
+    await drive()
+    pending = await brief_doc()
+    assert pending["estimate_draft"] and pending["estimate_pending"] and pending["stage"] == PREPARATION
+    async with get_session() as db:  # not issued before the estimate
+        assert not (await db.get(RoomTaskRow, ("main", "c"))).auto_pickup
+    result = await _finish_estimate(broker)
+    assert len(broker.bodies) == 2
+    assert result["state"] == "ready" and not result["estimate_pending"]
+    assert result["brief"] == pending["estimate_draft"] and result["qa_required"]
+    shown_to_cloud = shown_estimate(result)
+    if second == "estimate":
+        assert shown_to_cloud == {"hours": 0.75, "reason": "Проверить два маршрута"}
     else:
-        assert result["state"] == office_pm.FAILED and result["estimate_pending"]
-        assert await _next(await _worker("DOT")) is None
-        assert await st.find(office_pm.KIND, "c")
+        assert shown_to_cloud["hours"] == pm_brief.FALLBACK_HOURS[result["complexity"]]
+        assert "Запасная оценка" in shown_to_cloud["reason"]
+    async with get_session() as db:
+        card = await db.get(RoomTaskRow, ("main", "c"))
+        assert card.auto_pickup and card.status == "open" and not card.waiting_reason
+    assert await _next(await _worker("DOT")) == "c"
+
+
+async def test_an_estimate_received_during_a_pause_is_kept(broker):
+    estimate = json.dumps({"work_estimate": {"hours": 0.75, "reason": "Проверить два маршрута"}})
+    broker.replies = [json.dumps({**json.loads(BRIEF), "work_estimate": None}), estimate]
+    await order()
+    await drive()
+    await st.put(office_pm.KIND, "c", {**await brief_doc(), "until": ""})
+    await worker.tick(schedule=False)
+    await pause_by_owner(room="main", task_id="c", reason="Подождать")
+    for _ in range(5):
+        await worker.tick(schedule=False)
+    async with get_session() as db:
+        assert not (await db.get(RoomTaskRow, ("main", "c"))).auto_pickup
+    await resume_by_owner(room="main", task_id="c", reason="Можно")
+    result = await _finish_estimate(broker)
+    assert len(broker.bodies) == 2 and result["state"] == "ready" and result["work_estimate"]["hours"] == 0.75
+
+
+async def test_a_stuck_card_gets_the_fallback_once(broker):
+    broker.replies = [BRIEF]
+    await order()
+    await drive()
+    doc = await brief_doc()
+    await st.put(office_pm.KIND, "c", {**doc, "work_estimate": None})
+    for key, fields in {"taken": {"lease_holder": "dot"}, "held": {"auto_pickup": False}}.items():
+        async with get_session() as db:
+            db.add(RoomTaskRow(**{"room": "main", "task_id": key, "title": key, "created_by": "office_dashboard",
+                                  "status": "open", "auto_pickup": True, **fields}))
+        await st.put(office_pm.KIND, key, {**doc, "work_estimate": None})
+
+    async def estimates():
+        async with get_session() as db:
+            return [e.task_id for e in await db.scalars(select(RoomTaskEventRow).order_by(RoomTaskEventRow.id))
+                    if "Запасная оценка" in (e.text or "")]
+
+    for _ in range(2):
+        await office_pm.restore_estimates()
+    assert shown_estimate(await brief_doc())["hours"] == pm_brief.FALLBACK_HOURS[doc["complexity"]]
+    assert await estimates() == ["c"]
+    for key in ("taken", "held"):
+        assert (await st.require(office_pm.KIND, key))["work_estimate"] is None
 
 
 @pytest.mark.parametrize("legacy", ["absent", None, {"hours": None, "reason": "нет данных"}])
@@ -1150,7 +1211,6 @@ async def test_old_saved_brief_without_an_estimate_is_not_issued_to_the_queue(br
     await order()
     queued = await brief_doc()
     saved = pm_brief.brief(queued, BRIEF)
-    del saved["brief_complete"]
     if legacy == "absent":
         del saved["work_estimate"]
     else:
@@ -1174,33 +1234,12 @@ async def test_old_saved_brief_without_an_estimate_is_not_issued_to_the_queue(br
     assert held["task_id"] == "c" and held["status"] == "in_progress"
 
 
-@pytest.mark.parametrize("complete", [True, False])
-async def test_a_complete_trusted_project_brief_lets_the_holder_estimate(broker, complete):
-    reply = {**json.loads(BRIEF), "work_estimate": None}
-    if not complete:
-        reply.pop(pm_brief.FIELDS[-1])
-    broker.replies = [json.dumps(reply)]
-    await order()
-    await drive()
-    prepared = await brief_doc()
-    assert len(broker.bodies) == 1
-    assert prepared["brief_complete"] is complete
-    assert prepared["estimate_pending"] is not complete
-    who = await _worker("DOT")
-    assert not office_pm.holder_can_estimate({**prepared, "event_id": 42})
-    assert not office_pm.holder_can_estimate({**prepared, "id": "vera-inbox-42"})
-    held = await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
-    assert held["task_id"] == "c" and held["status"] == "in_progress"
-    assert held.get("estimate_hours") is None
-    assert "remaining_hours" in held["estimate_hint"]
-
-
 async def test_complete_reply_without_estimate_does_not_reissue_a_personal_preparation(broker):
     await order()
     without = json.dumps({**json.loads(BRIEF), "work_estimate": None})
     async with st.atomic(), st._use() as db:
         live = await brief_doc()
-        await office_pm.issue(db, {**live, **pm_brief.brief(live, without), "brief_complete": False})
+        await office_pm.issue(db, {**live, **pm_brief.brief(live, without)})
     async with get_session() as db:
         task = await db.get(RoomTaskRow, ("main", "c"))
         task.personal = True

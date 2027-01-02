@@ -70,6 +70,33 @@ _STEP = re.compile(
     r"(?:удалить|удаление|удаля(?:ть|ем)|удалим|стереть|стираем|сотр[её]м|уничтожить|уничтож(?:аем|им)|"
     r"очистить|очищаем|очистим|снести|сносим|снес[её]м|drop|delete|wipe|purge|truncate) (?:\S+ ){0,3}"
     r"(?:баз[ауы]|таблиц|данны|архив|б[эе]кап|аккаунт|истори|письм|вс[её]\b|table|database|data\b|backup|account))")
+#: A step that the card forbids: a whole clause, the verb and its object, nothing more. What is not listed stays a step:
+#: a needless question costs a minute, a dropped step lets an agent decide for the owner.
+_OBJECT = (r"(?:(?:новый|новые|никакие|какие-либо|any|new|the) )?(?:доступы?|права|полномочия|базу?(?: данных)?|базы|данные|архивы?|"
+           r"таблиц[уы]|access|permissions?|rights|data|database|tables?)")
+_NO_REASON = re.compile(
+    r"(?:(?:это|а|и|но) )*не (?:повод|основание|причина) "
+    rf"(?:выда(?:ва)?ть|предостав(?:ля|и)ть|расшир[яи]ть|откры(?:ва)?ть|удал[яи]ть) {_OBJECT}")
+_BANNED = re.compile(
+    r"(?:(?:а|и) )?(?:(?:не|нельзя|запрещено) (?:выдавать|предоставлять|расширять|открывать|отзывать|удалять|стирать|очищать|уничтожать)|"
+    r"не (?:выдавай|предоставляй|расширяй|открывай|отзывай|удаляй|стирай|очищай)(?:те)?|"
+    rf"(?:do not|don't|never) (?:grant|give|extend|revoke|delete|remove|drop|wipe|purge|truncate|erase)) {_OBJECT}|"
+    r"(?:(?:а|и) )?(?:доступ|прав[ао]?) не (?:выдавать|предоставлять|расширять|открывать)")
+#: The ban has a condition or an exception in its sentence.
+_LIMITED = re.compile(r"\b(?:если|пока|кроме|только|лишь|без|чтобы|иначе|или|либо|до|после|сначала|снять|отмен\w+|почему|зачем|"
+                      r"if|unless|until|except|only|or|before|after|without|but|otherwise)\b|[()]")
+#: Elsewhere the card offers a choice, names the word of the owner or the same step once more: then no ban is dropped.
+_OPEN_STEP = re.compile(
+    r"\bвар[иі]ант|\boptions?\b|(?<!\w)[а-гa-d][.)] |"
+    r"\bреша\w+ (?:владел|дим|дмитр)|\b(?:соглас|разреш|одобр|подтвержд)\w+ (?:владел|дим|дмитр)|"
+    r"\b(?:владелец|дим[аеуы]|дмитри[йяю]) (?:\w+ )?(?:реш|разреш|соглас|одобр|подтверд|выда|откро|сам\b)|"
+    r"\bowner (?:\w+ )?(?:approv|decid|does|allow|grant|will)|\bapprov|"
+    r"\b(?:выда(?:ть|й|йте|дим|дут|ст|м|ч\w*)|предостав(?:ить|ь|ьте|им|ит)|откры(?:ть|вать)|откр(?:ой|ойте|оем|оет)|"
+    r"расшир(?:ить|ь|ьте|им|ит)|удал(?:ить|и|ите|им|ит|ять)|сотр\w+|стереть|очистить|grant|revoke|delete|remove|drop|wipe)\b")
+#: A plain ban is dropped only when the card does not mention the owner or the end of the ban at all.
+_OWNER = re.compile(r"владел|\bдим(?:а|ы|е|у|ой)\b|дмитри|\bowner|\bdima\b|\bdmitr")
+_LIFTED = re.compile(r"\b(?:снес|снёс|снос|удален|очист|обнул|отмен|снят|устарел|соглас|одобр|дать\b|дай|consent|approv|lifted|cancel)")
+_PARTS = re.compile(r"([,;:!?—–]+ ?|\.(?: |$))")
 _SENTENCE = re.compile(r"(?<=[.!?;]) ")
 #: The same, but «А. выдать права, Б. нет?» stays whole: a letter with a dot numbers a choice.
 _SENTENCE_OF_CHOICES = re.compile(r"(?<=[.!?;])(?<!\b\w\.) ")
@@ -125,12 +152,27 @@ def owner_decides(question: str, title: str | None, next_action: str | None) -> 
                for said, part in zip(written, parts, strict=True))
     if step or _asks_step(parts) or asks_bare_step(_SENTENCE.split(_clean(question))):
         return True
-    return asks_choice(question) and names_owner_matter(question, title, next_action)
+    return asks_choice(question) and names_owner_matter(question, _without_bans(title), _without_bans(next_action))
 
 
 def asks_choice(question: str) -> bool:
     """The question may name only the choice, then what is chosen stands in the card or in the message."""
     return bool(_CHOICE.search(_plain(question)))
+
+
+def _without_bans(text: str | None) -> str:
+    """The card without the steps it forbids. A sentence that asks is left whole, in doubt so is the card."""
+    plain, kept = _plain(text), []
+    sentences = _SENTENCE.split(plain)
+    strict = bool(_OWNER.search(plain) or _LIFTED.search(plain))
+    for sentence, after in zip(sentences, [*sentences[1:], ""], strict=True):
+        # «Не повод расширять права» is a limit of the work even on a card that names the owner somewhere else.
+        bans = [*([] if _OWNER.search(f"{sentence} {after}") else [_NO_REASON]),
+                *([] if strict or _LIMITED.search(sentence) else [_BANNED])]
+        kept.append(sentence if sentence.endswith("?") else "".join(
+            clause for clause in _PARTS.split(sentence) if not any(ban.fullmatch(clause.strip()) for ban in bans)))
+    rest = " ".join(kept)
+    return plain if rest == plain or _OPEN_STEP.search(rest) else rest
 
 
 def names_owner_matter(*texts: str | None) -> bool:

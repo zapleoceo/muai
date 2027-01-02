@@ -264,3 +264,16 @@ async def test_owner_decision_during_the_review_wins(code_db, clock):  # noqa: F
     with pytest.raises(RuntimeError):
         await review_propose.propose(tx, found)
     assert await _written(1) == ["owner"]
+
+
+async def test_record_of_the_financier_can_be_undone_from_the_feed_and_yields_to_the_owner(code_db):
+    """Запись модели видна в ленте с отменой, а ответ владельца сильнее её и при включённой самостоятельной записи."""
+    await _op(code_db, 1, -5)
+    async with code_db() as s:
+        assert await explain_write.write_agent(s, 1, "expense", "Еда", CTX.refs)
+        await s.commit()
+    shown = (await feed.named(CTX.refs, {1}))[1]
+    assert (shown["explained_by"], shown["auto_rule"]) == ("agent", {"id": None, "narrowed": True, "pair": None})
+    await feed.classify(CTX.refs, 1, "Подарок", future=False)
+    shown = (await feed.named(CTX.refs, {1}))[1]
+    assert (shown["explained_by"], shown["explanation"]) == ("owner", "Подарок")

@@ -76,7 +76,7 @@ async def test_read_and_suggestion_tools(sqlite_db, monkeypatch):
 
 async def test_record_without_the_explanations_switch_is_a_suggestion(sqlite_db, monkeypatch):
     """FINANCE_EXPLAIN=off: вид операции не записывается, владельцу остаётся предложение."""
-    monkeypatch.delenv("FINANCE_EXPLAIN", raising=False)
+    monkeypatch.setenv("FINANCE_EXPLAIN", "off")
     await seed_ledger(sqlite_db)
     await ddl(sqlite_db, PLAN_DDL + F5_DDL)
     await create_tables()

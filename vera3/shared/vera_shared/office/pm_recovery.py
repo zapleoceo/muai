@@ -12,7 +12,13 @@ from vera_shared.db import models_office_registry  # noqa: F401 — office_offer
 from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import block_retry, delivered, pm_acceptance, pm_owner_choice
+from vera_shared.office import (
+    block_retry,
+    delivered,
+    external_wait,
+    pm_acceptance,
+    pm_owner_choice,
+)
 from vera_shared.office.areas import PERSONAL, area_of, load_rules
 from vera_shared.office.dispatch.canary import is_canary
 from vera_shared.office.dispatch.offers_repo import advance_epoch, dispatch_row, withdraw_open
@@ -254,6 +260,14 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, 
         return None
     expired = bool(row.waiting_until and row.waiting_until <= now)
     if row.status == "blocked":
+        # A manual technical check has a review time, not an automatic restart time.
+        if (expired and not row.auto_pickup and not row.lease_holder and row.waiting_reason
+                and not row.depends_on and not row.waiting_decision_owner
+                and await db.scalar(select(Event.id).where(
+                    Event.room == row.room, Event.task_id == row.task_id,
+                    Event.fencing_token == row.fencing_token, Event.kind == "released",
+                    Event.data["manual_wait"].as_boolean().is_(True)).limit(1))):
+            return None
         reason = ("Все указанные зависимости выполнены" if row.depends_on
                   else "PM вернул блокировку без решения владельца в общую очередь")
     elif early:
@@ -268,7 +282,8 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, 
         return None
     if await _busy_elsewhere(db, row, now):
         return None
-    if row.status == "blocked" and not await block_retry.ready(db, row, now):
+    if row.status == "blocked" and (await external_wait.holds(db, row, now)
+                                    or not await block_retry.ready(db, row, now)):
         return None
     previous = row.lease_holder
     if parked:

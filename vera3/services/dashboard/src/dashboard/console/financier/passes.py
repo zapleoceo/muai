@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Any
 
+from vera_shared.finance import explain_view
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import (
@@ -16,6 +17,7 @@ from dashboard.console.financier import (
     deps_ledger,
     deps_plan,
     event_review,
+    insights,
     review_memory,
     runs,
     suggestions,
@@ -31,6 +33,7 @@ log = logging.getLogger(__name__)
 BATCH = 1000  # операций и событий за проход: техническая граница одного чтения, а не доза
 RECEIPT_LOOKBACK = timedelta(days=90)
 FRESH = timedelta(days=2)
+COUNTS = ("reviewed", "failed", "pending", "suggested", "unknown", "events", "open_suggestions")  # в журнал службы только числа
 Pass = Callable[[Ctx, "Engine | None"], Awaitable[dict[str, Any]]]
 
 
@@ -58,6 +61,8 @@ async def _finish(kind: str, started: Any, summary: dict[str, Any]) -> dict[str,
     summary["open_suggestions"] = await suggestions.count()
     status = "partial" if summary["failed"] or summary.get("pending") else "ok"
     await runs.record(kind, started, utc_naive_now(), status, summary, model=summary.pop("model", None))
+    log.info("financier %s: %s explain=%s %s", kind, status, explain_view.enabled(),
+             " ".join(f"{k}={summary[k]}" for k in COUNTS if k in summary))
     return {**summary, "status": status}
 
 
@@ -144,6 +149,7 @@ async def _nightly(ctx: Ctx, engine: Engine | None) -> dict[str, Any]:
     summary = {**_tally(results, failed), "pending": len(reviewed) - len(results) - failed, "created": created, "rebuilt": rebuilt,
                "forecast_30d": plain(outlook),
                "net_usd_30d": None if outlook["net_usd"] is None else str(outlook["net_usd"])}
+    summary["insights"] = await insights.weekly(ctx.today, outlook)
     summary["text"] = (f"Сутки: операций {summary['reviewed']}, предложено {summary['suggested']}, "
                        f"новых платежей плана {created}, неизвестных {summary['unknown']}.")
     return await _finish("nightly", started, summary)

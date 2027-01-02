@@ -13,7 +13,7 @@ FLAGS = (
          until="2027-03-31"),
     Flag("FINANCE_FEED", "toggle", "on", "Лента операций в Пульте", _PULT),
     Flag("FINANCE_INBOX", "toggle", "on", "Операции попадают во Входящие", _PULT),
-    Flag("FINANCE_EXPLAIN", "toggle", "off", "Объяснения операций", _BOTH),
+    Flag("FINANCE_EXPLAIN", "toggle", "on", "Объяснения операций", _BOTH),
     Flag("FINANCE_BYBIT_LEDGER", "toggle", "off", "История биржи Bybit в цикле Пульта", _PULT),
     Flag("FINANCE_BYBIT_FUNDING_PAY", "toggle", "on", "Bybit Pay: только funding_pay в цикле Пульта", _PULT),
     Flag("FINANCE_BYBIT_BACKFILL_DAYS", "number", "365", "Глубина истории Bybit, дней", _BOTH),

@@ -127,6 +127,12 @@ async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int, *, r
         return False
     if not stale_submission and row.status == "open" and await answer_was_requeued(s, row):
         return False  # уже в очереди: второй ответ не пишет второе событие
+    from vera_shared.office import (
+        external_wait,  # it reads the queue conditions, which import this module
+    )
+
+    if not stale_submission and await external_wait.read_again(s, row, now, qids=(qid,)):
+        return False  # код выпущен: ответ сначала читает PM, он не доказывает ожидаемый факт
     if row.waiting_until and (await awaited_answered(s, row) or stale_submission and (
             release_queue.queued(row) or await awaited_ci(s, row))):
         clear_holder_wait(row)

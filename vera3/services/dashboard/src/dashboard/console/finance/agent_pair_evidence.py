@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dashboard.console.finance import bidv
+from dashboard.console.financier import pair_receipt
 from dashboard.console.financier import pair_sources as src
 
 BY = "agent:financier"
@@ -34,15 +35,16 @@ async def fields(docs: list[dict], book: list[dict], candidates: list[dict]) -> 
             continue
         receipt_key = next((k for k, value in proof_fields.items() if value.get("merchant_side") == "receipt"), "")
         bank_key = next((k for k, value in proof_fields.items() if value.get("merchant_side") == "bank"), "")
-        if (not receipt_key or not bank_key or rows[receipt_key].get("payer") != "self"
-                or rows[receipt_key].get("account_owner") != "self" or src.event_id(bank_key) not in actual):
+        # A receipt of a posted bank purchase may not name its payer: the proof matched its card with the own bank card.
+        if (not receipt_key or not bank_key or src.event_id(bank_key) not in actual
+                or proof.get("relation") != "total" and any(rows[receipt_key].get(k) != "self" for k in ("payer", "account_owner"))):
             continue
         anchor = bank_key if proof.get("relation") == "total" else receipt_key
         if proof.get("relation") == "total":
             receipt_id = src.event_id(receipt_key)
             if receipt_id not in actual or any(src.event_id(row["id"]) == receipt_id for row in book):
                 continue
-            total = src._receipt_total(actual[receipt_id], rows[bank_key], own)
+            total = pair_receipt.total(actual[receipt_id], rows[bank_key], own)
             if (not total or total["id"] != receipt_key
                     or any(proof.get(key, []) != total.get(key, []) for key in ("components", "repeated_totals"))):
                 continue

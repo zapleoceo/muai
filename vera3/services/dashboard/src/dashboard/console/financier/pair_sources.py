@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import Counter
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -40,6 +41,11 @@ def canonical(text: str) -> str:
     return text.translate(_HORIZONTAL_SPACES)
 
 
+def flat(text: str) -> str:
+    """One paragraph: the line breaks and padding of a flattened HTML letter carry no meaning."""
+    return " ".join(text.split())
+
+
 def event_id(key: str) -> int | None:
     return int(m[1]) if (m := _ID.fullmatch(key)) else None
 
@@ -60,21 +66,28 @@ def _columns():
             E.triage_metadata.label("triage"), E.content_text.label("content"))
 
 
-def _admitted(row: Row, chats: set[str], own: frozenset[str]) -> bool:
-    """One source the Financier may read. A notice filed under another project must be an own-card purchase."""
+def refusal(row: Row, chats: set[str], own: frozenset[str]) -> str | None:
+    """Why the Financier may not read this source, as an impersonal code. None: the source is allowed.
+
+    A notice filed under another project must be an own-card purchase."""
     meta = row["meta"] or {}
     subject, text = str(meta.get("subject") or ""), row["content"] or ""
     combined = subject + "\n" + text
-    if (is_sepay_sender(row["source"], meta) or not lp._eligible(row, chats, own, lq._scope())
-            or not lp._issuer(row, meta, subject)
-            or len(text) > MAX_TEXT or not text or CODES.search(combined)
-            or any(rx.search(combined) for rx in (lw.OUTSIDE, lw.SENSITIVE, lw.FOREIGN, lw.OTHER_PAYER))
-            or "other" in (meta.get("payer"), meta.get("account_owner"))):
-        return False
-    if row["project"] == "personal":
-        return True
-    # Work-labelled mail stays closed here even when the card is the owner's.
-    return not load_rules().is_work_project(row["project"]) and bank(row, own) is not None
+    checks = (
+        ("sender", lambda: is_sepay_sender(row["source"], meta)),
+        ("scope", lambda: not lp._eligible(row, chats, own, lq._scope())),
+        ("issuer", lambda: not lp._issuer(row, meta, subject)),
+        ("empty", lambda: not text.strip()),
+        ("too_long", lambda: len(flat(text)) > MAX_TEXT),  # the padding of a flattened HTML letter is not text
+        ("login_code", lambda: CODES.search(combined)),
+        ("sensitive", lambda: any(rx.search(combined) for rx in (lw.OUTSIDE, lw.SENSITIVE))),
+        ("other_payer", lambda: any(rx.search(combined) for rx in (lw.FOREIGN, lw.OTHER_PAYER))
+            or "other" in (meta.get("payer"), meta.get("account_owner"))),
+        # Work-labelled mail stays closed here even when the card is the owner's.
+        ("other_project", lambda: row["project"] != "personal"
+            and (load_rules().is_work_project(row["project"]) or bank(row, own) is None)),
+    )
+    return next((code for code, refused in checks if refused()), None)
 
 
 async def _misfiled(saved: Row, own: frozenset[str], at: datetime) -> set[int] | None:
@@ -93,11 +106,55 @@ async def _misfiled(saved: Row, own: frozenset[str], at: datetime) -> set[int] |
         return None
     chats = await repo.work_chats()
     return {row["id"] for row in rows
-            if _admitted(row, chats, own) and (found := bank(row, own)) and same_money(saved, found[0])}
+            if refusal(row, chats, own) is None and (found := bank(row, own)) and same_money(saved, found[0])}
 
 
-async def near_ids(saved: Row, own: frozenset[str]) -> set[int] | None:
-    """Amount/currency/date are only a candidate index, never proof. Refuse an overfull group."""
+def _amount_pattern(amount: str) -> str:
+    """The digits of one sum with any thousands separator: a database prefilter, not a proof of the amount."""
+    whole, _, cents = f"{Decimal(amount):.2f}".partition(".")
+    head = len(whole) % 3 or 3
+    pattern = "[., \u00a0\u202f]?".join([whole[:head], *(whole[i:i + 3] for i in range(head, len(whole), 3))])
+    return pattern + ("[.,]" + cents.rstrip("0") if cents.rstrip("0") else "")
+
+
+def _holds(row: Row, saved: Row, chats: set[str], own: frozenset[str]) -> bool:
+    """The letter itself names this purchase: a confirmed receipt amount or an own-card bank notice."""
+    if any(item["classification"] == "receipt" and same_money(saved, item)
+           for item in letter_extract.extract(row, chats, own)):
+        return True
+    return bool((found := bank(row, own)) and same_money(saved, found[0]))
+
+
+async def _unindexed(saved: Row, own: frozenset[str], at: datetime, known: set[int],
+                     sizes: Counter[str]) -> set[int] | None:
+    """Personal letters of these days that hold the purchase but have no money index row.
+
+    The index is filled by backfills, not when a letter arrives, while Finance reviews the letters themselves.
+    A letter that is scanned and not taken is counted by an impersonal code. None: too many letters to read."""
+    stmt = (select(*_columns()).where(*_scope(), E.project == "personal",
+                                      E.occurred_at >= at - timedelta(days=4), E.occurred_at < at + timedelta(days=5),
+                                      E.content_text.regexp_match(_amount_pattern(saved["amount"])))
+            .order_by(E.id).limit(SCAN + 1))
+    async with get_session() as db:
+        rows = [dict(v) for v in (await db.execute(stmt)).mappings()]
+    sizes["scanned"] += len(rows)
+    if len(rows) > SCAN:
+        return None
+    chats = await repo.work_chats()
+    found: set[int] = set()
+    for row in rows:
+        if row["id"] in known:
+            continue
+        if _holds(row, saved, chats, own):
+            found.add(row["id"])
+        else:
+            sizes["unmatched_" + (refusal(row, chats, own) or "money")] += 1
+    return found
+
+
+async def near_ids(saved: Row, own: frozenset[str], sizes: Counter[str] | None = None) -> set[int] | None:
+    """Amount/currency/date only find candidates, never prove. Refuse an overfull group."""
+    sizes = Counter() if sizes is None else sizes
     if not lq.enabled():
         return None
     at = datetime.fromisoformat(saved["day"])
@@ -107,22 +164,35 @@ async def near_ids(saved: Row, own: frozenset[str]) -> set[int] | None:
             .distinct().order_by(M.event_id).limit(LIMIT + 1))
     async with get_session() as db:
         ids = set((await db.execute(stmt)).scalars())
+    sizes["indexed"] += len(ids)
     misfiled = await _misfiled(saved, own, at)
     if misfiled is None:
         return None
+    sizes["misfiled"] += len(misfiled)
     ids |= misfiled
+    letters = await _unindexed(saved, own, at, ids, sizes)
+    if letters is None:
+        return None
+    sizes["unindexed"] += len(letters)
+    ids |= letters
     return ids if len(ids) <= LIMIT else None
 
 
-async def sources(ids: set[int], own: frozenset[str]) -> dict[int, Row]:
-    """Exactly these IDs, no broad chat/search or attachment retrieval. Work/hidden mail stays out."""
+async def read(ids: set[int], own: frozenset[str]) -> tuple[dict[int, Row], dict[int, str]]:
+    """Exactly these IDs and the code of each refusal. No broad search or attachments; work/hidden mail stays out."""
     if not ids or len(ids) > LIMIT or not lq.enabled():
-        return {}
+        return {}, {}
     stmt = select(*_columns()).where(*_scope(), E.id.in_(ids))
     async with get_session() as db:
         found = [dict(v) for v in (await db.execute(stmt)).mappings()]
     chats = await repo.work_chats()
-    return {row["id"]: row for row in found if _admitted(row, chats, own)}
+    refused = dict.fromkeys(ids, "not_permitted") | {row["id"]: refusal(row, chats, own) for row in found}
+    return ({row["id"]: row for row in found if refused[row["id"]] is None},
+            {n: code for n, code in refused.items() if code})
+
+
+async def sources(ids: set[int], own: frozenset[str]) -> dict[int, Row]:
+    return (await read(ids, own))[0]
 
 
 def body(row: Row) -> str:
@@ -157,76 +227,8 @@ def bank(row: Row, own: frozenset[str]) -> tuple[Row, str] | None:
     return (exact[0], visible(found.party)) if len(exact) == 1 else None
 
 
-def _itemized_total(row: Row, saved: Row, items: list[Row]) -> Row | None:
-    """An unfolded itemized receipt with repeated totals and an exact component sum."""
-    subject = str((row["meta"] or {}).get("subject") or "")
-    text = body(row)
-    if (not receipt.PAID_SUBJECT.search(subject) or receipt.OTHER_SUBJECT.search(subject)
-            or any(pattern.search(text) for pattern in (lw.DECLINE, lw.HOLD, lw.OFFER))
-            or not items or not all(item["classification"] == "receipt" and item["kind"] == "expense"
-                                    and item["payer"] == item["account_owner"] == "self"
-                                    and item["currency"] == saved["currency"]
-                                    and not (item["cited"] or item["inner"] or item["lead"]) for item in items)):
-        return None
-    totals, components = [], []
-    net = Decimal(0)
-    lines = [line.strip() for line in text.splitlines() if MONEY.search(line)]
-    if len(lines) != len(items) or len(list(MONEY.finditer(text))) != len(items):
-        return None
-    for line, item in zip(lines, items, strict=True):
-        match = MONEY.search(line)
-        if line[match.end():].strip() or parse_money(match) != (item["currency"], Decimal(item["amount"])):
-            return None
-        label = line[:match.start()].strip().rstrip(":").strip().casefold()
-        amount = Decimal(item["amount"])
-        if receipt.TOTAL.fullmatch(label):
-            if not same_money(saved, item):
-                return None
-            totals.append(item)
-        elif label in {"item", "subtotal", "delivery", "shipping", "tax", "fee", "discount",
-                       "товар", "доставка", "скидка", "налог", "комиссия"}:
-            components.append(item["id"])
-            net += -amount if label in {"discount", "скидка"} else amount
-        else:
-            return None
-    if len(totals) < 2 or not components or net != Decimal(saved["amount"]):
-        return None
-    return {**totals[0], "components": components, "repeated_totals": [item["id"] for item in totals[1:]]}
-
-
-def _receipt_total(row: Row, saved: Row, own: frozenset[str]) -> Row | None:
-    """One direct paid document. Its folded components cannot stand for a payment."""
-    items = letter_extract.extract(row, set(), own)
-    totals = [item for item in items if not item["inner"]]
-    if len(totals) != 1:
-        return _itemized_total(row, saved, items)
-    item = totals[0]
-    if (item["lead"] and not item["cited"] and item["classification"] == "receipt"
-            and item["payer"] == item["account_owner"] == "self" and same_money(saved, item)
-            and all(part["group"] == item["group"] for part in items)):
-        return item
-    return None
-
-
 def receipt_view(row: Row) -> str:
     return visible(body(row))
-
-
-def receipt_context(row: Row, saved: Row, candidates: list[Row]) -> str:
-    """Return only evidence windows around amount, card and potential shared tokens; no semantic guess."""
-    text = receipt_view(row)
-    tokens = {m[0] for candidate in candidates for m in re.finditer(r"[A-Za-z0-9][A-Za-z0-9_-]{5,63}", candidate["descriptor"])
-              if any(c.isdigit() for c in m[0]) and any(c.isalpha() for c in m[0])}
-    spans = [(m.start(), m.end()) for m in MONEY.finditer(text) if parse_money(m) == (saved["currency"], Decimal(saved["amount"]))]
-    for token in tokens | {candidate["card_last4"] for candidate in candidates}:
-        spans.extend((m.start(), m.end()) for m in re.finditer(re.escape(token), text, re.IGNORECASE))
-    merged: list[list[int]] = []
-    for left, right in sorted((max(0, a - 100), min(len(text), b + 100)) for a, b in spans):
-        if merged and left <= merged[-1][1]:
-            merged[-1][1] = max(merged[-1][1], right)
-        else:
-            merged.append([left, right])
-    return "\n[…]\n".join(text[a:b] for a, b in merged)
 
 
 def has_amount(text: str, saved: Row) -> bool:
