@@ -42,12 +42,11 @@ from vera_shared.office.pm_owner_choice import UNPREPARED as UNPREPARED
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import owner_block, pause_state, snooze_until
-from vera_shared.room.personal import is_personal, private_project, private_recipient
+from vera_shared.room.personal import is_personal, private_project
 from vera_shared.room.privacy import initial_mark
 from vera_shared.room.queue_checks import _deps_done
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.task_events import record_event
-from vera_shared.room.task_fields import ASSIGNED
 from vera_shared.room.task_open import open_in_session
 from vera_shared.room.task_status import LIVE_STATUSES
 from vera_shared.timeutil import utc_naive_now
@@ -61,6 +60,7 @@ CLOSED = "closed"  # stopped on purpose: not a failure, not shown among the prep
 STOPPED = "Обработка остановлена"  # the reason of a record whose event ended without an error text
 STOPPED_REASON = "Остановлено владельцем: подготовка ТЗ не нужна, закрыто с этой причиной"
 HELP = "help-"
+PRIVATE_HELP = "pm-help-"  # help- is the id of voice requests, the common pool leaves them alone
 PREPARATION_FAILED = ("Подготовка ТЗ остановлена. Проверь причину в записи PM и возобнови подготовку "
                       "этой карточки либо зафиксируй решение в ней. Без оценки карточку не передавать.")
 Row = dict[str, Any]
@@ -100,8 +100,8 @@ async def executor(db, live: dict, lacking: Counter | None = None) -> tuple[str,
     if is_self_pickup(live["project"]):
         return (PM_WAITING_ASSIGNEE if live.get("ci_event_id") else SERVER_DISPATCHER), None, None
     project, goal = live["project"], live["title"] + " " + live["goal"]
-    pool = (None if common_pool.device_closed(project, live["title"], live["goal"])
-            else common_pool.evidence(project, live["id"], private_project(project)))
+    pool = (None if common_pool.device_closed(live["title"], live["goal"])
+            else common_pool.evidence(project, live["id"]))
     needs = None
     if live.get("ci_deploy_review") and (card := await db.get(Task, (office_room(), live["id"]))):
         needs = await fitness.card_needs(db, card)
@@ -447,22 +447,21 @@ async def _escalate(db: AsyncSession, live: dict, reason: str, *, notify: bool =
     if live.get("event_id") is not None:
         refs.append({"kind": "event", "ref": str(live["event_id"])})
     personal = await initial_mark(db, live["project"], card, refs)
+    if personal:
+        card = PRIVATE_HELP + key
     if live.get("notification_only"):
         if notify and not personal and not private_project(live["project"]):
             await _unassigned_failure_notice(db, live, reason)
         return {"help_card": None}
     if private_project(live["project"]) and not personal:
         return None  # a protected project must not create an escalation in the shared scope
-    owner = (next((p for p in pm_engine.PRIVATE_RECIPIENTS if private_recipient(p, None)), None)
-             if personal else selection.PM)
-    if owner is None:
-        return None
+    owner = SERVER_DISPATCHER if personal else selection.PM
     try:
         async with db.begin_nested():
             item, created = await open_in_session(db, room=office_room(), task_id=card, agent="office_dashboard",
                 title=f"Нужна помощь: ТЗ не готово · {key}", project=live["project"],
-                priority=live.get("priority", 2), auto_pickup=not personal, responsible=owner,
-                waiting_reason=ASSIGNED if personal else None, next_action=step, refs=refs)
+                priority=live.get("priority", 2), auto_pickup=True, responsible=owner,
+                next_action=step, refs=refs)
             if item.get("personal") is not personal or (not created and refs[0] not in (item.get("refs") or [])):
                 raise ValueError("preparation help scope or source changed")
     except Exception as exc:  # the stop itself is already saved
@@ -544,12 +543,12 @@ _DEVICE = "В поручении названо устройство. Нужна
 
 
 def waiting_reason(row: dict, lacking: Counter | None = None) -> str:
-    reason = pm_lease_refusal.waiting(private_project(row["project"]))
+    reason = pm_lease_refusal.waiting()
     if row.get("models"):
         reason = selection.waiting_for(row["models"], lacking) + " " + reason
-    if common_pool.device_closed(row["project"], row["title"], row["goal"]):
+    if common_pool.device_closed(row["title"], row["goal"]):
         reason += " " + _DEVICE
     text = row["title"] + " " + row["goal"]
-    if not private_project(row["project"]) and (needs := fitness.text_needs(text, fitness.direct_role(text))):
+    if needs := fitness.text_needs(text, fitness.direct_role(text)):
         reason += f" {needs}"
     return reason

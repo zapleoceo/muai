@@ -61,7 +61,7 @@ async def _record_sent(db: AsyncSession, item: Item, task: Task, now: datetime, 
               **({"assigned": chosen.name} if chosen else {}),
               **(chosen.ticket if chosen and chosen.name == task.responsible else {})},
     )
-    dropped = {"escalated_at", "reason", "pool", "verify_access", "instance", "epoch",
+    dropped = {"escalated_at", "reason", "steady", "pool", "verify_access", "instance", "epoch",
                pickup_backoff.EXHAUSTED, pickup_backoff.WAIT}
     item.body = ({key: value for key, value in item.body.items() if key not in dropped}
                  | ({"pool": pool} if pool else {})

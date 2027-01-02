@@ -53,7 +53,7 @@ async def deliver(db: AsyncSession, event_id: int, receipt: Item, brief: Item | 
     task = await db.get(Task, (office_room(), task_id), with_for_update=True, populate_existing=True)
     if task is not None and task.status not in FINAL_STATUSES:
         # An agent never answers after the owner, so one question is replaced once. No text is copied.
-        # A personal card is taken only by DOT and Duet, and they read every message.
+        # A free personal card waits for the check below, and every executor of the Office reads the message.
         held = task.lease_holder is not None and task.lease_until is not None and task.lease_until > utc_naive_now()
         reads = await holder_reads(db, task, event_id) or (not held and is_personal(task))
         await add_message(db, room=office_room(), message_id=f"inbox-q-{event_id}-owner", from_agent=OWNER,
@@ -142,7 +142,7 @@ async def _after_close(db: AsyncSession, event_id: int, receipt: Item, closed: s
     key = await _open(db, event_id, f"Карточка {closed} сделана по ответу агента {agent} и закрыта, потом владелец ответил "
                                     "иначе. Сверить сделанное с новым ответом, доделать или исправить.")
     receipt.body = {**receipt.body, "decision": "action", "task_id": key, "closed_task_id": closed, "review": False,
-                    "pm_preparing": False, "reason": "Новый ответ владельца · передано DOT и Claude Duet"}
+                    "pm_preparing": False, "reason": "Новый ответ владельца · передано в общую очередь Офиса"}
     return (f"Ответ записан, но карточка {closed} уже закрыта. DOT и Claude Duet сверят сделанное с новым ответом "
             f"в карточке {key}.")
 

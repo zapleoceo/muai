@@ -111,7 +111,7 @@ async def test_untaken_personal_card_gives_one_line_with_the_oldest_title(sqlite
     await personal_watch.check_personal()
     line, = await _lines(sqlite_db)
     assert line.startswith("Личных карточек без исполнителя: 2, дольше всех 3 ч")
-    assert "взять их некому: DOT и Claude Duet не на связи" in line and "\n" not in line
+    assert "причина: на связи нет сессии, которой можно отдать карточку" in line and "\n" not in line
     assert "vera-inbox" not in line and line.count("«") == 1
 
 

@@ -117,7 +117,7 @@ async def _deliver_pm(db, item, task, now, policy):
         if (deadline and now >= deadline and recipient and recipient == policy.get("executor_principal")
                 and await delivery_hold._hold(db, item, task, now, before)):
             return False
-        reason = (pm_lease_refusal.waiting(is_personal(task)) if not policy.get("manual")
+        reason = (pm_lease_refusal.waiting() if not policy.get("manual")
                   else "Назначенный владельцем исполнитель пока недоступен.")
         if not policy.get("manual") and policy.get("models"):
             reason = selection.waiting_for(policy["models"], lacking) + " " + reason

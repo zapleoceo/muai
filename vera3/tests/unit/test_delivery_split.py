@@ -22,9 +22,10 @@ MODULES = (delivery, delivery_accept, delivery_hold, delivery_issue, delivery_pm
 # Every function of the former delivery.py and the only module that defines it now.
 PLACES = {
     "issue": delivery_issue, "_record_sent": delivery_issue, "issue_initial_pm": delivery_issue,
-    "_safe": delivery_safety, "_private_wait": delivery_safety, "_lease_proof": delivery_safety,
+    "_safe": delivery_safety, "_lease_proof": delivery_safety,
     "_accepted": delivery_accept,
     "shared": delivery_hold, "_withdrawn": delivery_hold, "_hold": delivery_hold,
+    "obstacle": delivery_hold,
     "_deliver_pm": delivery_pm, "_complete_pm_issue": delivery_pm,
     "_warn_owner": delivery_reroute, "_unfit_name": delivery_reroute, "_reroute": delivery_reroute,
     "_role": delivery_reroute, "_retry_automatic": delivery_reroute,

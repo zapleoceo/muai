@@ -45,7 +45,6 @@ from vera_shared.ingest.envelope import parse_content
 from vera_shared.office import chat_answer
 from vera_shared.timeutil import owner_local, utc_naive_now
 
-# Only DOT and Duet may take a card of this project (room.personal.private_recipient).
 ALARM_WINDOW = timedelta(days=1)
 _NO_PROJECT = "rule:unknown_project"
 REPEAT = "Повтор открытого вопроса · добавлено в карточку"

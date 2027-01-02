@@ -25,7 +25,7 @@ export function personalKeepers() {
   }
 
   const keepersBox = h("div", {class:"stack", "data-personal":""}, sub("Загружаем…"));
-  root.append(h("h2", {}, "Личные карточки"), sub("Их всегда берут Claude Duet и DOT. Здесь можно добавить другие сессии DOT."), keepersBox);
+  root.append(h("h2", {}, "Личные карточки"), sub("Сначала их предлагают Claude Duet и DOT, затем другим свободным исполнителям. Здесь можно добавить другие сессии DOT."), keepersBox);
 
   function keepers(data) {
     const known = data.known.filter(name => !data.sessions.includes(name)).slice(0, 5);

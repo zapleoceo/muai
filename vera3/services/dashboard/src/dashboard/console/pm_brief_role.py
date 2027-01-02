@@ -139,7 +139,7 @@ async def _unprepared(row: Row, why: str) -> Row | None:
     Do not invent implementation details or discard any part of the goal. An outside or device-specific order
     stays with its normal workflow when PM cannot prepare it."""
     if (not row.get("trusted") or not pm_engine.takes_new()
-            or common_pool.device_closed(row["project"], row["title"], row["goal"])):
+            or common_pool.device_closed(row["title"], row["goal"])):
         return None
     policy, basis = await _basis(row["project"])
     if not policy.allowed:

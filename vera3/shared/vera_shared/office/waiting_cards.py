@@ -39,6 +39,7 @@ URGENT_AFTER, NORMAL_AFTER = timedelta(hours=1), timedelta(hours=4)
 SELF_PICKUP_AFTER = timedelta(minutes=15)  # nobody hands these cards out, so there is nothing to wait for
 _URGENT = 1
 FILES_BUSY = "срочная, но ждёт карточку в работе: файлы у них общие или не указаны"  # nobody else would tell the owner
+NO_ONE_FREE = "нет свободного исполнителя"
 TITLE_CHARS = 200
 PER_PASS = 50  # each card takes several queries
 # After these the card is free again. Updates of the row do not count: every pickup request makes one.
@@ -103,7 +104,7 @@ async def _reason(db: AsyncSession, task: Task, answered: bool) -> str | None:
     if ticket.get("state") == "unroutable":
         return "назначенный исполнитель не подключён к Офису"
     if ticket.get("state") in {"waiting_executor", "waiting_model"}:
-        return "нет свободного исполнителя"
+        return NO_ONE_FREE
     return None
 
 

@@ -139,13 +139,15 @@ class Reach:
                 or label in common_pool.DIRECTORY and not common_pool.in_directory(principal, label)):
             return None
         heard = (label, principal) in self.listening
-        if (self.private and not (heard and private_recipient(principal, label))
+        # The mark does not choose the account. It only asks for a live Room poll, a message is not enough.
+        if (self.private and not heard
                 or await pm_access.server_barred(db, self.project, principal, ident, self.now)):
             return None
         # A watcher of another project has its own cards. It is not an extra executor of this one.
         own = ((label in fixed or label not in common_pool.DIRECTORY)
                and await common_pool.own_executor(db, self.project, ident, self.now))
-        pooled = not self.private and (standby or not (own or manual or label in fixed))
+        keeper = self.private and private_recipient(principal, label)  # DOT and Duet are asked before the pool
+        pooled = not keeper and (standby or not (own or manual or label in fixed))
         # Nobody watches Room for a session outside the fixed directory. A recent message
         # does not prove that it will see a pickup request.
         if own and not heard and not manual and label not in fixed:

@@ -16,7 +16,7 @@ from vera_shared.office import device_route, fitness, pm_access, pm_owner_choice
 from vera_shared.office.device_places import places
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
-from vera_shared.room.personal import is_personal, private_project
+from vera_shared.room.personal import is_personal, private_recipient
 
 # muai is the same project as vera, see inbox_project_key.
 _SAME = {"vera": ("vera", "muai")}
@@ -36,14 +36,14 @@ DEVICE = ("В карточке названо устройство. Общему
           "машине. Её возьмёт своя сессия проекта, сессия на названном компьютере или назначенный владельцем исполнитель.")
 
 
-def device_closed(project: str | None, *texts: str | None) -> bool:
+def device_closed(*texts: str | None) -> bool:
     """A device in the text keeps the card with the project's own sessions."""
-    return not private_project(project) and device_route.mentioned(*texts)
+    return device_route.mentioned(*texts)
 
 
 async def card_closed(db: AsyncSession, task: Task) -> bool:
     """The same for a card. Only the text of the request counts, see owner_text."""
-    return not is_personal(task) and device_route.mentioned(*await device_route.owner_text(db, task))
+    return device_route.mentioned(*await device_route.owner_text(db, task))
 
 
 def _holds(task: Task, principal: str, label: str | None, instance_id: str | None, now: datetime) -> bool:
@@ -63,7 +63,9 @@ async def device_refuses(db: AsyncSession, task: Task, principal: str, session: 
         return False
     inst = await db.get(Instance, instance_id) if instance_id else None
     label = _session(inst) if inst else session
-    if (in_directory(principal, label) or _holds(task, principal, label, instance_id, now)
+    # DOT passes by its name in any project, Duet in a personal card. What the card needs is still checked by fitness.
+    if (in_directory(principal, label) or is_personal(task) and private_recipient(principal, label)
+            or _holds(task, principal, label, instance_id, now)
             or label and label == task.responsible and await pm_owner_choice.owner_assigned(db, task)):
         return False
     if not await card_closed(db, task):
@@ -97,9 +99,9 @@ async def own_executor(db: AsyncSession, project: str | None, instance_id: str, 
     return False
 
 
-def evidence(project: str | None, task_id: str, private: bool) -> dict[str, Any] | None:
-    """Why the pool may take this card, or None for personal, family and voice cards."""
-    if private or task_id.startswith(_VOICE):
+def evidence(project: str | None, task_id: str) -> dict[str, Any] | None:
+    """Why the pool may take this card, or None for a voice card."""
+    if task_id.startswith(_VOICE):
         return None
     return {"project": inbox_project_key(project)}
 

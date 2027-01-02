@@ -43,7 +43,7 @@ async def test_batch_beyond_four_without_shared_account(sqlite_db):
         assert not await db.scalar(select(RoomMessageRow))
         events = list(await db.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "watchdog_action")))
         assert len(events) == 25
-        assert all(e.data["delivery"] == "waiting_executor" and "Дуэт и DOT" in e.text for e in events)
+        assert all(e.data["delivery"] == "waiting_executor" and "на связи нет сессии" in e.text for e in events)
         assert all(not r.lease_holder and r.responsible == SERVER_DISPATCHER
                    for r in await db.scalars(select(RoomTaskRow)))
 

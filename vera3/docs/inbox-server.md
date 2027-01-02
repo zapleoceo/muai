@@ -139,7 +139,7 @@
 Доставка разделена по обязанностям (`console/inbox/`, с 26.12.2026, поведение прежнее):
 `delivery.py` — шаг билета под блокировкой задачи (`deliver`, `_advance`);
 `delivery_issue.py` — запрос и запись отправки (`issue`, `issue_initial_pm`, `_record_sent`, `ACK`, `CHECK`, `PRINCIPALS`);
-`delivery_safety.py` — проверки до выдачи и личное (`_safe`, `_private_wait`, `_lease_proof`);
+`delivery_safety.py` — проверки до выдачи (`_safe`, `_lease_proof`);
 `delivery_accept.py` — подтверждение приёма (`_accepted`);
 `delivery_hold.py` — отзыв и удержание запроса (`shared`, `_withdrawn`, `_hold`, `HOLD_CHECK`);
 `delivery_pm.py` — доставка по политике PM (`_deliver_pm`);
@@ -226,7 +226,7 @@ asyncio.run(run_report())
 | `question_unsure` | неизвестно, дошёл ли вопрос до Telegram (только в карточке) |
 
 `stuck_signal.check` в цикле `catchup.loop` раз в 2 минуты смотрит последние двое суток. О новых номерах
-`stuck_signal.signal` открывает одну личную карточку `vera-inflow-stuck-<время>`, её берут только DOT и Duet.
+`stuck_signal.signal` открывает одну личную карточку `vera-inflow-stuck-<время>`, первыми её предлагают DOT и Duet.
 В карточке до 40 номеров, остальные приходят следующими карточками. О номере сообщается один раз: он помнится, пока не выйдет из просмотра двух суток. Новая карточка появляется не чаще раза в 15 минут.
 Если в ней есть сбой доставки, DOT и Duet получают и прямое сообщение Room: сигнал не зависит от той же доставки. Владельцу сигнал не уходит.
 

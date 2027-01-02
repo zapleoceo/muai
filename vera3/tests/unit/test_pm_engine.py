@@ -23,7 +23,7 @@ from dashboard.console.department import api as department_api
 from dashboard.console.department import role_worker, roles, sending, store, worker
 from dashboard.console.studio_team import state as st
 from office_pm_helpers import quota
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from test_inbox_dispatch import add
 from test_inbox_routing import here
 from test_pm_complexity import SONNET, _profile
@@ -596,7 +596,8 @@ async def test_an_order_stopped_by_the_owner_opens_no_card(broker):
 
 async def _help_cards():
     async with get_session() as db:
-        return list(await db.scalars(select(RoomTaskRow).where(RoomTaskRow.task_id.startswith(office_pm.HELP))))
+        return list(await db.scalars(select(RoomTaskRow).where(or_(
+            RoomTaskRow.task_id.startswith(office_pm.HELP), RoomTaskRow.task_id.startswith(office_pm.PRIVATE_HELP)))))
 
 
 async def test_an_exhausted_preparation_gets_an_owner_and_a_next_step(broker):
@@ -622,7 +623,7 @@ async def test_a_notice_sent_before_does_not_undo_the_help_card_or_hold_the_othe
         await office_pm.give_up("c", "Не вышло")
     doc = await brief_doc()
     async with get_session() as db:
-        await db.delete(await db.get(RoomTaskRow, ("main", "help-c")))
+        await db.delete(await db.get(RoomTaskRow, ("main", "pm-help-c")))
         await db.commit()
     old = {k: v for k, v in doc.items() if k not in ("help_card", "owner", "next_step")}
     await st.put(office_pm.KIND, "c", old)
@@ -636,7 +637,7 @@ async def test_a_notice_sent_before_does_not_undo_the_help_card_or_hold_the_othe
 
     monkeypatch.setattr(office_pm, "_hand_on", broken)
     await office_pm.escalate_failed()
-    assert (await brief_doc())["help_card"] == "help-c" and len(await _help_cards()) == 1
+    assert (await brief_doc())["help_card"] == "pm-help-c" and len(await _help_cards()) == 1
     assert len(await messages.history(room="main", limit=10)) == 2
 
 
@@ -661,13 +662,13 @@ async def test_exhausted_estimate_preparation_notifies_on_the_original_card(brok
     assert [(m.task_id, m.to_agent) for m in notices] == [("c", "claude-duet"), ("c", "dot")]
 
 
-async def test_private_preparation_help_is_assigned_in_its_existing_scope(broker):
+async def test_private_preparation_help_goes_to_the_common_queue(broker):
     await order(project="personal", trusted=False)
     async with st.atomic():
         await office_pm.give_up("c", "Не вышло")
     doc = await brief_doc()
     card, = await _help_cards()
-    assert (card.task_id, card.personal, card.responsible, card.auto_pickup) == ("help-c", True, "claude-duet", False)
+    assert (card.task_id, card.personal, card.responsible, card.auto_pickup) == ("pm-help-c", True, "Server_Dispatcher", True)
     assert (doc["help_card"], doc["owner"]) == (card.task_id, card.responsible)
     notices = await messages.history(room="main", limit=10)
     assert len(notices) == 2 and all(m["task_id"] == card.task_id for m in notices)

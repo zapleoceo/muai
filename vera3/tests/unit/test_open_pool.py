@@ -144,7 +144,7 @@ async def test_pool_follows_the_projects_own_sessions(sqlite_db):
 @pytest.mark.parametrize("project", ["personal", "family"])
 @pytest.mark.parametrize("grant", [(), ("dot",), ("claude", "other")])
 @pytest.mark.parametrize("flags", [{}, {"common_pool": True}, {"standby": True}])
-async def test_private_card_is_offered_only_to_duet_and_dot(sqlite_db, project, grant, flags):
+async def test_private_card_asks_duet_and_dot_first_and_then_the_pool(sqlite_db, project, grant, flags):
     for principal in WORKERS:
         await _join(sqlite_db, principal, "Dev-" + principal)
     await _join(sqlite_db, "dot", "DOT")
@@ -152,7 +152,13 @@ async def test_private_card_is_offered_only_to_duet_and_dot(sqlite_db, project, 
         await add(sqlite_db, _grant(project, *grant))
     async with sqlite_db() as db:
         routes = await selection.pm_routes(db, utc_naive_now(), project, "Поле", **flags)
-    assert set(routes) == {"Dev-claude-duet", "DOT"}
+    keepers, others = {"Dev-claude-duet", "DOT"}, {"Dev-" + name for name in WORKERS} - {"Dev-claude-duet"}
+    if not flags:  # without the pool only the project's own sessions and the keepers are asked
+        assert keepers <= set(routes) <= keepers | {"Dev-" + name for name in grant}
+    else:
+        assert set(routes) == keepers | others
+    if "standby" not in flags and not grant:
+        assert set(list(routes)[:2]) == keepers
 
 
 @pytest.mark.parametrize(("project", "missing", "paused", "routed"), [
