@@ -13,7 +13,13 @@ from vera_shared.office import personal_keepers
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.name_book import shown_name
 from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE
-from vera_shared.office.waiting_cards import NO_ONE_FREE, _available_since, _free, _reason, shown_title
+from vera_shared.office.waiting_cards import (
+    NO_ONE_FREE,
+    _available_since,
+    _free,
+    _reason,
+    shown_title,
+)
 from vera_shared.room.privacy import personal_card
 from vera_shared.room.queue_filters import _no_live_lease
 from vera_shared.room.task_fields import ASSIGNED
