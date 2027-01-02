@@ -271,3 +271,20 @@ async def test_with_off_two_bots_route_a_new_question_once(pg, monkeypatch, text
                         question="Удалить второй архив?")
     assert not await bot.send_next(send, 7, 8)  # the card is now in the work contour
     assert send.await_count == to_owner and sorted(sent) == ([] if to_owner else ["claude-duet", "dot"])
+
+
+@pytest.mark.parametrize("estimate", [None, "absent", {"hours": 2.5, "reason": "Тесты"}])
+async def test_a_stuck_card_gets_one_fallback_estimate(pg, estimate):
+    body = {"id": "stuck", "state": "ready", "stage": office_pm.ISSUED, "complexity": "complex", "work_estimate": estimate}
+    if estimate == "absent":
+        del body["work_estimate"]
+    async with get_session() as db:
+        db.add(RoomTaskRow(room="main", task_id="stuck", title="Очередь", created_by="office_dashboard",
+                           status="open", auto_pickup=True))
+    await st.put(office_pm.KIND, "stuck", body)
+    await asyncio.gather(office_pm.restore_estimates(), office_pm.restore_estimates())
+    missing = not isinstance(estimate, dict)
+    saved = (await st.require(office_pm.KIND, "stuck"))["work_estimate"]
+    assert saved["hours"] == (pm_brief.FALLBACK_HOURS["complex"] if missing else 2.5)
+    async with get_session() as db:
+        assert await db.scalar(select(func.count()).select_from(RoomTaskEventRow)) == int(missing)

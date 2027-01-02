@@ -9,6 +9,7 @@ from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
@@ -144,19 +145,8 @@ async def _hold_linked_ci(db, card: Task, live: dict) -> bool:
     return True
 
 
-def holder_can_estimate(live: dict) -> bool:
-    """Use the Room CAS or the normal first issuance, never an older non-Room preparation card."""
-    room_order = "room_event_id" in live
-    if room_order and live.get("responsible") not in pm_owner_choice.PENDING_ASSIGNEES:
-        return False
-    fresh_trusted = (live.get("trusted") and not live.get("estimate_pending") and live.get("event_id") is None
-                     and not live["id"].startswith("vera-inbox-"))
-    return bool((room_order or fresh_trusted) and live.get("brief_complete") is True
-                and live.get("brief") and not live.get("ci_event_id") and not private_project(live["project"]))
-
-
 def _brief_ready(live: dict) -> bool:
-    return bool(live.get("brief") and (live.get("work_estimate") or holder_can_estimate(live)))
+    return bool(live.get("brief") and live.get("work_estimate"))
 
 
 async def already_issued(db, live: dict) -> bool:
@@ -223,15 +213,34 @@ async def _prepare_estimate(db, live: dict, refs: list[dict], card: Task | None)
         attempts=live.get("attempts", 0) + 1))
 
 
+async def _record_estimate(db, key: str, estimated: dict) -> None:
+    await record_event(db, room=office_room(), task_id=key, kind="metadata_updated", agent=WRITER,
+                       source_kind="service", text=estimated["reason"],
+                       data={"pm_work_estimate": estimated, "estimate_pending": False})
+
+
+async def restore_estimates() -> None:
+    """A free card issued without an estimate gets the fallback one: no cloud launch takes it otherwise."""
+    async with st.atomic(), st._use() as db:
+        found = await db.execute(select(Item.id, Item.body).join(Task, Task.task_id == Item.id).where(
+            Item.kind == KIND, Item.body["state"].as_string() == "ready",
+            Item.body["stage"].as_string().in_((CHOOSING, ISSUED)),
+            Item.body["work_estimate"]["hours"].as_string().is_(None),
+            Task.room == office_room(), Task.status == "open", Task.auto_pickup.is_(True),
+            Task.lease_holder.is_(None)).with_for_update(of=Task, skip_locked=True))
+        for key, live in found.all():
+            estimated = pm_brief.fallback_estimate(live)
+            await _record_estimate(db, key, estimated)
+            await st.put(KIND, key, dict(live, work_estimate=estimated, estimate_pending=False))
+
+
 async def issue(db, live: dict, *, unprepared: bool = False) -> None:
     """Open the Room card with a ready brief. Joins the caller's `st.atomic()`.
 
     `unprepared`: preserve the incoming order while PM has no usable estimate."""
     live = dict(live, work_estimate=pm_brief.valid_estimate(live.get("work_estimate")))
-    if unprepared:
-        live["brief_complete"] = False
     if await already_issued(db, live):
-        if ("room_event_id" in live and _brief_ready(live)
+        if (_brief_ready(live)
                 and (saved := await st.require(KIND, live["id"]))["state"] in ACTIVE
                 and saved["attempts"] == live["attempts"] and saved.get("engine") == live.get("engine")):
             # A pause during HTTP must not discard an accepted draft or start another model turn.
@@ -303,10 +312,7 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
         if not created:
             raise ValueError("room task id conflict")
         task = await db.get(Task, (room, key), with_for_update=True)
-    if estimated := live.get("work_estimate"):
-        await record_event(db, room=room, task_id=key, kind="metadata_updated", agent=WRITER,
-                           source_kind="service", text=estimated["reason"],
-                           data={"pm_work_estimate": estimated, "estimate_pending": False})
+    await _record_estimate(db, key, live["work_estimate"])
     if pinned or step != live["brief"]:
         await record_event(db, room=room, task_id=key, kind="metadata_updated", agent=WRITER,
                            source_kind="service", text=live["brief"], data={"action": ACTION})

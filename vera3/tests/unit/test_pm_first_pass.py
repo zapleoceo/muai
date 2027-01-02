@@ -234,7 +234,7 @@ async def test_wait_for_dependencies_then_dispatch_once(broker, monkeypatch, tic
         return {"Panel": await pm_test_route(db, "Panel")}
 
     monkeypatch.setattr(selection, "pm_routes", routes)
-    broker.replies = [BRIEF if has_estimate else json.dumps({**json.loads(BRIEF), "work_estimate": None})]
+    broker.replies = [BRIEF] if has_estimate else [json.dumps({**json.loads(BRIEF), "work_estimate": None}), BRIEF]
     await configure()
     project = "muai" if ticket == "self" else "aibroker"
     async with get_session() as db:
@@ -245,11 +245,13 @@ async def test_wait_for_dependencies_then_dispatch_once(broker, monkeypatch, tic
                 "id": "71", "task": "a", "room": "main", "state": ticket, "at": jobs.stamp(utc_naive_now())}))
     assert await pm_first_pass.start(utc_naive_now()) == ["a"]
     await drive()
-    for _ in range(2):
+    if not has_estimate:  # the estimate is asked for separately, before the dependency is done
+        await st.put(office_pm.KIND, "a", {**await st.require(office_pm.KIND, "a"), "until": ""})
+    for _ in range(4):
         await worker.tick(schedule=False)
     live = await st.require(office_pm.KIND, "a")
     assert live["state"] == "retry" and live["brief"] and live["estimate_pending"]
-    assert bool(live["work_estimate"]) is has_estimate
+    assert live["work_estimate"]
     assert not await delivery_recovery.recheck_delivery("main", "a", dispatch=True)
     async with get_session() as db:
         task = await db.get(Task, ("main", "a"))
@@ -260,7 +262,7 @@ async def test_wait_for_dependencies_then_dispatch_once(broker, monkeypatch, tic
     for _ in range(3):
         await worker.tick(schedule=False)
     assert (await st.require(office_pm.KIND, "a"))["state"] == "ready"
-    assert len(broker.bodies) == 1
+    assert len(broker.bodies) == (1 if has_estimate else 2)
     for _ in range(2):
         await pm_supervision.reconcile_office(utc_naive_now())
     async with get_session() as db:
@@ -394,7 +396,6 @@ async def test_correction_respects_manual_assignment(broker, monkeypatch, prepar
     pending = await st.require(office_pm.KIND, "manual")
     assert pending["estimate_pending"] and pending["responsible"] == "Panel"
     assert not pending.get("work_estimate") and not pending.get("brief")
-    assert not office_pm.holder_can_estimate(dict(pending, brief_complete=True, brief="ТЗ"))
     for _ in range(4):
         await worker.tick(schedule=False)
     async with get_session() as db:
